@@ -1,0 +1,238 @@
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use winreg::RegKey;
+use winreg::enums::HKEY_CURRENT_USER;
+
+use crate::adapter::{
+    APP_DIR_NAME, IntegrationConfig, PlatformAdapter, PlatformError, PlatformPaths, PlatformResult,
+    validate_http_url,
+};
+
+const PROG_ID: &str = "VaultForge.Container";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE_NAME: &str = "VaultForgeAgent";
+const FILE_MENU_KEY: &str = r"Software\Classes\*\shell\VaultForge";
+const DIR_MENU_KEY: &str = r"Software\Classes\Directory\shell\VaultForge";
+
+pub struct WindowsAdapter;
+
+impl PlatformAdapter for WindowsAdapter {
+    fn app_paths(&self) -> PlatformResult<PlatformPaths> {
+        let base = std::env::var_os("APPDATA").ok_or(PlatformError::MissingDir("APPDATA"))?;
+        Ok(PlatformPaths::from_config_dir(
+            PathBuf::from(base).join(APP_DIR_NAME),
+        ))
+    }
+
+    fn register_shell_integration(&self, cfg: &IntegrationConfig) -> PlatformResult<()> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let ext = cfg.normalized_extension();
+        let exe = cfg.exe_path.display().to_string();
+        let icon = cfg
+            .icon_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| format!("{exe},0"));
+
+        let (ext_key, _) = hkcu.create_subkey(format!(r"Software\Classes\.{ext}"))?;
+        ext_key.set_value("", &PROG_ID)?;
+
+        let prog_path = format!(r"Software\Classes\{PROG_ID}");
+        let (prog_key, _) = hkcu.create_subkey(&prog_path)?;
+        prog_key.set_value("", &"VaultForge Locked Container")?;
+
+        let (icon_key, _) = hkcu.create_subkey(format!(r"{prog_path}\DefaultIcon"))?;
+        icon_key.set_value("", &icon)?;
+
+        let (open_cmd, _) = hkcu.create_subkey(format!(r"{prog_path}\shell\open\command"))?;
+        open_cmd.set_value("", &format!("\"{exe}\" --unlock \"%1\""))?;
+
+        register_context_menu(&hkcu, FILE_MENU_KEY, &exe, &icon)?;
+        register_context_menu(&hkcu, DIR_MENU_KEY, &exe, &icon)?;
+
+        self.notify_shell_changed();
+        Ok(())
+    }
+
+    fn unregister_shell_integration(&self, extension: &str) -> PlatformResult<()> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let ext = extension.trim_start_matches('.');
+        delete_tree_if_exists(&hkcu, &format!(r"Software\Classes\.{ext}"))?;
+        delete_tree_if_exists(&hkcu, &format!(r"Software\Classes\{PROG_ID}"))?;
+        delete_tree_if_exists(&hkcu, FILE_MENU_KEY)?;
+        delete_tree_if_exists(&hkcu, DIR_MENU_KEY)?;
+        self.notify_shell_changed();
+        Ok(())
+    }
+
+    fn set_autostart_agent(&self, agent_exe: &Path, enabled: bool) -> PlatformResult<()> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hkcu.create_subkey(RUN_KEY)?;
+        if enabled {
+            key.set_value(RUN_VALUE_NAME, &format!("\"{}\"", agent_exe.display()))?;
+        } else {
+            match key.delete_value(RUN_VALUE_NAME) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(PlatformError::Io(err)),
+            }
+        }
+        Ok(())
+    }
+
+    fn idle_duration(&self) -> PlatformResult<Duration> {
+        query_idle_duration()
+    }
+
+    fn notify_shell_changed(&self) {
+        notify_explorer_assoc_changed();
+    }
+
+    fn reveal_in_file_manager(&self, path: &Path) -> PlatformResult<()> {
+        Command::new("explorer.exe")
+            .arg("/select,")
+            .arg(path)
+            .spawn()?;
+        Ok(())
+    }
+
+    fn open_url(&self, url: &str) -> PlatformResult<()> {
+        validate_http_url(url)?;
+        Command::new("cmd").args(["/C", "start", "", url]).spawn()?;
+        Ok(())
+    }
+
+    fn primary_screen_size(&self) -> Option<(u32, u32)> {
+        query_primary_screen_size()
+    }
+
+    fn set_hidden_flags(&self, path: &Path, hidden: bool, system: bool) -> PlatformResult<()> {
+        apply_hidden_flags(path, hidden, system)
+    }
+}
+
+fn register_context_menu(
+    hkcu: &RegKey,
+    key_path: &str,
+    exe: &str,
+    icon: &str,
+) -> PlatformResult<()> {
+    let (menu_key, _) = hkcu.create_subkey(key_path)?;
+    menu_key.set_value("", &"VaultForge")?;
+    menu_key.set_value("Icon", &icon)?;
+
+    let (cmd_key, _) = hkcu.create_subkey(format!(r"{key_path}\command"))?;
+    cmd_key.set_value("", &format!("\"{exe}\" --context \"%1\""))?;
+    Ok(())
+}
+
+fn delete_tree_if_exists(hkcu: &RegKey, key_path: &str) -> PlatformResult<()> {
+    match hkcu.delete_subkey_all(key_path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(PlatformError::Io(err)),
+    }
+}
+
+#[allow(unsafe_code)]
+fn query_idle_duration() -> PlatformResult<Duration> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+
+    // SAFETY: `info` is properly initialized with its exact byte size and lives for the call.
+    let ok = unsafe { GetLastInputInfo(&mut info) };
+    if ok == 0 {
+        return Err(PlatformError::Os("GetLastInputInfo failed".to_owned()));
+    }
+
+    // SAFETY: `GetTickCount` takes no pointers and cannot fail.
+    let now = unsafe { GetTickCount() };
+    // Wrapping subtraction correctly handles the 49.7-day 32-bit tick rollover.
+    let idle_ms = now.wrapping_sub(info.dwTime);
+    Ok(Duration::from_millis(u64::from(idle_ms)))
+}
+
+#[allow(unsafe_code)]
+fn notify_explorer_assoc_changed() {
+    use std::ptr::null;
+    use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+
+    // SAFETY: SHCNE_ASSOCCHANGED takes null item ID list pointers and performs no caller buffer access.
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null());
+    }
+}
+
+#[allow(unsafe_code)]
+fn query_primary_screen_size() -> Option<(u32, u32)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    // SAFETY: GetSystemMetrics takes integer enum flags and cannot fail memory safety.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    if w > 0 && h > 0 {
+        Some((w as u32, h as u32))
+    } else {
+        None
+    }
+}
+
+#[allow(unsafe_code)]
+fn apply_hidden_flags(path: &Path, hidden: bool, system: bool) -> PlatformResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+        SetFileAttributesW,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a valid null-terminated UTF-16 string living for both calls.
+    let current = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if current == INVALID_FILE_ATTRIBUTES {
+        return Err(PlatformError::Os("GetFileAttributesW failed".to_owned()));
+    }
+
+    let mut attrs = current;
+    if hidden {
+        attrs |= FILE_ATTRIBUTE_HIDDEN;
+    } else {
+        attrs &= !FILE_ATTRIBUTE_HIDDEN;
+    }
+    if system {
+        attrs |= FILE_ATTRIBUTE_SYSTEM;
+    } else {
+        attrs &= !FILE_ATTRIBUTE_SYSTEM;
+    }
+
+    // SAFETY: `wide` is valid and null-terminated; `attrs` preserves existing file flags.
+    let ok = unsafe { SetFileAttributesW(wide.as_ptr(), attrs) };
+    if ok == 0 {
+        return Err(PlatformError::Os("SetFileAttributesW failed".to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_paths_and_idle_time_work() -> PlatformResult<()> {
+        let adapter = WindowsAdapter;
+        let paths = adapter.app_paths()?;
+        assert!(paths.db_path.ends_with("VaultForge\\vault-db.vdb"));
+        let _idle = adapter.idle_duration()?;
+        Ok(())
+    }
+}

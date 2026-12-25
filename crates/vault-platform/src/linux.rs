@@ -1,0 +1,162 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crate::adapter::{
+    IntegrationConfig, PlatformAdapter, PlatformError, PlatformPaths, PlatformResult,
+    validate_http_url, xml_escape,
+};
+
+const DESKTOP_ID: &str = "vaultforge.desktop";
+const MIME_XML_ID: &str = "vaultforge.xml";
+const MIME_TYPE: &str = "application/x-vaultforge";
+const AUTOSTART_ID: &str = "vaultforge-agent.desktop";
+
+pub struct LinuxAdapter;
+
+impl PlatformAdapter for LinuxAdapter {
+    fn app_paths(&self) -> PlatformResult<PlatformPaths> {
+        let base = if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            PathBuf::from(xdg)
+        } else {
+            let home = std::env::var_os("HOME").ok_or(PlatformError::MissingDir("HOME"))?;
+            PathBuf::from(home).join(".config")
+        };
+        Ok(PlatformPaths::from_config_dir(base.join("vaultforge")))
+    }
+
+    fn register_shell_integration(&self, cfg: &IntegrationConfig) -> PlatformResult<()> {
+        let data_home = xdg_data_home()?;
+        let ext = cfg.normalized_extension();
+        let exe = cfg.exe_path.display().to_string();
+        let icon = cfg
+            .icon_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "vaultforge".to_owned());
+
+        let apps_dir = data_home.join("applications");
+        fs::create_dir_all(&apps_dir)?;
+        let desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=VaultForge\nExec=\"{exe}\" --unlock %f\nIcon={icon}\nMimeType={MIME_TYPE};\nTerminal=false\nCategories=Utility;Security;\n"
+        );
+        fs::write(apps_dir.join(DESKTOP_ID), desktop)?;
+
+        let mime_dir = data_home.join("mime/packages");
+        fs::create_dir_all(&mime_dir)?;
+        let mime_xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n  <mime-type type=\"{MIME_TYPE}\">\n    <comment>VaultForge Locked Container</comment>\n    <glob pattern=\"*.{}\"/>\n  </mime-type>\n</mime-info>\n",
+            xml_escape(ext)
+        );
+        fs::write(mime_dir.join(MIME_XML_ID), mime_xml)?;
+
+        // KDE Dolphin context menu integration.
+        let kio_dir = data_home.join("kio/servicemenus");
+        fs::create_dir_all(&kio_dir)?;
+        let service_menu = format!(
+            "[Desktop Entry]\nType=Service\nMimeType=all/allfiles;inode/directory;\nActions=VaultForgeContext;\n\n[Desktop Action VaultForgeContext]\nName=VaultForge\nIcon={icon}\nExec=\"{exe}\" --context %F\n"
+        );
+        fs::write(kio_dir.join(DESKTOP_ID), service_menu)?;
+
+        self.notify_shell_changed();
+        Ok(())
+    }
+
+    fn unregister_shell_integration(&self, _extension: &str) -> PlatformResult<()> {
+        let data_home = xdg_data_home()?;
+        remove_if_exists(&data_home.join("applications").join(DESKTOP_ID))?;
+        remove_if_exists(&data_home.join("mime/packages").join(MIME_XML_ID))?;
+        remove_if_exists(&data_home.join("kio/servicemenus").join(DESKTOP_ID))?;
+        self.notify_shell_changed();
+        Ok(())
+    }
+
+    fn set_autostart_agent(&self, agent_exe: &Path, enabled: bool) -> PlatformResult<()> {
+        let dir = self
+            .app_paths()?
+            .config_dir
+            .parent()
+            .map(|p| p.join("autostart"));
+        let autostart_dir = dir.ok_or(PlatformError::MissingDir("XDG_CONFIG_HOME"))?;
+        let file = autostart_dir.join(AUTOSTART_ID);
+        if enabled {
+            fs::create_dir_all(&autostart_dir)?;
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=VaultForge Agent\nExec=\"{}\"\nTerminal=false\nNoDisplay=true\n",
+                agent_exe.display()
+            );
+            fs::write(file, content)?;
+        } else {
+            remove_if_exists(&file)?;
+        }
+        Ok(())
+    }
+
+    fn idle_duration(&self) -> PlatformResult<Duration> {
+        let output = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.ScreenSaver",
+                "--object-path",
+                "/org/freedesktop/ScreenSaver",
+                "--method",
+                "org.freedesktop.ScreenSaver.GetSessionIdleTime",
+            ])
+            .output()
+            .map_err(|_| PlatformError::Unsupported("gdbus idle query unavailable"))?;
+        if !output.status.success() {
+            return Err(PlatformError::Unsupported(
+                "ScreenSaver D-Bus service unavailable",
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let digits: String = stdout.chars().filter(char::is_ascii_digit).collect();
+        let ms: u64 = digits
+            .parse()
+            .map_err(|_| PlatformError::Os("failed to parse ScreenSaver idle time".to_owned()))?;
+        Ok(Duration::from_millis(ms))
+    }
+
+    fn notify_shell_changed(&self) {
+        if let Ok(data_home) = xdg_data_home() {
+            let _ = Command::new("update-mime-database")
+                .arg(data_home.join("mime"))
+                .status();
+            let _ = Command::new("update-desktop-database")
+                .arg(data_home.join("applications"))
+                .status();
+        }
+    }
+
+    fn reveal_in_file_manager(&self, path: &Path) -> PlatformResult<()> {
+        let target = path.parent().unwrap_or(path);
+        Command::new("xdg-open").arg(target).spawn()?;
+        Ok(())
+    }
+
+    fn open_url(&self, url: &str) -> PlatformResult<()> {
+        validate_http_url(url)?;
+        Command::new("xdg-open").arg(url).spawn()?;
+        Ok(())
+    }
+}
+
+fn xdg_data_home() -> PlatformResult<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").ok_or(PlatformError::MissingDir("HOME"))?;
+    Ok(PathBuf::from(home).join(".local/share"))
+}
+
+fn remove_if_exists(path: &Path) -> PlatformResult<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(PlatformError::Io(err)),
+    }
+}

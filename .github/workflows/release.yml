@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_os: windows
+            arch: x86_64
+            ext: zip
+          - os: ubuntu-latest
+            target_os: linux
+            arch: x86_64
+            ext: tar.gz
+          - os: macos-latest
+            target_os: macos
+            arch: aarch64
+            ext: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/vault-app.exe $stage/
+          Copy-Item target/release/vault-agent.exe $stage/
+          Copy-Item -Recurse assets $stage/assets
+          Copy-Item LICENSE, README.md $stage/
+          Compress-Archive -Path "$stage/*" -DestinationPath "VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}" -Force
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p stage
+          cp target/release/vault-app target/release/vault-agent LICENSE README.md stage/
+          cp -r assets stage/assets
+          tar -czf "VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}" -C stage .
+
+      - name: Package macOS DMG
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p stage
+          cp target/release/vault-app target/release/vault-agent LICENSE README.md stage/
+          cp -r assets stage/assets
+          hdiutil create -volname VaultForge -srcfolder stage -ov -format UDZO \
+            "VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}
+          path: VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum VaultForge-* > SHA256SUMS.txt
+
+      - name: Extract release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$VERSION" '
+              $0 ~ "^## \\[" ver "\\]" { flag=1; next }
+              flag && /^## \[/ { exit }
+              flag { print }
+            ' CHANGELOG.md > release_notes.md
+          fi
+          if [ ! -s release_notes.md ]; then
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > release_notes.md
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_notes.md
+          generate_release_notes: false
+          files: |
+            dist/VaultForge-*
+            dist/SHA256SUMS.txt

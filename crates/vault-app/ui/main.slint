@@ -1,0 +1,709 @@
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfSectionTitle, VfTabButton } from "components.slint";
+
+export struct RecordRow {
+    id: string,
+    name: string,
+    meta: string,
+    status: string,
+    is-locked: bool,
+}
+
+export struct ProfileRow {
+    id: string,
+    name: string,
+    details: string,
+    has-secret: bool,
+}
+
+export component MainWindow inherits Window {
+    title: "VaultForge";
+    icon: @image-url("../../../assets/vaultforge-app.svg");
+    preferred-width: 720px;
+    preferred-height: 580px;
+    min-width: 540px;
+    min-height: 420px;
+    background: Theme.bg;
+
+    // View router: "master" | "lock" | "unlock" | "dashboard"
+    in-out property <string> view-mode: "dashboard";
+    in-out property <int> active-tab: 0;
+    in-out property <string> status-text: "";
+    in-out property <bool> is-error: false;
+    in-out property <string> app-version: "0.1.0";
+    in-out property <string> available-update: "";
+
+    // Lock popup state
+    in-out property <string> target-summary: "";
+    in-out property <[string]> profile-names: ["Custom password"];
+    in-out property <int> selected-profile-index: 0;
+    in-out property <string> password-input: "";
+    in-out property <bool> lock-mode-quick: false;
+    in-out property <bool> create-recovery: true;
+    in-out property <bool> bundle-multi: false;
+    in-out property <bool> multi-select: false;
+    in-out property <string> recovery-key-output: "";
+
+    // Unlock popup state
+    in-out property <bool> unlock-with-recovery: false;
+
+    // Dashboard state
+    in-out property <[RecordRow]> records: [];
+    in-out property <[ProfileRow]> profiles: [];
+    in-out property <bool> auto-lock-enabled: false;
+    in-out property <string> default-timeout-text: "300";
+    in-out property <bool> default-quick-mode: false;
+    in-out property <bool> has-master-password: false;
+    in-out property <bool> check-updates-startup: true;
+    in-out property <int> hide-mode-index: 0;
+    in-out property <bool> obfuscate-names: false;
+    in-out property <string> quick-header-mb-text: "4";
+    in-out property <string> backup-password-input: "";
+    in-out property <string> backup-text-input: "";
+
+    // Inline forms
+    in-out property <string> new-profile-name: "";
+    in-out property <string> new-profile-password: "";
+    in-out property <bool> new-profile-cache: false;
+    in-out property <string> new-profile-timeout: "";
+    in-out property <string> master-password-input: "";
+
+    callback unlock-master(string);
+    callback submit-lock();
+    callback submit-unlock();
+    callback open-dashboard();
+    callback unlock-record(string);
+    callback reveal-record(string);
+    callback remove-record(string);
+    callback add-profile();
+    callback remove-profile(string);
+    callback save-settings();
+    callback set-master-password(string);
+    callback disable-master-password();
+    callback register-shell();
+    callback unregister-shell();
+    callback open-url(string);
+    callback check-updates();
+    callback export-backup();
+    callback import-backup();
+    callback install-update();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        // Top header
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Image {
+                    source: @image-url("../../../assets/vaultforge-app.svg");
+                    width: 40px;
+                    height: 40px;
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "VaultForge";
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: Theme.text;
+                        }
+                        VfBadge {
+                            text: "v" + root.app-version;
+                            bg-color: Theme.surface;
+                            fg-color: Theme.muted;
+                            outline-color: Theme.border;
+                            clicked => {
+                                root.view-mode = "dashboard";
+                                root.active-tab = 3;
+                            }
+                        }
+                        if root.available-update != "": VfBadge {
+                            text: "↑ v" + root.available-update;
+                            bg-color: #172554;
+                            fg-color: #93c5fd;
+                            outline-color: Theme.accent;
+                            clicked => { root.install-update(); }
+                        }
+                    }
+                    Text {
+                        text: root.view-mode == "lock" ? "Quick Lock"
+                            : root.view-mode == "unlock" ? "Unlock Container"
+                            : root.view-mode == "master" ? "Protected Dashboard"
+                            : "Management Dashboard";
+                        font-size: 12px;
+                        color: Theme.muted;
+                    }
+                }
+            }
+
+            if root.view-mode == "lock" || root.view-mode == "unlock": VfButton {
+                text: "Dashboard";
+                compact: true;
+                clicked => { root.open-dashboard(); }
+            }
+        }
+
+        // Status banner
+        if root.status-text != "": Rectangle {
+            background: root.is-error ? Theme.danger-bg : Theme.success-bg;
+            border-color: root.is-error ? Theme.danger-border : Theme.success;
+            border-width: 1px;
+            border-radius: 8px;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: root.status-text;
+                    color: root.is-error ? Theme.danger-text : Theme.success-text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // MASTER PASSWORD GATE
+        if root.view-mode == "master": VfCard {
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: "Enter your Master Password to unlock the management database.";
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                LineEdit {
+                    height: 36px;
+                    input-type: InputType.password;
+                    placeholder-text: "Master Password";
+                    text <=> root.master-password-input;
+                    accepted => { root.unlock-master(root.master-password-input); }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    VfButton {
+                        text: "Unlock Panel";
+                        primary: true;
+                        clicked => { root.unlock-master(root.master-password-input); }
+                    }
+                }
+            }
+        }
+
+        // QUICK LOCK POPUP
+        if root.view-mode == "lock": VfCard {
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: root.target-summary;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "Password profile"; color: Theme.muted; font-size: 12px; }
+                    ComboBox {
+                        height: 36px;
+                        model: root.profile-names;
+                        current-index <=> root.selected-profile-index;
+                    }
+                }
+                LineEdit {
+                    height: 36px;
+                    input-type: InputType.password;
+                    placeholder-text: root.selected-profile-index == 0
+                        ? "Enter lock password"
+                        : "Leave empty to use cached profile password";
+                    text <=> root.password-input;
+                    accepted => { root.submit-lock(); }
+                }
+                CheckBox {
+                    text: "Quick Lock (header only — instant for giant videos, lower secrecy)";
+                    checked <=> root.lock-mode-quick;
+                }
+                CheckBox {
+                    text: "Generate Recovery Key (strongly recommended)";
+                    checked <=> root.create-recovery;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Visibility:";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        height: 36px;
+                        horizontal-stretch: 1;
+                        model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
+                        current-index <=> root.hide-mode-index;
+                    }
+                }
+                CheckBox {
+                    text: "Obfuscate .vfg filename with random hex ID";
+                    checked <=> root.obfuscate-names;
+                }
+                if root.multi-select: CheckBox {
+                    text: "Pack all selected items into one .vfg container";
+                    checked <=> root.bundle-multi;
+                }
+                if root.recovery-key-output != "": Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.warning;
+                    border-width: 1px;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        Text {
+                            text: "Save this Recovery Key somewhere safe (shown once):";
+                            color: Theme.warning-text;
+                            font-size: 11px;
+                        }
+                        LineEdit {
+                            height: 34px;
+                            text: root.recovery-key-output;
+                            read-only: true;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    VfButton {
+                        text: "Lock Now";
+                        primary: true;
+                        clicked => { root.submit-lock(); }
+                    }
+                }
+            }
+        }
+
+        // QUICK UNLOCK POPUP
+        if root.view-mode == "unlock": VfCard {
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: root.target-summary;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                CheckBox {
+                    text: "Unlock with Recovery Key instead of password";
+                    checked <=> root.unlock-with-recovery;
+                }
+                LineEdit {
+                    height: 36px;
+                    input-type: root.unlock-with-recovery ? InputType.text : InputType.password;
+                    placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-..." : "Enter password";
+                    text <=> root.password-input;
+                    accepted => { root.submit-unlock(); }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    VfButton {
+                        text: "Unlock Now";
+                        primary: true;
+                        clicked => { root.submit-unlock(); }
+                    }
+                }
+            }
+        }
+
+        // MANAGEMENT DASHBOARD
+        if root.view-mode == "dashboard": VerticalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+
+            HorizontalLayout {
+                spacing: 8px;
+                VfTabButton { text: "Items"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                VfTabButton { text: "Profiles"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                VfTabButton { text: "Settings"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                VfTabButton { text: "About"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+            }
+
+            // TAB 0: ITEMS
+            if root.active-tab == 0: VfCard {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    if root.records.length == 0: VerticalLayout {
+                        padding: 24px;
+                        spacing: 8px;
+                        alignment: center;
+                        HorizontalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../../../assets/vaultforge-locked.svg");
+                                width: 56px;
+                                height: 56px;
+                            }
+                        }
+                        Text {
+                            text: "No tracked items yet";
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Right-click any file or folder in your file manager and choose VaultForge to lock it.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.records.length > 0: ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 8px;
+                            for row in root.records: Rectangle {
+                                background: Theme.surface-alt;
+                                border-color: Theme.border;
+                                border-width: 1px;
+                                border-radius: 10px;
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 10px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 3px;
+                                        horizontal-stretch: 1;
+                                        Text { text: row.name; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                        Text { text: row.meta; color: Theme.subtle; font-size: 11px; }
+                                    }
+                                    VfBadge {
+                                        text: row.status;
+                                        bg-color: row.status == "Missing" ? Theme.danger-bg : row.is-locked ? #172554 : Theme.success-bg;
+                                        fg-color: row.status == "Missing" ? Theme.danger-text : row.is-locked ? #93c5fd : Theme.success-text;
+                                    }
+                                    if row.is-locked: VfButton {
+                                        text: "Unlock";
+                                        primary: true;
+                                        compact: true;
+                                        clicked => { root.unlock-record(row.id); }
+                                    }
+                                    VfButton { text: "Reveal"; compact: true; clicked => { root.reveal-record(row.id); } }
+                                    VfButton { text: "Remove"; compact: true; clicked => { root.remove-record(row.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 1: PROFILES
+            if root.active-tab == 1: VfCard {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+
+                    VfSectionTitle { text: "CREATE PASSWORD PROFILE"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            height: 36px;
+                            horizontal-stretch: 1;
+                            placeholder-text: "Profile name";
+                            text <=> root.new-profile-name;
+                        }
+                        LineEdit {
+                            height: 36px;
+                            horizontal-stretch: 1;
+                            input-type: InputType.password;
+                            placeholder-text: "Password";
+                            text <=> root.new-profile-password;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        LineEdit {
+                            height: 36px;
+                            width: 116px;
+                            placeholder-text: "Timeout (s)";
+                            text <=> root.new-profile-timeout;
+                        }
+                        CheckBox {
+                            horizontal-stretch: 1;
+                            text: "Cache secret (requires Master Password)";
+                            checked <=> root.new-profile-cache;
+                        }
+                        VfButton {
+                            text: "Add";
+                            primary: true;
+                            clicked => { root.add-profile(); }
+                        }
+                    }
+                    VfDivider {}
+                    VfSectionTitle { text: "SAVED PROFILES"; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            for p in root.profiles: Rectangle {
+                                background: Theme.surface-alt;
+                                border-color: Theme.border;
+                                border-width: 1px;
+                                border-radius: 10px;
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: p.name; color: Theme.text; font-size: 13px; font-weight: 600; }
+                                        Text { text: p.details; color: Theme.muted; font-size: 11px; }
+                                    }
+                                    VfButton { text: "Delete"; compact: true; clicked => { root.remove-profile(p.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 2: SETTINGS (scrollable, grouped sections)
+            if root.active-tab == 2: VfCard {
+                vertical-stretch: 1;
+                ScrollView {
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+                        alignment: start;
+
+                        VfSectionTitle { text: "AUTO-LOCK & BACKGROUND AGENT"; }
+                        CheckBox {
+                            text: "Enable On-Demand Auto-Lock agent (0 MB RAM when idle)";
+                            checked <=> root.auto-lock-enabled;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: "Default idle timeout (seconds):";
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                height: 36px;
+                                width: 100px;
+                                text <=> root.default-timeout-text;
+                            }
+                        }
+
+                        VfDivider {}
+                        VfSectionTitle { text: "SECURITY & DEFAULTS"; }
+                        CheckBox {
+                            text: "Default to Quick Lock mode (header-only encryption)";
+                            checked <=> root.default-quick-mode;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: "Quick Lock header size (MB):";
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                height: 36px;
+                                width: 80px;
+                                text <=> root.quick-header-mb-text;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: "Default visibility:";
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                height: 36px;
+                                width: 260px;
+                                model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
+                                current-index <=> root.hide-mode-index;
+                            }
+                        }
+                        CheckBox {
+                            text: "Obfuscate .vfg filenames with random hex IDs by default";
+                            checked <=> root.obfuscate-names;
+                        }
+                        CheckBox {
+                            text: "Check for updates quietly on startup";
+                            checked <=> root.check-updates-startup;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            VfButton { text: "Save Settings"; primary: true; clicked => { root.save-settings(); } }
+                            VfButton { text: "Check for Updates"; clicked => { root.check-updates(); } }
+                        }
+
+                        VfDivider {}
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            VfSectionTitle { text: "MASTER PASSWORD"; vertical-alignment: center; }
+                            VfBadge {
+                                text: root.has-master-password ? "Enabled" : "Disabled";
+                                bg-color: root.has-master-password ? Theme.success-bg : Theme.surface-hover;
+                                fg-color: root.has-master-password ? Theme.success-text : Theme.muted;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                height: 36px;
+                                input-type: InputType.password;
+                                placeholder-text: "New Master Password";
+                                text <=> root.master-password-input;
+                            }
+                            VfButton {
+                                text: root.has-master-password ? "Change" : "Enable";
+                                primary: !root.has-master-password;
+                                clicked => { root.set-master-password(root.master-password-input); }
+                            }
+                            if root.has-master-password: VfButton {
+                                text: "Disable";
+                                danger: true;
+                                clicked => { root.disable-master-password(); }
+                            }
+                        }
+
+                        VfDivider {}
+                        VfSectionTitle { text: "ENCRYPTED BACKUP & RESTORE"; }
+                        Text {
+                            text: "Exports profiles, settings, and item index (encrypted with AES-256-GCM). Copy .vfg files separately.";
+                            color: Theme.muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                height: 36px;
+                                horizontal-stretch: 1;
+                                input-type: InputType.password;
+                                placeholder-text: "Backup password";
+                                text <=> root.backup-password-input;
+                            }
+                            VfButton { text: "Export Text"; clicked => { root.export-backup(); } }
+                            VfButton { text: "Restore"; clicked => { root.import-backup(); } }
+                        }
+                        LineEdit {
+                            height: 36px;
+                            placeholder-text: "VFBAK1:... (copy generated text or paste here to restore)";
+                            text <=> root.backup-text-input;
+                        }
+
+                        VfDivider {}
+                        VfSectionTitle { text: "SHELL INTEGRATION"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            VfButton { text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
+                            VfButton { text: "Unregister Shell Integration"; clicked => { root.unregister-shell(); } }
+                        }
+                    }
+                }
+            }
+
+            // TAB 3: ABOUT
+            if root.active-tab == 3: VfCard {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 28px;
+                    spacing: 14px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../../../assets/vaultforge-app.svg");
+                            width: 72px;
+                            height: 72px;
+                        }
+                    }
+                    Text {
+                        text: "VaultForge";
+                        color: Theme.text;
+                        font-size: 24px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        VfBadge {
+                            text: "Version " + root.app-version;
+                            bg-color: Theme.surface-alt;
+                            fg-color: Theme.text;
+                            outline-color: Theme.border;
+                        }
+                        VfBadge {
+                            text: "GPL-3.0-or-later";
+                            bg-color: #172554;
+                            fg-color: #93c5fd;
+                            outline-color: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: "A lightweight, cross-platform file, folder, and application locker.\nBuilt with Rust, Slint, AES-256-GCM, and Argon2id.";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Self-contained .vfg containers unlock on any OS without registry or local database dependencies.";
+                        color: Theme.subtle;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    VfDivider {}
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        VfButton {
+                            text: "GitHub Repository";
+                            primary: true;
+                            clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge"); }
+                        }
+                        VfButton {
+                            text: "Report Issue";
+                            clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge/issues"); }
+                        }
+                        VfButton {
+                            text: "Check Updates";
+                            clicked => { root.check-updates(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

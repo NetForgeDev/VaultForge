@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to VaultForge are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-25
+
+### Added
+- Self-contained `.vfg` container format with streaming `AES-256-GCM` encryption, `Argon2id` key derivation, key wrapping, and tamper detection (chunk ordering, truncation, trailing bytes, header AAD binding).
+- Optional 160-bit printable Recovery Keys for password-independent unlocking.
+- Optional Quick Lock mode (configurable 1–64 MB header encryption) for very large files.
+- Cross-platform uncompressed streaming directory/bundle archiver with strict path-traversal protection.
+- Encrypted local database (`vault-db.vdb`) with optional Master Password, password profiles, item tracking, and encrypted `.vfbak` / `VFBAK1:` text backup & restore.
+- Multi-selection right-click batching via cross-platform IPC (Named Pipe / Unix Domain Socket).
+- Platform adapters for Windows, macOS, and Linux (shell integration, `.vfg` association, idle detection, URL opener, and Windows hide attributes).
+- OS hide modes (`Visible`, `Hidden`, `Hidden + System`, and same-drive `Stealth`) plus random filename obfuscation.
+- Headless on-demand `vault-agent` background process for Auto-Lock with zero idle RAM footprint.
+- Modern dark-slate Slint 1.19 UI with custom components, centered startup window, responsive forms, About tab, and vector app/locked icons.
+- Built-in GitHub Releases updater with quiet startup check, minimal header badge, and mandatory `SHA-256` verification against `SHA256SUMS.txt`.
+- GitHub Actions CI and tag-triggered cross-platform Release workflows (Windows, Linux, macOS).
+
+### Security
+- Refuses to persist cached profile secrets on disk unless Master Password encryption is enabled.
+- Uses OS CSPRNG (`getrandom`) directly for all cryptographic keys, nonces, and salts.
+- Enforces `unsafe_code = "deny"` workspace-wide (isolated FFI wrappers only in `vault-platform` Windows calls) and zeroizes secret buffers in memory.

@@ -1,0 +1,140 @@
+export global Theme {
+    out property <color> bg: #0b1120;
+    out property <color> surface: #131c2e;
+    out property <color> surface-alt: #0f172a;
+    out property <color> surface-hover: #1e293b;
+    out property <color> border: #263349;
+    out property <color> border-strong: #334155;
+    out property <color> accent: #3b82f6;
+    out property <color> accent-hover: #2563eb;
+    out property <color> accent-press: #1d4ed8;
+    out property <color> danger: #dc2626;
+    out property <color> danger-hover: #b91c1c;
+    out property <color> danger-bg: #3b0f16;
+    out property <color> danger-border: #ef4444;
+    out property <color> danger-text: #fca5a5;
+    out property <color> success: #22c55e;
+    out property <color> success-bg: #082d1a;
+    out property <color> success-text: #86efac;
+    out property <color> warning: #f59e0b;
+    out property <color> warning-text: #fcd34d;
+    out property <color> text: #f8fafc;
+    out property <color> muted: #94a3b8;
+    out property <color> subtle: #64748b;
+}
+
+export component VfCard inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: 12px;
+    clip: true;
+}
+
+export component VfDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+export component VfSectionTitle inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    color: Theme.muted;
+    letter-spacing: 0.8px;
+}
+
+export component VfBadge inherits Rectangle {
+    in property <string> text;
+    in property <color> bg-color: Theme.surface-hover;
+    in property <color> fg-color: Theme.text;
+    in property <color> outline-color: transparent;
+    callback clicked();
+
+    height: 24px;
+    min-width: label.preferred-width + 18px;
+    background: root.bg-color;
+    border-color: root.outline-color;
+    border-width: root.outline-color == transparent ? 0px : 1px;
+    border-radius: 12px;
+
+    label := Text {
+        text: root.text;
+        color: root.fg-color;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VfButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> compact: false;
+    callback clicked();
+
+    height: root.compact ? 30px : 36px;
+    min-width: label.preferred-width + (root.compact ? 22px : 30px);
+    preferred-width: label.preferred-width + (root.compact ? 24px : 34px);
+    border-radius: 8px;
+    border-width: root.primary || root.danger ? 0px : 1px;
+    border-color: touch.has-hover ? Theme.border-strong : Theme.border;
+    background: root.primary
+        ? (touch.pressed ? Theme.accent-press : touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : root.danger
+            ? (touch.pressed ? #991b1b : touch.has-hover ? Theme.danger-hover : Theme.danger)
+            : (touch.pressed ? #0f172a : touch.has-hover ? Theme.surface-hover : Theme.surface-alt);
+
+    animate background { duration: 120ms; }
+
+    label := Text {
+        text: root.text;
+        color: root.primary || root.danger ? #ffffff : Theme.text;
+        font-size: root.compact ? 12px : 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VfTabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    horizontal-stretch: 1;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: root.active
+        ? Theme.accent
+        : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+
+    animate background, border-color { duration: 120ms; }
+
+    Text {
+        text: root.text;
+        color: root.active ? #ffffff : Theme.muted;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

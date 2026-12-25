@@ -1,0 +1,726 @@
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use zeroize::Zeroizing;
+
+use crate::archive;
+use crate::crypto::{
+    KEY_LEN, NONCE_LEN, PASSWORD_SLOT_LABEL, RECOVERY_SLOT_LABEL, decrypt_bytes,
+    derive_chunk_nonce, encrypt_bytes, generate_recovery_key, parse_recovery_key, random_bytes,
+    unwrap_dek, wrap_dek,
+};
+use crate::error::{VaultError, VaultResult};
+use crate::format::{
+    DEFAULT_CHUNK_SIZE, DEFAULT_QUICK_HEADER_BYTES, ItemKind, KdfParams, LockMode, MAGIC,
+    PublicHeader, SecretMetadata, has_magic, read_header, write_header,
+};
+
+const TAG_LEN: usize = 16;
+
+pub struct LockOptions<'a> {
+    pub password: &'a str,
+    pub mode: LockMode,
+    pub create_recovery_key: bool,
+    pub kdf: KdfParams,
+    pub remove_source: bool,
+    pub chunk_size: usize,
+    pub quick_header_bytes: u64,
+}
+
+impl<'a> LockOptions<'a> {
+    pub fn standard(password: &'a str) -> Self {
+        Self {
+            password,
+            mode: LockMode::FullStream,
+            create_recovery_key: true,
+            kdf: KdfParams::default(),
+            remove_source: false,
+            chunk_size: DEFAULT_CHUNK_SIZE,
+            quick_header_bytes: DEFAULT_QUICK_HEADER_BYTES,
+        }
+    }
+}
+
+pub enum UnlockSecret<'a> {
+    Password(&'a str),
+    RecoveryKey(&'a str),
+}
+
+pub struct LockResult {
+    pub vault_path: PathBuf,
+    pub recovery_key: Option<Zeroizing<String>>,
+}
+
+pub struct UnlockResult {
+    pub restored_path: PathBuf,
+    pub metadata: SecretMetadata,
+}
+
+pub fn is_vault_file(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; MAGIC.len()];
+    file.read_exact(&mut magic).is_ok() && has_magic(&magic)
+}
+
+pub fn lock_path(
+    source: &Path,
+    vault_path: &Path,
+    opts: &LockOptions<'_>,
+) -> VaultResult<LockResult> {
+    let meta = fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        return lock_bundle(&[source], vault_path, ItemKind::Directory, opts);
+    }
+    if !meta.is_file() {
+        return Err(VaultError::InvalidPath(format!(
+            "unsupported source type: {}",
+            source.display()
+        )));
+    }
+
+    let original_name = file_name_utf8(source)?;
+    let payload_size = meta.len();
+    let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+    let (header, recovery_key) =
+        build_header(&dek, original_name, ItemKind::File, payload_size, opts)?;
+
+    let temp_path = temp_sibling_path(vault_path);
+    let result = (|| -> VaultResult<()> {
+        let mut out = BufWriter::new(File::create(&temp_path)?);
+        write_header(&mut out, &header)?;
+
+        let mut input = BufReader::new(File::open(source)?);
+        match opts.mode {
+            LockMode::FullStream => {
+                let mut enc = ChunkedEncryptWriter::new(
+                    out,
+                    &dek,
+                    header.stream_nonce_prefix,
+                    opts.chunk_size,
+                );
+                io::copy(&mut input, &mut enc)?;
+                let mut out = enc.finish()?;
+                out.flush()?;
+                out.get_ref().sync_all()?;
+            }
+            LockMode::QuickHeader => {
+                let head_limit = payload_size.min(opts.quick_header_bytes);
+                let mut head = Vec::with_capacity(head_limit as usize);
+                input.by_ref().take(head_limit).read_to_end(&mut head)?;
+                let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, 0);
+                let sealed = encrypt_bytes(&dek, &nonce, &head, &chunk_aad(0, true))?;
+                out.write_all(&(sealed.len() as u64).to_le_bytes())?;
+                out.write_all(&sealed)?;
+                io::copy(&mut input, &mut out)?;
+                out.flush()?;
+                out.get_ref().sync_all()?;
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    fs::rename(&temp_path, vault_path)?;
+    if opts.remove_source {
+        fs::remove_file(source)?;
+    }
+    Ok(LockResult {
+        vault_path: vault_path.to_path_buf(),
+        recovery_key,
+    })
+}
+
+pub fn lock_bundle(
+    sources: &[&Path],
+    vault_path: &Path,
+    kind: ItemKind,
+    opts: &LockOptions<'_>,
+) -> VaultResult<LockResult> {
+    // Directories and multi-file bundles always use FullStream to hide structure.
+    let mut effective_opts = LockOptions {
+        password: opts.password,
+        mode: LockMode::FullStream,
+        create_recovery_key: opts.create_recovery_key,
+        kdf: opts.kdf,
+        remove_source: opts.remove_source,
+        chunk_size: opts.chunk_size,
+        quick_header_bytes: opts.quick_header_bytes,
+    };
+    effective_opts.mode = LockMode::FullStream;
+
+    let display_name = match (kind, sources) {
+        (ItemKind::Directory, [single]) => file_name_utf8(single)?,
+        _ => file_name_utf8(vault_path)?,
+    };
+
+    let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+    let (header, recovery_key) = build_header(&dek, display_name, kind, 0, &effective_opts)?;
+
+    let temp_path = temp_sibling_path(vault_path);
+    let result = (|| -> VaultResult<()> {
+        let mut out = BufWriter::new(File::create(&temp_path)?);
+        write_header(&mut out, &header)?;
+
+        let mut enc = ChunkedEncryptWriter::new(
+            out,
+            &dek,
+            header.stream_nonce_prefix,
+            effective_opts.chunk_size,
+        );
+        archive::pack_paths(sources, &mut enc)?;
+        let mut out = enc.finish()?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    fs::rename(&temp_path, vault_path)?;
+    if effective_opts.remove_source {
+        for src in sources {
+            if src.is_dir() {
+                fs::remove_dir_all(src)?;
+            } else {
+                fs::remove_file(src)?;
+            }
+        }
+    }
+    Ok(LockResult {
+        vault_path: vault_path.to_path_buf(),
+        recovery_key,
+    })
+}
+
+pub fn inspect_vault(
+    vault_path: &Path,
+    secret: UnlockSecret<'_>,
+) -> VaultResult<(PublicHeader, SecretMetadata)> {
+    let mut reader = BufReader::new(File::open(vault_path)?);
+    let (header, _) = read_header(&mut reader)?;
+    let dek = unlock_dek(&header, secret)?;
+    let meta = decrypt_metadata(&header, &dek)?;
+    Ok((header, meta))
+}
+
+pub fn unlock_vault(
+    vault_path: &Path,
+    dest_dir: &Path,
+    secret: UnlockSecret<'_>,
+) -> VaultResult<UnlockResult> {
+    let mut reader = BufReader::new(File::open(vault_path)?);
+    let (header, _) = read_header(&mut reader)?;
+    let dek = unlock_dek(&header, secret)?;
+    let meta = decrypt_metadata(&header, &dek)?;
+
+    fs::create_dir_all(dest_dir)?;
+    match meta.item_kind {
+        ItemKind::File => {
+            let safe_name = sanitize_file_name(&meta.original_name)?;
+            let restored_path = dest_dir.join(safe_name);
+            let temp_path = temp_sibling_path(&restored_path);
+
+            let res = (|| -> VaultResult<()> {
+                let mut out = BufWriter::new(File::create(&temp_path)?);
+                match header.mode {
+                    LockMode::FullStream => {
+                        let mut dec = ChunkedDecryptReader::new(
+                            reader,
+                            &dek,
+                            header.stream_nonce_prefix,
+                            header.chunk_size as usize,
+                        );
+                        io::copy(&mut dec, &mut out).map_err(|e| dec.take_error(e))?;
+                    }
+                    LockMode::QuickHeader => {
+                        let mut len_buf = [0u8; 8];
+                        reader
+                            .read_exact(&mut len_buf)
+                            .map_err(|_| VaultError::InvalidFormat)?;
+                        let sealed_len = u64::from_le_bytes(len_buf);
+                        let max_sealed = header.quick_header_bytes.saturating_add(TAG_LEN as u64);
+                        if sealed_len > max_sealed {
+                            return Err(VaultError::InvalidFormat);
+                        }
+                        let mut sealed = vec![0u8; sealed_len as usize];
+                        reader
+                            .read_exact(&mut sealed)
+                            .map_err(|_| VaultError::AuthenticationFailed)?;
+                        let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, 0);
+                        let plain_head = decrypt_bytes(&dek, &nonce, &sealed, &chunk_aad(0, true))?;
+                        out.write_all(&plain_head)?;
+                        io::copy(&mut reader, &mut out)?;
+                    }
+                }
+                out.flush()?;
+                out.get_ref().sync_all()?;
+                Ok(())
+            })();
+
+            if let Err(err) = res {
+                let _ = fs::remove_file(&temp_path);
+                return Err(err);
+            }
+            fs::rename(&temp_path, &restored_path)?;
+            Ok(UnlockResult {
+                restored_path,
+                metadata: meta,
+            })
+        }
+        ItemKind::Directory | ItemKind::Bundle => {
+            let mut dec = ChunkedDecryptReader::new(
+                reader,
+                &dek,
+                header.stream_nonce_prefix,
+                header.chunk_size as usize,
+            );
+            archive::unpack_archive(&mut dec, dest_dir).map_err(|e| match e {
+                VaultError::Io(io_err) => dec.take_error(io_err),
+                other => other,
+            })?;
+            let restored_path = if meta.item_kind == ItemKind::Directory {
+                dest_dir.join(sanitize_file_name(&meta.original_name)?)
+            } else {
+                dest_dir.to_path_buf()
+            };
+            Ok(UnlockResult {
+                restored_path,
+                metadata: meta,
+            })
+        }
+    }
+}
+
+fn build_header(
+    dek: &[u8; KEY_LEN],
+    original_name: String,
+    item_kind: ItemKind,
+    payload_size: u64,
+    opts: &LockOptions<'_>,
+) -> VaultResult<(PublicHeader, Option<Zeroizing<String>>)> {
+    if opts.chunk_size == 0 {
+        return Err(VaultError::InvalidFormat);
+    }
+
+    let password_slot = wrap_dek(
+        dek,
+        opts.password.as_bytes(),
+        PASSWORD_SLOT_LABEL,
+        opts.mode,
+        &opts.kdf,
+    )?;
+    let (recovery_slot, recovery_key) = if opts.create_recovery_key {
+        let formatted = generate_recovery_key()?;
+        let raw = parse_recovery_key(&formatted)?;
+        let slot = wrap_dek(
+            dek,
+            raw.as_slice(),
+            RECOVERY_SLOT_LABEL,
+            opts.mode,
+            &opts.kdf,
+        )?;
+        (Some(slot), Some(formatted))
+    } else {
+        (None, None)
+    };
+
+    let stream_nonce_prefix = random_bytes::<8>()?;
+    let meta_nonce = random_bytes::<NONCE_LEN>()?;
+    let created_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let meta = SecretMetadata {
+        original_name,
+        item_kind,
+        payload_size,
+        created_at_unix,
+    };
+    let meta_json = Zeroizing::new(serde_json::to_vec(&meta)?);
+
+    let mut header = PublicHeader {
+        mode: opts.mode,
+        kdf: opts.kdf,
+        chunk_size: opts.chunk_size as u32,
+        quick_header_bytes: opts.quick_header_bytes,
+        stream_nonce_prefix,
+        password_slot,
+        recovery_slot,
+        meta_nonce,
+        encrypted_meta: Vec::new(),
+    };
+    header.encrypted_meta =
+        encrypt_bytes(dek, &header.meta_nonce, &meta_json, &metadata_aad(&header))?;
+    Ok((header, recovery_key))
+}
+
+fn unlock_dek(
+    header: &PublicHeader,
+    secret: UnlockSecret<'_>,
+) -> VaultResult<Zeroizing<[u8; KEY_LEN]>> {
+    match secret {
+        UnlockSecret::Password(pw) => unwrap_dek(
+            &header.password_slot,
+            pw.as_bytes(),
+            PASSWORD_SLOT_LABEL,
+            header.mode,
+            &header.kdf,
+        ),
+        UnlockSecret::RecoveryKey(rk) => {
+            let slot = header
+                .recovery_slot
+                .as_ref()
+                .ok_or(VaultError::AuthenticationFailed)?;
+            let raw = parse_recovery_key(rk)?;
+            unwrap_dek(
+                slot,
+                raw.as_slice(),
+                RECOVERY_SLOT_LABEL,
+                header.mode,
+                &header.kdf,
+            )
+        }
+    }
+}
+
+fn decrypt_metadata(header: &PublicHeader, dek: &[u8; KEY_LEN]) -> VaultResult<SecretMetadata> {
+    let plain = decrypt_bytes(
+        dek,
+        &header.meta_nonce,
+        &header.encrypted_meta,
+        &metadata_aad(header),
+    )?;
+    Ok(serde_json::from_slice(&plain)?)
+}
+
+fn metadata_aad(header: &PublicHeader) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(48);
+    aad.extend_from_slice(&MAGIC);
+    aad.push(match header.mode {
+        LockMode::FullStream => 1,
+        LockMode::QuickHeader => 2,
+    });
+    aad.extend_from_slice(&header.chunk_size.to_le_bytes());
+    aad.extend_from_slice(&header.quick_header_bytes.to_le_bytes());
+    aad.extend_from_slice(&header.stream_nonce_prefix);
+    aad.extend_from_slice(&header.password_slot.salt);
+    aad.push(u8::from(header.recovery_slot.is_some()));
+    aad
+}
+
+fn chunk_aad(index: u32, is_final: bool) -> [u8; 5] {
+    let mut aad = [0u8; 5];
+    aad[..4].copy_from_slice(&index.to_le_bytes());
+    aad[4] = u8::from(is_final);
+    aad
+}
+
+fn file_name_utf8(path: &Path) -> VaultResult<String> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| VaultError::InvalidPath(path.display().to_string()))
+}
+
+fn sanitize_file_name(name: &str) -> VaultResult<&str> {
+    let p = Path::new(name);
+    let mut comps = p.components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) if !name.contains('\0') => Ok(name),
+        _ => Err(VaultError::InvalidFormat),
+    }
+}
+
+fn temp_sibling_path(target: &Path) -> PathBuf {
+    let nonce = random_bytes::<4>().unwrap_or([0x5a; 4]);
+    let suffix = format!(
+        ".{:02x}{:02x}{:02x}{:02x}.tmp",
+        nonce[0], nonce[1], nonce[2], nonce[3]
+    );
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    target.with_file_name(name)
+}
+
+struct ChunkedEncryptWriter<W: Write> {
+    inner: W,
+    dek: Zeroizing<[u8; KEY_LEN]>,
+    prefix: [u8; 8],
+    chunk_size: usize,
+    chunk_index: u32,
+    buf: Vec<u8>,
+}
+
+impl<W: Write> ChunkedEncryptWriter<W> {
+    fn new(inner: W, dek: &[u8; KEY_LEN], prefix: [u8; 8], chunk_size: usize) -> Self {
+        Self {
+            inner,
+            dek: Zeroizing::new(*dek),
+            prefix,
+            chunk_size,
+            chunk_index: 0,
+            buf: Vec::with_capacity(chunk_size),
+        }
+    }
+
+    fn flush_chunk(&mut self, len: usize, is_final: bool) -> VaultResult<()> {
+        let nonce = derive_chunk_nonce(&self.prefix, self.chunk_index);
+        let ct = encrypt_bytes(
+            &self.dek,
+            &nonce,
+            &self.buf[..len],
+            &chunk_aad(self.chunk_index, is_final),
+        )?;
+        let ct_len = u32::try_from(ct.len()).map_err(|_| VaultError::InvalidFormat)?;
+        self.inner.write_all(&ct_len.to_le_bytes())?;
+        self.inner.write_all(&[u8::from(is_final)])?;
+        self.inner.write_all(&ct)?;
+        self.buf.drain(..len);
+        self.chunk_index = self
+            .chunk_index
+            .checked_add(1)
+            .ok_or(VaultError::ChunkCounterOverflow)?;
+        Ok(())
+    }
+
+    fn finish(mut self) -> VaultResult<W> {
+        // Keep one final authenticated frame even for 0-byte payloads.
+        while self.buf.len() > self.chunk_size {
+            self.flush_chunk(self.chunk_size, false)?;
+        }
+        let remaining = self.buf.len();
+        self.flush_chunk(remaining, true)?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: Write> Write for ChunkedEncryptWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        // Strictly greater than chunk_size so the last frame is emitted with is_final = true.
+        while self.buf.len() > self.chunk_size {
+            self.flush_chunk(self.chunk_size, false)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+struct ChunkedDecryptReader<R: Read> {
+    inner: R,
+    dek: Zeroizing<[u8; KEY_LEN]>,
+    prefix: [u8; 8],
+    max_ct_len: usize,
+    chunk_index: u32,
+    current: Zeroizing<Vec<u8>>,
+    pos: usize,
+    finished: bool,
+    last_err: Option<VaultError>,
+}
+
+impl<R: Read> ChunkedDecryptReader<R> {
+    fn new(inner: R, dek: &[u8; KEY_LEN], prefix: [u8; 8], chunk_size: usize) -> Self {
+        Self {
+            inner,
+            dek: Zeroizing::new(*dek),
+            prefix,
+            max_ct_len: chunk_size.saturating_add(TAG_LEN),
+            chunk_index: 0,
+            current: Zeroizing::new(Vec::new()),
+            pos: 0,
+            finished: false,
+            last_err: None,
+        }
+    }
+
+    fn load_next(&mut self) -> VaultResult<()> {
+        let mut len_buf = [0u8; 4];
+        self.inner
+            .read_exact(&mut len_buf)
+            .map_err(|_| VaultError::AuthenticationFailed)?;
+        let ct_len = u32::from_le_bytes(len_buf) as usize;
+        if ct_len < TAG_LEN || ct_len > self.max_ct_len {
+            return Err(VaultError::InvalidFormat);
+        }
+
+        let mut flag = [0u8; 1];
+        self.inner
+            .read_exact(&mut flag)
+            .map_err(|_| VaultError::AuthenticationFailed)?;
+        let is_final = match flag[0] {
+            0 => false,
+            1 => true,
+            _ => return Err(VaultError::InvalidFormat),
+        };
+
+        let mut ct = vec![0u8; ct_len];
+        self.inner
+            .read_exact(&mut ct)
+            .map_err(|_| VaultError::AuthenticationFailed)?;
+        let nonce = derive_chunk_nonce(&self.prefix, self.chunk_index);
+        self.current = decrypt_bytes(
+            &self.dek,
+            &nonce,
+            &ct,
+            &chunk_aad(self.chunk_index, is_final),
+        )?;
+        self.pos = 0;
+        self.chunk_index = self
+            .chunk_index
+            .checked_add(1)
+            .ok_or(VaultError::ChunkCounterOverflow)?;
+
+        if is_final {
+            // Reject any trailing bytes appended after the final authenticated frame.
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? != 0 {
+                return Err(VaultError::AuthenticationFailed);
+            }
+            self.finished = true;
+        }
+        Ok(())
+    }
+
+    fn take_error(&mut self, fallback: io::Error) -> VaultError {
+        self.last_err.take().unwrap_or(VaultError::Io(fallback))
+    }
+}
+
+impl<R: Read> Read for ChunkedDecryptReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        while self.pos >= self.current.len() {
+            if self.finished {
+                return Ok(0);
+            }
+            if let Err(err) = self.load_next() {
+                let msg = err.to_string();
+                self.last_err = Some(err);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
+            }
+        }
+        let n = out.len().min(self.current.len() - self.pos);
+        out[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_opts(password: &str, mode: LockMode) -> LockOptions<'_> {
+        LockOptions {
+            password,
+            mode,
+            create_recovery_key: true,
+            kdf: KdfParams {
+                m_cost_kib: 1024,
+                t_cost: 1,
+                p_cost: 1,
+            },
+            remove_source: false,
+            chunk_size: 16,
+            quick_header_bytes: 32,
+        }
+    }
+
+    fn unique_temp_dir(label: &str) -> VaultResult<PathBuf> {
+        let id = random_bytes::<4>()?;
+        let dir = std::env::temp_dir().join(format!(
+            "vf-test-{label}-{:02x}{:02x}{:02x}{:02x}",
+            id[0], id[1], id[2], id[3]
+        ));
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn full_stream_file_round_trip_and_recovery() -> VaultResult<()> {
+        let dir = unique_temp_dir("full")?;
+        let src = dir.join("secret.txt");
+        let payload = b"VaultForge streaming AES-256-GCM test payload across multiple chunks!";
+        fs::write(&src, payload)?;
+
+        let vault = dir.join("secret.bin");
+        let locked = lock_path(&src, &vault, &test_opts("pw-123", LockMode::FullStream))?;
+        assert!(is_vault_file(&vault));
+
+        let out_dir = dir.join("out");
+        let unlocked = unlock_vault(&vault, &out_dir, UnlockSecret::Password("pw-123"))?;
+        assert_eq!(fs::read(&unlocked.restored_path)?, payload);
+
+        let rk = locked.recovery_key.ok_or(VaultError::InvalidRecoveryKey)?;
+        let out_rk = dir.join("out_rk");
+        let unlocked_rk = unlock_vault(&vault, &out_rk, UnlockSecret::RecoveryKey(&rk))?;
+        assert_eq!(fs::read(&unlocked_rk.restored_path)?, payload);
+
+        assert!(unlock_vault(&vault, &dir.join("bad"), UnlockSecret::Password("nope")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn detects_tampered_trailing_byte() -> VaultResult<()> {
+        let dir = unique_temp_dir("tamper")?;
+        let src = dir.join("a.txt");
+        fs::write(&src, b"immutable bytes")?;
+        let vault = dir.join("a.vfg");
+        lock_path(&src, &vault, &test_opts("pw", LockMode::FullStream))?;
+
+        let mut bytes = fs::read(&vault)?;
+        bytes.push(0x42);
+        fs::write(&vault, bytes)?;
+        assert!(unlock_vault(&vault, &dir.join("out"), UnlockSecret::Password("pw")).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn quick_header_and_directory_bundle_round_trip() -> VaultResult<()> {
+        let dir = unique_temp_dir("quick_dir")?;
+        let big = dir.join("movie.bin");
+        let data: Vec<u8> = (0u8..120).collect();
+        fs::write(&big, &data)?;
+        let quick_vault = dir.join("movie.vfg");
+        lock_path(&big, &quick_vault, &test_opts("pw", LockMode::QuickHeader))?;
+        let unlocked_q = unlock_vault(
+            &quick_vault,
+            &dir.join("q_out"),
+            UnlockSecret::Password("pw"),
+        )?;
+        assert_eq!(fs::read(&unlocked_q.restored_path)?, data);
+
+        let folder = dir.join("docs");
+        fs::create_dir_all(folder.join("sub"))?;
+        fs::write(folder.join("sub/note.txt"), b"nested ok")?;
+        let dir_vault = dir.join("docs.vfg");
+        lock_path(&folder, &dir_vault, &test_opts("pw", LockMode::FullStream))?;
+        let unlocked_d =
+            unlock_vault(&dir_vault, &dir.join("d_out"), UnlockSecret::Password("pw"))?;
+        assert_eq!(
+            fs::read(unlocked_d.restored_path.join("sub/note.txt"))?,
+            b"nested ok"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

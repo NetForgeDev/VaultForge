@@ -1,0 +1,16 @@
+[package]
+name = "vault-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+vault-db = { path = "../vault-db" }
+vault-ipc = { path = "../vault-ipc" }
+vault-platform = { path = "../vault-platform" }
+
+[lints]
+workspace = true

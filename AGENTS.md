@@ -1,0 +1,66 @@
+# AGENTS.md — VaultForge
+
+Cross-platform, lightweight file/folder/app locker written in Rust (`github.com/NetForgeDev/VaultForge`).
+All code, identifiers, comments, commits, and docs MUST be written in English.
+
+## Commands
+
+Run from repository root:
+
+- `cargo check --workspace` — fast type/compile check
+- `cargo test --workspace` — run all unit and integration tests
+- `cargo clippy --workspace --all-targets -- -D warnings` — strict lint gate
+- `cargo fmt --all -- --check` — verify formatting
+- `cargo build --release` — optimized production build
+
+Before finishing any change to Rust code, run `cargo test` and `cargo clippy` for touched crates.
+
+## Stack & Target
+
+- Rust `edition = "2024"`, MSRV `1.95`
+- UI: `slint = "1.19"` (native, low-memory, cross-platform)
+- Networking & updates: `ureq = "3"` (sync rustls HTTPS), `sha2 = "0.11"`, `semver = "1"`
+- Crypto: `aes-gcm = "0.11"`, `argon2 = "0.5"`, `getrandom = "0.4"`, `zeroize = "1.8"`
+- License: `GPL-3.0-or-later` (required for open-source Slint use)
+- Targets: Windows, macOS, Linux
+
+## Workspace Architecture
+
+Keep strict one-way dependencies:
+
+- `crates/vault-core` — pure Rust crypto, `.vfg` container format, key wrapping, Recovery Key, streaming/quick lock engines. **Must NOT depend on UI, DB, or OS shell crates.**
+- `crates/vault-db` — local index for locked items, profiles, and auto-lock rules (encrypted when Master Password is enabled).
+- `crates/vault-ipc` — single-instance collector (Named Pipe / Unix Socket) for multi-selection right-click and UI↔Agent messaging.
+- `crates/vault-platform` — `PlatformAdapter` trait + `windows.rs` / `macos.rs` / `linux.rs` (context menus, file associations, idle detection, icons).
+- `crates/vault-agent` — headless on-demand user-session background agent for Auto-Lock; exits when no unlocked item awaits relock.
+- `crates/vault-app` — CLI entry, Slint unlock/lock popup, and management dashboard.
+  - Includes `ui/components.slint` (custom design system), `About` tab, GitHub Releases updater (`updater.rs` with mandatory `SHA256SUMS.txt` verification), and encrypted backup/restore (`VFBAK1:` / `.vfbak`).
+- `.github/workflows/` — cross-platform `ci.yml` and tag-triggered `release.yml` generating `SHA256SUMS.txt`.
+
+## Core Design Invariants
+
+- **Self-contained `.vfg` files:** All decryption metadata (magic bytes `VAULTFG\0`, format version, mode, KDF params, salt, wrapped DEK, encrypted original filename/type) lives inside the `.vfg` header. Files MUST unlock on any machine/OS without the local DB or registry.
+- **Same-volume operations:** Never move user files off their original drive when locking or unlocking.
+- **Independent Master Password:** Panel Master Password encrypts the local DB only; it MUST NOT be required to unlock an individual `.vfg` file.
+- **Mandatory update checksums:** Never accept or execute a downloaded release asset without verifying its SHA-256 against `SHA256SUMS.txt` over HTTPS.
+- **Hide modes vs. encryption:** OS hiding (`Hidden`, `SuperHidden`, `Stealth`) is strictly layered on top of `.vfg` encryption; `Stealth` always stays on the source volume.
+- **Coding style:** KISS, YAGNI, SRP (~150–400 lines per module), DRY (extract only truly shared logic), trait-based OS abstraction, flat early returns, explicit `thiserror` errors, and "why"-only comments.
+
+## Boundaries
+
+### Always
+- Use `getrandom::fill` directly for cryptographic nonces, salts, and keys (never `rand::thread_rng`).
+- Wrap secret key buffers and password strings with `Zeroizing` / `ZeroizeOnDrop`.
+- Add unit tests for every `.vfg` header change, crypto round-trip, tamper rejection, and wrong-password case.
+- Update this `AGENTS.md` when adding crates, changing commands, or modifying format/security invariants.
+
+### Ask First
+- Changing the `.vfg` binary header layout in a backwards-incompatible way.
+- Adding new external crates, C/system build dependencies, or OS kernel/driver dependencies.
+- Changing the repository license or switching UI frameworks.
+
+### Never
+- Store plaintext passwords anywhere (profiles use salted Argon2id + key wrapping).
+- Log or print passwords, DEKs, recovery keys, or decrypted contents.
+- Delete or overwrite the source file before the encrypted output is flushed and synced to disk.
+- Silently swallow decryption, authentication-tag, or file-in-use errors.

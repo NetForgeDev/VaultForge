@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vault-core",
+    "crates/vault-db",
+    "crates/vault-ipc",
+    "crates/vault-platform",
+    "crates/vault-agent",
+    "crates/vault-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/NetForgeDev/VaultForge"
+authors = ["NetForgeDev"]
+
+[workspace.dependencies]
+aes-gcm = "0.11"
+argon2 = "0.5"
+getrandom = "0.4"
+interprocess = "2.4"
+serde = { version = "1", features = ["derive"] }
+semver = "1"
+serde_json = "1"
+sha2 = "0.11"
+slint = "1.19"
+slint-build = "1.19"
+thiserror = "2"
+ureq = "3"
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
+zeroize = { version = "1.8", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"

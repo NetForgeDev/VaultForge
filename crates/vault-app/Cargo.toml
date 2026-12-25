@@ -1,0 +1,28 @@
+[package]
+name = "vault-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+build = "build.rs"
+
+[dependencies]
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+slint.workspace = true
+vault-core = { path = "../vault-core" }
+vault-db = { path = "../vault-db" }
+vault-ipc = { path = "../vault-ipc" }
+vault-platform = { path = "../vault-platform" }
+zeroize.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[lints]
+workspace = true

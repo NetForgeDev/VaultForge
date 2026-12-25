@@ -1,0 +1,211 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use semver::Version;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+const LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/NetForgeDev/VaultForge/releases/latest";
+const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
+const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+const USER_AGENT: &str = concat!("VaultForge/", env!("CARGO_PKG_VERSION"));
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub html_url: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub checksums_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheck {
+    UpToDate(String),
+    Available(ReleaseInfo),
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+pub fn check_latest_release(current_version: &str) -> Result<UpdateCheck, String> {
+    let agent = http_agent()?;
+    let body = agent
+        .get(LATEST_RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| format!("Update check failed: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed to read release metadata: {e}"))?;
+
+    let release: GithubRelease =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid release JSON: {e}"))?;
+    let current = parse_version(current_version)?;
+    let latest = parse_version(&release.tag_name)?;
+    if latest <= current {
+        return Ok(UpdateCheck::UpToDate(current.to_string()));
+    }
+
+    let wanted = current_asset_name();
+    let matched = release.assets.iter().find(|a| a.name == wanted);
+    let checksums = release
+        .assets
+        .iter()
+        .find(|a| a.name == CHECKSUMS_ASSET_NAME);
+
+    Ok(UpdateCheck::Available(ReleaseInfo {
+        version: latest.to_string(),
+        html_url: release.html_url,
+        asset_name: matched.map(|a| a.name.clone()),
+        asset_url: matched.map(|a| a.browser_download_url.clone()),
+        checksums_url: checksums.map(|a| a.browser_download_url.clone()),
+    }))
+}
+
+pub fn download_and_verify(info: &ReleaseInfo, dest_dir: &Path) -> Result<PathBuf, String> {
+    let asset_name = info
+        .asset_name
+        .as_deref()
+        .ok_or_else(|| "No release package matches this OS/architecture.".to_owned())?;
+    let asset_url = info
+        .asset_url
+        .as_deref()
+        .ok_or_else(|| "Release package download URL is missing.".to_owned())?;
+    let checksums_url = info.checksums_url.as_deref().ok_or_else(|| {
+        "Release is missing SHA256SUMS.txt; refusing unverified download.".to_owned()
+    })?;
+
+    ensure_https(asset_url)?;
+    ensure_https(checksums_url)?;
+
+    let agent = http_agent()?;
+    let sums_text = agent
+        .get(checksums_url)
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| format!("Failed to download checksums: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed to read checksums: {e}"))?;
+
+    let expected_hash = parse_sha256sums(&sums_text, asset_name).ok_or_else(|| {
+        format!("Checksum entry for {asset_name} not found in {CHECKSUMS_ASSET_NAME}.")
+    })?;
+
+    let bytes = agent
+        .get(asset_url)
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| format!("Failed to download update: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD_BYTES)
+        .read_to_vec()
+        .map_err(|e| format!("Failed to read update payload: {e}"))?;
+
+    let actual_hash = sha256_hex(&bytes);
+    if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+        return Err("SHA-256 verification failed! Downloaded file was discarded.".to_owned());
+    }
+
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let dest = dest_dir.join(asset_name);
+    let mut file = File::create(&dest).map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+pub fn current_asset_name() -> String {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let ext = match os {
+        "windows" => "zip",
+        "macos" => "dmg",
+        _ => "tar.gz",
+    };
+    format!("VaultForge-{os}-{arch}.{ext}")
+}
+
+fn http_agent() -> Result<ureq::Agent, String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build();
+    Ok(config.into())
+}
+
+fn parse_version(raw: &str) -> Result<Version, String> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    Version::parse(trimmed).map_err(|e| format!("Invalid version '{raw}': {e}"))
+}
+
+fn ensure_https(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Refusing non-HTTPS update URL.".to_owned());
+    }
+    Ok(())
+}
+
+fn parse_sha256sums(content: &str, asset_name: &str) -> Option<String> {
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == asset_name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_versions_and_checksums() -> Result<(), String> {
+        assert!(parse_version("v0.2.0")? > parse_version("0.1.0")?);
+        assert_eq!(parse_version("V1.2.3")?, parse_version("1.2.3")?);
+
+        let sums = format!(
+            "{} *VaultForge-windows-x86_64.zip\n{}  other.tar.gz\n",
+            sha256_hex(b"payload"),
+            "0".repeat(64)
+        );
+        assert_eq!(
+            parse_sha256sums(&sums, "VaultForge-windows-x86_64.zip"),
+            Some(sha256_hex(b"payload"))
+        );
+        assert_eq!(parse_sha256sums(&sums, "missing.zip"), None);
+        assert!(ensure_https("https://github.com/NetForgeDev/VaultForge").is_ok());
+        assert!(ensure_https("http://example.com/file.zip").is_err());
+        Ok(())
+    }
+}
