@@ -1,9 +1,7 @@
-#![cfg_attr(all(not(test), target_os = "windows"), windows_subsystem = "windows")]
-
-mod monitor;
+pub mod monitor;
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,7 +17,7 @@ const IPC_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const ACTIVITY_RESET_THRESHOLD: Duration = Duration::from_secs(5);
 
-fn main() {
+pub fn run_agent() {
     let platform = current_platform();
     let Ok(paths) = platform.app_paths() else {
         return;
@@ -122,21 +120,7 @@ fn load_pending_items(db_path: &Path) -> Vec<PendingItem> {
 }
 
 fn spawn_relock(record_id: &str) {
-    if let Some(app_exe) = sibling_app_exe() {
-        let _ = Command::new(app_exe)
-            .args(["--auto-relock", record_id])
-            .spawn();
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).args(["--auto-relock", record_id]).spawn();
     }
-}
-
-fn sibling_app_exe() -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    let dir = current.parent()?;
-    let name = if cfg!(target_os = "windows") {
-        "vault-app.exe"
-    } else {
-        "vault-app"
-    };
-    let candidate = dir.join(name);
-    candidate.exists().then_some(candidate)
 }

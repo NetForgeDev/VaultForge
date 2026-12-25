@@ -49,9 +49,10 @@
 
 Download the latest package for your platform from [GitHub Releases](https://github.com/NetForgeDev/VaultForge/releases/latest) and verify its checksum against `SHA256SUMS.txt`:
 
-- **Windows:** `VaultForge-windows-x86_64.zip`
-- **Linux:** `VaultForge-linux-x86_64.tar.gz`
-- **macOS (Apple Silicon):** `VaultForge-macos-aarch64.dmg`
+- **Windows Installer:** `VaultForge-<version>-windows-x86_64-setup.exe` (with optional right-click menu & `.vfg` association)
+- **Windows Portable:** `VaultForge-<version>-windows-x86_64-portable.exe` (single standalone executable)
+- **Linux:** `VaultForge-<version>-linux-x86_64.tar.gz`
+- **macOS (Apple Silicon):** `VaultForge-<version>-macos-aarch64.dmg`
 
 After extracting, run `vault-app` and click **Register Context Menu & .vfg Icon** under **Settings** to enable file associations and context menu integration.
 

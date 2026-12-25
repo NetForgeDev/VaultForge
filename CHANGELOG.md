@@ -4,6 +4,14 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-25
+
+### Changed
+- Merged `vault-agent` directly into a single `VaultForge` binary via the `--agent` flag across Windows, Linux, and macOS.
+- Added embedded multi-size Windows executable icon, version metadata (`winresource`), and locked `.vfg` file icon (`assets/vaultforge-locked.ico`).
+- Added Inno Setup Windows installer (`VaultForge-*-windows-x86_64-setup.exe`) with optional right-click context menu & `.vfg` association checkbox, alongside a single-file portable executable (`VaultForge-*-windows-x86_64-portable.exe`).
+- Upgraded all GitHub Actions workflows to native Node.js 24 action versions to eliminate deprecation warnings.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

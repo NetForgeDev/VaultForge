@@ -62,8 +62,18 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheck, String
         return Ok(UpdateCheck::UpToDate(current.to_string()));
     }
 
-    let wanted = current_asset_name();
-    let matched = release.assets.iter().find(|a| a.name == wanted);
+    let version_str = latest.to_string();
+    let wanted = current_asset_name(&version_str);
+    let fallback = format!(
+        "VaultForge-{version_str}-{}-{}-portable.exe",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let matched = release
+        .assets
+        .iter()
+        .find(|a| a.name == wanted)
+        .or_else(|| release.assets.iter().find(|a| a.name == fallback));
     let checksums = release
         .assets
         .iter()
@@ -132,15 +142,14 @@ pub fn download_and_verify(info: &ReleaseInfo, dest_dir: &Path) -> Result<PathBu
     Ok(dest)
 }
 
-pub fn current_asset_name() -> String {
+pub fn current_asset_name(version: &str) -> String {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
-    let ext = match os {
-        "windows" => "zip",
-        "macos" => "dmg",
-        _ => "tar.gz",
-    };
-    format!("VaultForge-{os}-{arch}.{ext}")
+    match os {
+        "windows" => format!("VaultForge-{version}-windows-{arch}-setup.exe"),
+        "macos" => format!("VaultForge-{version}-macos-{arch}.dmg"),
+        _ => format!("VaultForge-{version}-linux-{arch}.tar.gz"),
+    }
 }
 
 fn http_agent() -> Result<ureq::Agent, String> {

@@ -41,7 +41,7 @@ impl PlatformAdapter for MacosAdapter {
             fs::create_dir_all(&agents_dir)?;
             let exe = xml_escape(&agent_exe.display().to_string());
             let plist = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{LAUNCH_AGENT_LABEL}</string>\n  <key>ProgramArguments</key><array><string>{exe}</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{LAUNCH_AGENT_LABEL}</string>\n  <key>ProgramArguments</key><array><string>{exe}</string><string>--agent</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
             );
             fs::write(plist_path, plist)?;
         } else {

@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 build = "build.rs"
 
+[[bin]]
+name = "VaultForge"
+path = "src/main.rs"
+
 [dependencies]
 semver.workspace = true
 serde.workspace = true
@@ -19,10 +23,14 @@ vault-core = { path = "../vault-core" }
 vault-db = { path = "../vault-db" }
 vault-ipc = { path = "../vault-ipc" }
 vault-platform = { path = "../vault-platform" }
+vault-agent = { path = "../vault-agent" }
 zeroize.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
 
 [lints]
 workspace = true

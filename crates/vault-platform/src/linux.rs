@@ -84,7 +84,7 @@ impl PlatformAdapter for LinuxAdapter {
         if enabled {
             fs::create_dir_all(&autostart_dir)?;
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=VaultForge Agent\nExec=\"{}\"\nTerminal=false\nNoDisplay=true\n",
+                "[Desktop Entry]\nType=Application\nName=VaultForge Agent\nExec=\"{}\" --agent\nTerminal=false\nNoDisplay=true\n",
                 agent_exe.display()
             );
             fs::write(file, content)?;

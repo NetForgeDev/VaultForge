@@ -326,10 +326,8 @@ impl AppController {
         s.check_updates_on_startup = update.check_updates;
         store.save().map_err(|e| e.to_string())?;
 
-        if let Some(agent_exe) = sibling_agent_exe() {
-            let _ = self
-                .platform
-                .set_autostart_agent(&agent_exe, update.auto_lock);
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = self.platform.set_autostart_agent(&exe, update.auto_lock);
         }
         self.sync_agent();
         Ok(())
@@ -439,9 +437,9 @@ impl AppController {
         let ep = endpoint_name(EndpointKind::Agent);
         if needs {
             if send_request(&ep, &IpcRequest::AgentReload).is_err()
-                && let Some(agent_exe) = sibling_agent_exe()
+                && let Ok(exe) = std::env::current_exe()
             {
-                let _ = Command::new(agent_exe).spawn();
+                let _ = Command::new(exe).arg("--agent").spawn();
             }
         } else {
             let _ = send_request(&ep, &IpcRequest::AgentShutdown);
@@ -524,16 +522,4 @@ fn unique_vault_path(dir: &Path, stem: &str) -> PathBuf {
         }
     }
     base
-}
-
-fn sibling_agent_exe() -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    let dir = current.parent()?;
-    let name = if cfg!(target_os = "windows") {
-        "vault-agent.exe"
-    } else {
-        "vault-agent"
-    };
-    let candidate = dir.join(name);
-    candidate.exists().then_some(candidate)
 }

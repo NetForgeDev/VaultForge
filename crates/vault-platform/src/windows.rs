@@ -31,11 +31,18 @@ impl PlatformAdapter for WindowsAdapter {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let ext = cfg.normalized_extension();
         let exe = cfg.exe_path.display().to_string();
-        let icon = cfg
+        let app_icon = cfg
             .icon_path
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| format!("{exe},0"));
+        let locked_icon = cfg
+            .exe_path
+            .parent()
+            .map(|dir| dir.join("assets").join("vaultforge-locked.ico"))
+            .filter(|p| p.exists())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| app_icon.clone());
 
         let (ext_key, _) = hkcu.create_subkey(format!(r"Software\Classes\.{ext}"))?;
         ext_key.set_value("", &PROG_ID)?;
@@ -45,13 +52,13 @@ impl PlatformAdapter for WindowsAdapter {
         prog_key.set_value("", &"VaultForge Locked Container")?;
 
         let (icon_key, _) = hkcu.create_subkey(format!(r"{prog_path}\DefaultIcon"))?;
-        icon_key.set_value("", &icon)?;
+        icon_key.set_value("", &locked_icon)?;
 
         let (open_cmd, _) = hkcu.create_subkey(format!(r"{prog_path}\shell\open\command"))?;
         open_cmd.set_value("", &format!("\"{exe}\" --unlock \"%1\""))?;
 
-        register_context_menu(&hkcu, FILE_MENU_KEY, &exe, &icon)?;
-        register_context_menu(&hkcu, DIR_MENU_KEY, &exe, &icon)?;
+        register_context_menu(&hkcu, FILE_MENU_KEY, &exe, &app_icon)?;
+        register_context_menu(&hkcu, DIR_MENU_KEY, &exe, &app_icon)?;
 
         self.notify_shell_changed();
         Ok(())
@@ -72,7 +79,10 @@ impl PlatformAdapter for WindowsAdapter {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu.create_subkey(RUN_KEY)?;
         if enabled {
-            key.set_value(RUN_VALUE_NAME, &format!("\"{}\"", agent_exe.display()))?;
+            key.set_value(
+                RUN_VALUE_NAME,
+                &format!("\"{}\" --agent", agent_exe.display()),
+            )?;
         } else {
             match key.delete_value(RUN_VALUE_NAME) {
                 Ok(()) => {}

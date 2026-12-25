@@ -6,6 +6,7 @@ pub enum LaunchAction {
     Context { paths: Vec<PathBuf> },
     Unlock { path: PathBuf },
     AutoRelock { record_id: String },
+    Agent,
     RegisterShell,
     UnregisterShell,
 }
@@ -39,6 +40,7 @@ where
             Some(record_id) => LaunchAction::AutoRelock { record_id },
             None => LaunchAction::Dashboard,
         },
+        "--agent" => LaunchAction::Agent,
         "--register" => LaunchAction::RegisterShell,
         "--unregister" => LaunchAction::UnregisterShell,
         "--dashboard" => LaunchAction::Dashboard,
@@ -79,6 +81,7 @@ mod tests {
             }
         );
         assert_eq!(parse_args(["--register"]), LaunchAction::RegisterShell);
+        assert_eq!(parse_args(["--agent"]), LaunchAction::Agent);
         assert_eq!(parse_args(["--unregister"]), LaunchAction::UnregisterShell);
     }
 }

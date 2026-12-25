@@ -17,18 +17,15 @@ jobs:
           - os: windows-latest
             target_os: windows
             arch: x86_64
-            ext: zip
           - os: ubuntu-latest
             target_os: linux
             arch: x86_64
-            ext: tar.gz
           - os: macos-latest
             target_os: macos
             arch: aarch64
-            ext: dmg
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux GUI dependencies
         if: runner.os == 'Linux'
@@ -38,49 +35,57 @@ jobs:
             pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev
 
+      - name: Generate Windows multi-size icons
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          magick -background none assets/vaultforge-app.svg -define icon:auto-resize=256,128,64,48,32,16 assets/vaultforge-app.ico
+          magick -background none assets/vaultforge-locked.svg -define icon:auto-resize=256,128,64,48,32,16 assets/vaultforge-locked.ico
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binaries
-        run: cargo build --release --workspace
+      - name: Build single VaultForge release binary
+        run: cargo build --release -p vault-app
 
-      - name: Package Windows archive
+      - name: Package Windows installer and portable exe
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $stage = "stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target/release/vault-app.exe $stage/
-          Copy-Item target/release/vault-agent.exe $stage/
-          Copy-Item -Recurse assets $stage/assets
-          Copy-Item LICENSE, README.md $stage/
-          Compress-Archive -Path "$stage/*" -DestinationPath "VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}" -Force
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/VaultForge.exe "dist/VaultForge-$ver-windows-x86_64-portable.exe"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=$ver" integrations/windows/VaultForge.iss
 
       - name: Package Linux archive
         if: runner.os == 'Linux'
         run: |
-          mkdir -p stage
-          cp target/release/vault-app target/release/vault-agent LICENSE README.md stage/
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p stage dist
+          cp target/release/VaultForge LICENSE README.md stage/
           cp -r assets stage/assets
-          tar -czf "VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}" -C stage .
+          tar -czf "dist/VaultForge-${VER}-${{ matrix.target_os }}-${{ matrix.arch }}.tar.gz" -C stage .
 
       - name: Package macOS DMG
         if: runner.os == 'macOS'
         run: |
-          mkdir -p stage
-          cp target/release/vault-app target/release/vault-agent LICENSE README.md stage/
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p stage dist
+          cp target/release/VaultForge LICENSE README.md stage/
           cp -r assets stage/assets
           hdiutil create -volname VaultForge -srcfolder stage -ov -format UDZO \
-            "VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}"
+            "dist/VaultForge-${VER}-${{ matrix.target_os }}-${{ matrix.arch }}.dmg"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}
-          path: VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}.${{ matrix.ext }}
+          path: dist/VaultForge-*
 
   publish:
     needs: build
@@ -88,10 +93,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -115,7 +120,7 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: release_notes.md
           generate_release_notes: false

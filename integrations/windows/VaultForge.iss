@@ -1,0 +1,47 @@
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
+
+[Setup]
+AppId={{8D6E4A2F-5C31-4B9E-A8C2-7F1B9D3E6A40}
+AppName=VaultForge
+AppVersion={#AppVersion}
+AppPublisher=NetForgeDev
+AppPublisherURL=https://github.com/NetForgeDev/VaultForge
+AppSupportURL=https://github.com/NetForgeDev/VaultForge/issues
+AppUpdatesURL=https://github.com/NetForgeDev/VaultForge/releases
+DefaultDirName={localappdata}\Programs\VaultForge
+DefaultGroupName=VaultForge
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\..\dist
+OutputBaseFilename=VaultForge-{#AppVersion}-windows-x86_64-setup
+SetupIconFile=..\..\assets\vaultforge-app.ico
+UninstallDisplayIcon={app}\VaultForge.exe
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+LicenseFile=..\..\LICENSE
+
+[Tasks]
+Name: "contextmenu"; Description: "Add VaultForge to the right-click context menu and register .vfg files"; GroupDescription: "Windows Integration:"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\..\target\release\VaultForge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\VaultForge"; Filename: "{app}\VaultForge.exe"
+Name: "{autodesktop}\VaultForge"; Filename: "{app}\VaultForge.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\VaultForge.exe"; Parameters: "--register"; Tasks: contextmenu; Flags: runhidden waituntilterminated
+Filename: "{app}\VaultForge.exe"; Description: "Launch VaultForge"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\VaultForge.exe"; Parameters: "--unregister"; RunOnceId: "UnregisterShell"; Flags: runhidden waituntilterminated

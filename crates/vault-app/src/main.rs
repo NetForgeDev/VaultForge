@@ -31,6 +31,11 @@ use ui::{MainWindow, ProfileRow, RecordRow};
 
 fn main() {
     let action = parse_args(std::env::args().skip(1));
+    if action == LaunchAction::Agent {
+        vault_agent::run_agent();
+        return;
+    }
+
     let mut ctrl = match AppController::new() {
         Ok(c) => c,
         Err(err) => {
@@ -48,6 +53,7 @@ fn main() {
             let _ = ctrl.unregister_shell();
             return;
         }
+        LaunchAction::Agent => return,
         LaunchAction::AutoRelock { .. } => {
             // Silent relock requires an in-memory unlocked password session; avoid data loss.
             return;
