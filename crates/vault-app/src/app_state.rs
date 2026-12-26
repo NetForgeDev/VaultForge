@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use vault_core::crypto::random_bytes;
+use vault_core::engine::unlock_vault_with_options;
 use vault_core::format::VAULT_EXTENSION;
 use vault_core::{
-    ItemKind, KdfParams, LockMode, LockOptions, UnlockSecret, is_vault_file, lock_bundle,
-    lock_path, unlock_vault,
+    ItemKind, KdfParams, LockMode, LockOptions, UnlockSecret, is_vault_file, lock_bundle, lock_path,
 };
 use vault_db::{
     HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, VaultRecord, VaultStore,
@@ -25,6 +25,36 @@ pub struct LockRequest<'a> {
     pub bundle_multi: bool,
     pub hide_mode: HideMode,
     pub obfuscate_name: bool,
+}
+
+pub struct LockJob {
+    pub paths: Vec<PathBuf>,
+    pub secret: Zeroizing<String>,
+    pub profile_id: Option<String>,
+    pub auto_lock_secs: Option<u64>,
+    pub mode: LockMode,
+    pub create_recovery: bool,
+    pub bundle_multi: bool,
+    pub hide_mode: HideMode,
+    pub obfuscate_name: bool,
+    pub quick_header_bytes: u64,
+}
+
+pub struct LockJobOutcome {
+    pub message: String,
+    pub recovery_key: Option<Zeroizing<String>>,
+    pub new_records: Vec<NewRecord>,
+}
+
+pub struct UnlockJob {
+    pub vault_path: PathBuf,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+}
+
+pub struct UnlockJobOutcome {
+    pub message: String,
+    pub vault_path: PathBuf,
 }
 
 pub struct SettingsUpdate<'a> {
@@ -82,154 +112,84 @@ impl AppController {
         Ok(())
     }
 
-    pub fn lock_selected(
-        &mut self,
-        req: &LockRequest<'_>,
-    ) -> Result<(String, Option<Zeroizing<String>>), String> {
+    pub fn prepare_lock_job(&self, req: &LockRequest<'_>) -> Result<LockJob, String> {
         if self.pending_lock_paths.is_empty() {
             return Err("No items selected to lock.".to_owned());
         }
-
         let ResolvedLockSecret {
             secret,
             profile_id,
             auto_lock_secs,
         } = self.resolve_lock_secret(req.typed_password, req.profile_index)?;
-        let mode = if req.quick_mode {
-            LockMode::QuickHeader
-        } else {
-            LockMode::FullStream
-        };
         let quick_mb = self
             .store
             .as_ref()
             .map(|s| s.settings().quick_header_mb)
             .unwrap_or(4)
             .clamp(1, 64);
-        let opts = LockOptions {
-            password: &secret,
-            mode,
-            create_recovery_key: req.create_recovery,
-            kdf: KdfParams::default(),
-            remove_source: true,
-            chunk_size: vault_core::format::DEFAULT_CHUNK_SIZE,
-            quick_header_bytes: quick_mb * 1024 * 1024,
-        };
 
-        let mut last_recovery = None;
-        if req.bundle_multi && self.pending_lock_paths.len() > 1 {
-            let refs: Vec<&Path> = self
-                .pending_lock_paths
-                .iter()
-                .map(PathBuf::as_path)
-                .collect();
-            let first = &self.pending_lock_paths[0];
-            let parent = first.parent().unwrap_or_else(|| Path::new("."));
-            let vault_path =
-                self.target_vault_path(parent, "VaultBundle", req.hide_mode, req.obfuscate_name)?;
-            let res = lock_bundle(&refs, &vault_path, ItemKind::Bundle, &opts)
-                .map_err(|e| e.to_string())?;
-            self.apply_hide_mode(&res.vault_path, req.hide_mode);
-            last_recovery = res.recovery_key;
-            if let Some(store) = self.store.as_mut() {
-                store
-                    .add_record(NewRecord {
-                        display_name: "VaultBundle".to_owned(),
-                        item_kind: ItemKind::Bundle,
-                        lock_mode: LockMode::FullStream,
-                        original_path: parent.to_path_buf(),
-                        vault_path: res.vault_path,
-                        profile_id,
-                        auto_lock_secs,
-                    })
-                    .map_err(|e| e.to_string())?;
-                store.save().map_err(|e| e.to_string())?;
-            }
-            self.pending_lock_paths.clear();
-            self.platform.notify_shell_changed();
-            return Ok((
-                "Locked all selected items into one container.".to_owned(),
-                last_recovery,
-            ));
-        }
-
-        let paths = std::mem::take(&mut self.pending_lock_paths);
-        let count = paths.len();
-        for src in paths {
-            let parent = src.parent().unwrap_or_else(|| Path::new("."));
-            let stem = src
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("locked_item")
-                .to_owned();
-            let kind = if src.is_dir() {
-                ItemKind::Directory
-            } else {
-                ItemKind::File
-            };
-            let effective_mode = if kind == ItemKind::File {
-                mode
+        Ok(LockJob {
+            paths: self.pending_lock_paths.clone(),
+            secret,
+            profile_id,
+            auto_lock_secs,
+            mode: if req.quick_mode {
+                LockMode::QuickHeader
             } else {
                 LockMode::FullStream
-            };
-            let vault_path =
-                self.target_vault_path(parent, &stem, req.hide_mode, req.obfuscate_name)?;
-            let res = lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?;
-            self.apply_hide_mode(&res.vault_path, req.hide_mode);
-            last_recovery = res.recovery_key.or(last_recovery);
-
-            if let Some(store) = self.store.as_mut() {
-                store
-                    .add_record(NewRecord {
-                        display_name: stem,
-                        item_kind: kind,
-                        lock_mode: effective_mode,
-                        original_path: src,
-                        vault_path: res.vault_path,
-                        profile_id: profile_id.clone(),
-                        auto_lock_secs,
-                    })
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-
-        if let Some(store) = self.store.as_mut() {
-            store.save().map_err(|e| e.to_string())?;
-        }
-        self.platform.notify_shell_changed();
-        Ok((format!("Locked {count} item(s)."), last_recovery))
+            },
+            create_recovery: req.create_recovery,
+            bundle_multi: req.bundle_multi,
+            hide_mode: req.hide_mode,
+            obfuscate_name: req.obfuscate_name,
+            quick_header_bytes: quick_mb * 1024 * 1024,
+        })
     }
 
-    pub fn unlock_current(
-        &mut self,
+    pub fn commit_lock_outcome(&mut self, outcome: LockJobOutcome) {
+        self.pending_lock_paths.clear();
+        if let Some(store) = self.store.as_mut() {
+            for rec in outcome.new_records {
+                let _ = store.add_record(rec);
+            }
+            let _ = store.save();
+        }
+        self.platform.notify_shell_changed();
+    }
+
+    pub fn prepare_unlock_job(
+        &self,
         secret_text: &str,
         use_recovery: bool,
-    ) -> Result<String, String> {
+    ) -> Result<UnlockJob, String> {
         let vault_path = self
             .pending_unlock_path
             .clone()
             .ok_or_else(|| "No container selected.".to_owned())?;
-        let dest_dir = self.unlock_destination(&vault_path);
-        let secret = if use_recovery {
-            UnlockSecret::RecoveryKey(secret_text)
-        } else {
-            UnlockSecret::Password(secret_text)
-        };
-        let unlocked = unlock_vault(&vault_path, &dest_dir, secret).map_err(|e| e.to_string())?;
+        if secret_text.is_empty() {
+            return Err("Password or Recovery Key cannot be empty.".to_owned());
+        }
+        Ok(UnlockJob {
+            vault_path,
+            secret: Zeroizing::new(secret_text.to_owned()),
+            use_recovery,
+        })
+    }
 
+    pub fn commit_unlock_outcome(&mut self, outcome: &UnlockJobOutcome) {
         if let Some(store) = self.store.as_mut() {
             let matching_id = store
                 .records()
                 .iter()
-                .find(|r| r.vault_path == vault_path)
+                .find(|r| r.vault_path == outcome.vault_path)
                 .map(|r| r.id.clone());
             if let Some(id) = matching_id {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
             }
         }
+        self.platform.notify_shell_changed();
         self.sync_agent();
-        Ok(format!("Unlocked to {}", unlocked.restored_path.display()))
     }
 
     pub fn add_profile(
@@ -346,50 +306,6 @@ impl AppController {
             .map_err(|e| e.to_string())
     }
 
-    fn target_vault_path(
-        &self,
-        parent: &Path,
-        stem: &str,
-        hide_mode: HideMode,
-        obfuscate_name: bool,
-    ) -> Result<PathBuf, String> {
-        let dir = if hide_mode == HideMode::Stealth {
-            let stealth_dir = parent.join(STEALTH_DIR_NAME);
-            std::fs::create_dir_all(&stealth_dir).map_err(|e| e.to_string())?;
-            let _ = self.platform.set_hidden_flags(&stealth_dir, true, true);
-            stealth_dir
-        } else {
-            parent.to_path_buf()
-        };
-
-        let chosen_stem = if hide_mode == HideMode::Stealth || obfuscate_name {
-            random_stem().map_err(|e| e.to_string())?
-        } else {
-            stem.to_owned()
-        };
-        Ok(unique_vault_path(&dir, &chosen_stem))
-    }
-
-    fn apply_hide_mode(&self, path: &Path, hide_mode: HideMode) {
-        match hide_mode {
-            HideMode::None => {}
-            HideMode::Hidden => {
-                let _ = self.platform.set_hidden_flags(path, true, false);
-            }
-            HideMode::SuperHidden | HideMode::Stealth => {
-                let _ = self.platform.set_hidden_flags(path, true, true);
-            }
-        }
-    }
-
-    fn unlock_destination(&self, vault_path: &Path) -> PathBuf {
-        let parent = vault_path.parent().unwrap_or_else(|| Path::new("."));
-        if parent.file_name().and_then(|n| n.to_str()) == Some(STEALTH_DIR_NAME) {
-            return parent.parent().unwrap_or(parent).to_path_buf();
-        }
-        parent.to_path_buf()
-    }
-
     pub fn set_master_password(&mut self, password: &str) -> Result<(), String> {
         if password.is_empty() {
             return Err("Master Password cannot be empty.".to_owned());
@@ -500,6 +416,159 @@ impl AppController {
             .as_mut()
             .ok_or_else(|| "Dashboard is locked.".to_owned())
     }
+}
+
+pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
+    let platform = current_platform();
+    let opts = LockOptions {
+        password: &job.secret,
+        mode: job.mode,
+        create_recovery_key: job.create_recovery,
+        kdf: KdfParams::default(),
+        remove_source: true,
+        chunk_size: vault_core::format::DEFAULT_CHUNK_SIZE,
+        quick_header_bytes: job.quick_header_bytes,
+    };
+
+    let mut last_recovery = None;
+    let mut new_records = Vec::new();
+
+    if job.bundle_multi && job.paths.len() > 1 {
+        let refs: Vec<&Path> = job.paths.iter().map(PathBuf::as_path).collect();
+        let parent = job.paths[0].parent().unwrap_or_else(|| Path::new("."));
+        let vault_path = target_vault_path(
+            platform.as_ref(),
+            parent,
+            "VaultBundle",
+            job.hide_mode,
+            job.obfuscate_name,
+        )?;
+        let res =
+            lock_bundle(&refs, &vault_path, ItemKind::Bundle, &opts).map_err(|e| e.to_string())?;
+        apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+        last_recovery = res.recovery_key;
+        new_records.push(NewRecord {
+            display_name: "VaultBundle".to_owned(),
+            item_kind: ItemKind::Bundle,
+            lock_mode: LockMode::FullStream,
+            original_path: parent.to_path_buf(),
+            vault_path: res.vault_path,
+            profile_id: job.profile_id,
+            auto_lock_secs: job.auto_lock_secs,
+        });
+        return Ok(LockJobOutcome {
+            message: "Locked all selected items into one container.".to_owned(),
+            recovery_key: last_recovery,
+            new_records,
+        });
+    }
+
+    let count = job.paths.len();
+    for src in job.paths {
+        let parent = src.parent().unwrap_or_else(|| Path::new("."));
+        let stem = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("locked_item")
+            .to_owned();
+        let kind = if src.is_dir() {
+            ItemKind::Directory
+        } else {
+            ItemKind::File
+        };
+        let effective_mode = if kind == ItemKind::File {
+            job.mode
+        } else {
+            LockMode::FullStream
+        };
+        let vault_path = target_vault_path(
+            platform.as_ref(),
+            parent,
+            &stem,
+            job.hide_mode,
+            job.obfuscate_name,
+        )?;
+        let res = lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?;
+        apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+        last_recovery = res.recovery_key.or(last_recovery);
+        new_records.push(NewRecord {
+            display_name: stem,
+            item_kind: kind,
+            lock_mode: effective_mode,
+            original_path: src,
+            vault_path: res.vault_path,
+            profile_id: job.profile_id.clone(),
+            auto_lock_secs: job.auto_lock_secs,
+        });
+    }
+
+    Ok(LockJobOutcome {
+        message: format!("Locked {count} item(s)."),
+        recovery_key: last_recovery,
+        new_records,
+    })
+}
+
+pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
+    let platform = current_platform();
+    // Clear hidden/system flags before in-place modification or removal on Windows.
+    let _ = platform.set_hidden_flags(&job.vault_path, false, false);
+    let dest_dir = unlock_destination(&job.vault_path);
+    let secret = if job.use_recovery {
+        UnlockSecret::RecoveryKey(&job.secret)
+    } else {
+        UnlockSecret::Password(&job.secret)
+    };
+    let unlocked = unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
+        .map_err(|e| e.to_string())?;
+    Ok(UnlockJobOutcome {
+        message: format!("Unlocked to {}", unlocked.restored_path.display()),
+        vault_path: job.vault_path,
+    })
+}
+
+fn target_vault_path(
+    platform: &dyn PlatformAdapter,
+    parent: &Path,
+    stem: &str,
+    hide_mode: HideMode,
+    obfuscate_name: bool,
+) -> Result<PathBuf, String> {
+    let dir = if hide_mode == HideMode::Stealth {
+        let stealth_dir = parent.join(STEALTH_DIR_NAME);
+        std::fs::create_dir_all(&stealth_dir).map_err(|e| e.to_string())?;
+        let _ = platform.set_hidden_flags(&stealth_dir, true, true);
+        stealth_dir
+    } else {
+        parent.to_path_buf()
+    };
+
+    let chosen_stem = if hide_mode == HideMode::Stealth || obfuscate_name {
+        random_stem().map_err(|e| e.to_string())?
+    } else {
+        stem.to_owned()
+    };
+    Ok(unique_vault_path(&dir, &chosen_stem))
+}
+
+fn apply_hide_mode(platform: &dyn PlatformAdapter, path: &Path, hide_mode: HideMode) {
+    match hide_mode {
+        HideMode::None => {}
+        HideMode::Hidden => {
+            let _ = platform.set_hidden_flags(path, true, false);
+        }
+        HideMode::SuperHidden | HideMode::Stealth => {
+            let _ = platform.set_hidden_flags(path, true, true);
+        }
+    }
+}
+
+fn unlock_destination(vault_path: &Path) -> PathBuf {
+    let parent = vault_path.parent().unwrap_or_else(|| Path::new("."));
+    if parent.file_name().and_then(|n| n.to_str()) == Some(STEALTH_DIR_NAME) {
+        return parent.parent().unwrap_or(parent).to_path_buf();
+    }
+    parent.to_path_buf()
 }
 
 fn random_stem() -> vault_core::VaultResult<String> {

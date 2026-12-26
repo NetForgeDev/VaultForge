@@ -9,9 +9,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app_state::{AppController, LockRequest, SettingsUpdate};
+use app_state::{AppController, LockRequest, SettingsUpdate, execute_lock_job, execute_unlock_job};
 use cli::{LaunchAction, parse_args};
-use slint::{ComponentHandle, ModelRc, PhysicalPosition, SharedString, VecModel};
+use slint::{
+    ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, TimerMode,
+    VecModel,
+};
 use vault_core::LockMode;
 use vault_db::{HideMode, ItemState};
 use vault_ipc::{CollectOutcome, EndpointKind, collect_multi_select, endpoint_name};
@@ -29,6 +32,12 @@ mod ui {
 
 use ui::{MainWindow, ProfileRow, RecordRow};
 
+struct UiContext {
+    state: Rc<RefCell<AppController>>,
+    pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>>,
+    status_timer: Rc<Timer>,
+}
+
 fn main() {
     let action = parse_args(std::env::args().skip(1));
     if action == LaunchAction::Agent {
@@ -45,6 +54,7 @@ fn main() {
     };
 
     let initial_view = match action {
+        LaunchAction::Agent => return,
         LaunchAction::RegisterShell => {
             let _ = ctrl.register_shell();
             return;
@@ -53,11 +63,7 @@ fn main() {
             let _ = ctrl.unregister_shell();
             return;
         }
-        LaunchAction::Agent => return,
-        LaunchAction::AutoRelock { .. } => {
-            // Silent relock requires an in-memory unlocked password session; avoid data loss.
-            return;
-        }
+        LaunchAction::AutoRelock { .. } => return,
         LaunchAction::Unlock { path } => {
             ctrl.pending_unlock_path = Some(path);
             "unlock"
@@ -90,100 +96,204 @@ fn main() {
     let Ok(window) = MainWindow::new() else {
         return;
     };
-    let state = Rc::new(RefCell::new(ctrl));
-    let pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>> = Arc::new(Mutex::new(None));
+    let ctx = UiContext {
+        state: Rc::new(RefCell::new(ctrl)),
+        pending_update: Arc::new(Mutex::new(None)),
+        status_timer: Rc::new(Timer::default()),
+    };
 
     window.set_view_mode(initial_view.into());
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
-    refresh_ui(&window, &state.borrow());
-    wire_callbacks(&window, Rc::clone(&state), Arc::clone(&pending_update));
-    center_window(&window, &state.borrow());
-    let check_on_startup = state
+    refresh_ui(&window, &ctx.state.borrow());
+    resize_and_center(&window, &ctx.state.borrow(), initial_view);
+    wire_callbacks(&window, &ctx);
+
+    let check_on_startup = ctx
+        .state
         .borrow()
         .store
         .as_ref()
         .is_some_and(|s| s.settings().check_updates_on_startup);
     if check_on_startup {
-        spawn_startup_update_check(window.as_weak(), Arc::clone(&pending_update));
+        spawn_startup_update_check(window.as_weak(), Arc::clone(&ctx.pending_update));
     }
+
     let _ = window.run();
 }
 
-fn wire_callbacks(
-    window: &MainWindow,
-    state: Rc<RefCell<AppController>>,
-    pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>>,
-) {
+fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_dismiss_status(move || {
+        timer.stop();
+        if let Some(w) = weak.upgrade() {
+            w.set_status_text("".into());
+        }
+    });
+
+    let weak = window.as_weak();
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_copied_recovery_key(move || {
+        if let Some(w) = weak.upgrade() {
+            set_status(&w, &timer, "Recovery Key copied to clipboard.", false);
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_unlock_master(move |pw| {
         if let Some(w) = weak.upgrade() {
-            let res = st.borrow_mut().unlock_master(pw.as_str());
-            match res {
+            match st.borrow_mut().unlock_master(pw.as_str()) {
                 Ok(()) => {
                     w.set_master_password_input("".into());
                     w.set_view_mode("dashboard".into());
-                    set_status(&w, "Dashboard unlocked.", false);
+                    resize_and_center(&w, &st.borrow(), "dashboard");
+                    set_status(&w, &timer, "Dashboard unlocked.", false);
                 }
-                Err(e) => set_status(&w, &e, true),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
+    // Run lock on a background thread so large files never freeze the UI window.
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    let active_state = Rc::clone(&ctx.state);
+    let active_timer = Rc::clone(&ctx.status_timer);
     window.on_submit_lock(move || {
-        if let Some(w) = weak.upgrade() {
-            let pw = w.get_password_input();
-            let idx = w.get_selected_profile_index().max(0) as usize;
-            let quick = w.get_lock_mode_quick();
-            let rec = w.get_create_recovery();
-            let bundle = w.get_bundle_multi();
-            let hide_mode = hide_mode_from_index(w.get_hide_mode_index());
-            let obfuscate = w.get_obfuscate_names();
-            let req = LockRequest {
-                typed_password: pw.as_str(),
-                profile_index: idx,
-                quick_mode: quick,
-                create_recovery: rec,
-                bundle_multi: bundle,
-                hide_mode,
-                obfuscate_name: obfuscate,
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let pw = w.get_password_input();
+        let req = LockRequest {
+            typed_password: pw.as_str(),
+            profile_index: w.get_selected_profile_index().max(0) as usize,
+            quick_mode: w.get_lock_mode_quick(),
+            create_recovery: w.get_create_recovery(),
+            bundle_multi: w.get_bundle_multi(),
+            hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
+            obfuscate_name: w.get_obfuscate_names(),
+        };
+        let job = match st.borrow().prepare_lock_job(&req) {
+            Ok(j) => j,
+            Err(e) => {
+                set_status(&w, &timer, &e, true);
+                return;
+            }
+        };
+
+        w.set_is_busy(true);
+        set_status(&w, &timer, "Locking...", false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let weak_done = weak.clone();
+        std::thread::spawn(move || {
+            let outcome = execute_lock_job(job);
+            let _ = tx.send(outcome);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = weak_done.upgrade() {
+                    win.set_is_busy(false);
+                }
+            });
+        });
+
+        let poll_timer = Rc::new(Timer::default());
+        let poll_ref = Rc::clone(&poll_timer);
+        let weak_poll = weak.clone();
+        let st_done = Rc::clone(&active_state);
+        let timer_done = Rc::clone(&active_timer);
+        poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            let Ok(outcome) = rx.try_recv() else {
+                return;
             };
-            match st.borrow_mut().lock_selected(&req) {
-                Ok((msg, recovery)) => {
-                    w.set_password_input("".into());
-                    if let Some(key) = recovery {
-                        w.set_recovery_key_output(key.as_str().into());
+            poll_ref.stop();
+            let Some(win) = weak_poll.upgrade() else {
+                return;
+            };
+            win.set_is_busy(false);
+            match outcome {
+                Ok(done) => {
+                    win.set_password_input("".into());
+                    if let Some(key) = &done.recovery_key {
+                        win.set_recovery_key_output(key.as_str().into());
                     }
-                    set_status(&w, &msg, false);
+                    let msg = done.message.clone();
+                    st_done.borrow_mut().commit_lock_outcome(done);
+                    set_status(&win, &timer_done, &msg, false);
                 }
-                Err(e) => set_status(&w, &e, true),
+                Err(e) => set_status(&win, &timer_done, &e, true),
             }
-            refresh_ui(&w, &st.borrow());
-        }
+            refresh_ui(&win, &st_done.borrow());
+        });
     });
 
+    // Run unlock on a background thread so large files never freeze the UI window.
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    let active_state = Rc::clone(&ctx.state);
+    let active_timer = Rc::clone(&ctx.status_timer);
     window.on_submit_unlock(move || {
-        if let Some(w) = weak.upgrade() {
-            let secret = w.get_password_input();
-            let use_rc = w.get_unlock_with_recovery();
-            match st.borrow_mut().unlock_current(secret.as_str(), use_rc) {
-                Ok(msg) => {
-                    w.set_password_input("".into());
-                    set_status(&w, &msg, false);
-                }
-                Err(e) => set_status(&w, &e, true),
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let secret = w.get_password_input();
+        let job = match st
+            .borrow()
+            .prepare_unlock_job(secret.as_str(), w.get_unlock_with_recovery())
+        {
+            Ok(j) => j,
+            Err(e) => {
+                set_status(&w, &timer, &e, true);
+                return;
             }
-            refresh_ui(&w, &st.borrow());
-        }
+        };
+
+        w.set_is_busy(true);
+        set_status(&w, &timer, "Unlocking...", false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let weak_done = weak.clone();
+        std::thread::spawn(move || {
+            let outcome = execute_unlock_job(job);
+            let _ = tx.send(outcome);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = weak_done.upgrade() {
+                    win.set_is_busy(false);
+                }
+            });
+        });
+
+        let poll_timer = Rc::new(Timer::default());
+        let poll_ref = Rc::clone(&poll_timer);
+        let weak_poll = weak.clone();
+        let st_done = Rc::clone(&active_state);
+        let timer_done = Rc::clone(&active_timer);
+        poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            let Ok(outcome) = rx.try_recv() else {
+                return;
+            };
+            poll_ref.stop();
+            let Some(win) = weak_poll.upgrade() else {
+                return;
+            };
+            win.set_is_busy(false);
+            match outcome {
+                Ok(done) => {
+                    win.set_password_input("".into());
+                    st_done.borrow_mut().commit_unlock_outcome(&done);
+                    set_status(&win, &timer_done, &done.message, false);
+                }
+                Err(e) => set_status(&win, &timer_done, &e, true),
+            }
+            refresh_ui(&win, &st_done.borrow());
+        });
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_open_dashboard(move || {
         if let Some(w) = weak.upgrade() {
             let next = if st.borrow().needs_master_password() {
@@ -192,13 +302,15 @@ fn wire_callbacks(
                 "dashboard"
             };
             w.set_view_mode(next.into());
-            set_status(&w, "", false);
+            resize_and_center(&w, &st.borrow(), next);
+            set_status(&w, &timer, "", false);
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_unlock_record(move |id| {
         if let Some(w) = weak.upgrade() {
             let path = st
@@ -210,35 +322,39 @@ fn wire_callbacks(
             if let Some(p) = path {
                 st.borrow_mut().pending_unlock_path = Some(p);
                 w.set_view_mode("unlock".into());
-                set_status(&w, "", false);
+                resize_and_center(&w, &st.borrow(), "unlock");
+                set_status(&w, &timer, "", false);
                 refresh_ui(&w, &st.borrow());
             }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_reveal_record(move |id| {
         if let Some(w) = weak.upgrade()
             && let Err(e) = st.borrow().reveal_record(id.as_str())
         {
-            set_status(&w, &e, true);
+            set_status(&w, &timer, &e, true);
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_remove_record(move |id| {
         if let Some(w) = weak.upgrade() {
             if let Err(e) = st.borrow_mut().remove_record(id.as_str()) {
-                set_status(&w, &e, true);
+                set_status(&w, &timer, &e, true);
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_add_profile(move || {
         if let Some(w) = weak.upgrade() {
             let res = st.borrow_mut().add_profile(
@@ -252,27 +368,29 @@ fn wire_callbacks(
                     w.set_new_profile_name("".into());
                     w.set_new_profile_password("".into());
                     w.set_new_profile_timeout("".into());
-                    set_status(&w, "Profile added.", false);
+                    set_status(&w, &timer, "Profile added.", false);
                 }
-                Err(e) => set_status(&w, &e, true),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_remove_profile(move |id| {
         if let Some(w) = weak.upgrade() {
             if let Err(e) = st.borrow_mut().remove_profile(id.as_str()) {
-                set_status(&w, &e, true);
+                set_status(&w, &timer, &e, true);
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_save_settings(move || {
         if let Some(w) = weak.upgrade() {
             let timeout_text = w.get_default_timeout_text();
@@ -286,79 +404,89 @@ fn wire_callbacks(
                 quick_header_mb_text: quick_mb_text.as_str(),
                 check_updates: w.get_check_updates_startup(),
             };
-            let res = st.borrow_mut().save_settings(&update);
-            match res {
-                Ok(()) => set_status(&w, "Settings saved.", false),
-                Err(e) => set_status(&w, &e, true),
+            match st.borrow_mut().save_settings(&update) {
+                Ok(()) => set_status(&w, &timer, "Settings saved.", false),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_set_master_password(move |pw| {
         if let Some(w) = weak.upgrade() {
             match st.borrow_mut().set_master_password(pw.as_str()) {
                 Ok(()) => {
                     w.set_master_password_input("".into());
-                    set_status(&w, "Master Password enabled.", false);
+                    set_status(&w, &timer, "Master Password enabled.", false);
                 }
-                Err(e) => set_status(&w, &e, true),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_disable_master_password(move || {
         if let Some(w) = weak.upgrade() {
             match st.borrow_mut().disable_master_password() {
-                Ok(()) => set_status(&w, "Master Password disabled.", false),
-                Err(e) => set_status(&w, &e, true),
+                Ok(()) => set_status(&w, &timer, "Master Password disabled.", false),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_register_shell(move || {
         if let Some(w) = weak.upgrade() {
             match st.borrow().register_shell() {
-                Ok(()) => set_status(&w, "Context menu and .vfg association registered.", false),
-                Err(e) => set_status(&w, &e, true),
+                Ok(()) => set_status(
+                    &w,
+                    &timer,
+                    "Context menu and .vfg association registered.",
+                    false,
+                ),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_unregister_shell(move || {
         if let Some(w) = weak.upgrade() {
             match st.borrow().unregister_shell() {
-                Ok(()) => set_status(&w, "Shell integration removed.", false),
-                Err(e) => set_status(&w, &e, true),
+                Ok(()) => set_status(&w, &timer, "Shell integration removed.", false),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_open_url(move |url| {
         if let Some(w) = weak.upgrade()
             && let Err(e) = st.borrow().open_url(url.as_str())
         {
-            set_status(&w, &e, true);
+            set_status(&w, &timer, &e, true);
         }
     });
 
     let weak = window.as_weak();
-    let pending_cb = Arc::clone(&pending_update);
+    let pending_cb = Arc::clone(&ctx.pending_update);
     window.on_check_updates(move || {
         if let Some(w) = weak.upgrade() {
-            set_status(&w, "Checking GitHub Releases for updates...", false);
+            w.set_is_error(false);
+            w.set_status_text("Checking GitHub Releases for updates...".into());
         }
         let weak_cb = weak.clone();
         let pending_inner = Arc::clone(&pending_cb);
@@ -374,7 +502,8 @@ fn wire_callbacks(
                             *slot = None;
                         }
                         w.set_available_update("".into());
-                        set_status(&w, &format!("You are up to date (v{ver})."), false);
+                        w.set_is_error(false);
+                        w.set_status_text(format!("You are up to date (v{ver}).").into());
                     }
                     Ok(updater::UpdateCheck::Available(info)) => {
                         let ver = info.version.clone();
@@ -382,29 +511,30 @@ fn wire_callbacks(
                             *slot = Some(info);
                         }
                         w.set_available_update(ver.as_str().into());
-                        set_status(
-                            &w,
-                            &format!("Update v{ver} is available. Click the header badge to download & verify."),
-                            false,
+                        w.set_is_error(false);
+                        w.set_status_text(
+                            format!("Update v{ver} is available. Click the header badge to download & verify.").into(),
                         );
                     }
-                    Err(err) => set_status(&w, &err, true),
+                    Err(err) => {
+                        w.set_is_error(true);
+                        w.set_status_text(err.into());
+                    }
                 }
             });
         });
     });
 
     let weak = window.as_weak();
-    let pending_dl = Arc::clone(&pending_update);
+    let pending_dl = Arc::clone(&ctx.pending_update);
     window.on_install_update(move || {
         let Some(info) = pending_dl.lock().ok().and_then(|s| s.clone()) else {
             return;
         };
         if let Some(w) = weak.upgrade() {
-            set_status(
-                &w,
-                &format!("Downloading & verifying v{} (SHA-256)...", info.version),
-                false,
+            w.set_is_error(false);
+            w.set_status_text(
+                format!("Downloading & verifying v{} (SHA-256)...", info.version).into(),
             );
         }
         let weak_cb = weak.clone();
@@ -419,15 +549,15 @@ fn wire_callbacks(
                 let platform = vault_platform::current_platform();
                 match result {
                     Ok(path) => {
-                        set_status(
-                            &w,
-                            &format!("SHA-256 verified! Update saved to {}", path.display()),
-                            false,
+                        w.set_is_error(false);
+                        w.set_status_text(
+                            format!("SHA-256 verified! Saved to {}", path.display()).into(),
                         );
                         let _ = platform.reveal_in_file_manager(&path);
                     }
                     Err(err) => {
-                        set_status(&w, &format!("{err} Opening release page."), true);
+                        w.set_is_error(true);
+                        w.set_status_text(format!("{err} Opening release page.").into());
                         let _ = platform.open_url(&fallback_url);
                     }
                 }
@@ -436,7 +566,8 @@ fn wire_callbacks(
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_export_backup(move || {
         if let Some(w) = weak.upgrade() {
             let pw = w.get_backup_password_input();
@@ -445,17 +576,19 @@ fn wire_callbacks(
                     w.set_backup_text_input(text.into());
                     set_status(
                         &w,
+                        &timer,
                         "Encrypted backup generated. Copy and store it safely.",
                         false,
                     );
                 }
-                Err(e) => set_status(&w, &e, true),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&state);
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_import_backup(move || {
         if let Some(w) = weak.upgrade() {
             let text = w.get_backup_text_input();
@@ -466,10 +599,10 @@ fn wire_callbacks(
             {
                 Ok(()) => {
                     w.set_backup_password_input("".into());
-                    set_status(&w, "Backup restored successfully.", false);
+                    set_status(&w, &timer, "Backup restored successfully.", false);
                     refresh_ui(&w, &st.borrow());
                 }
-                Err(e) => set_status(&w, &e, true),
+                Err(e) => set_status(&w, &timer, &e, true),
             }
         }
     });
@@ -551,9 +684,40 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     window.set_records(ModelRc::from(Rc::new(VecModel::from(record_rows))));
 }
 
-fn set_status(window: &MainWindow, msg: &str, is_error: bool) {
+fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
+    timer.stop();
     window.set_status_text(msg.into());
     window.set_is_error(is_error);
+
+    if !is_error && !msg.is_empty() {
+        let weak = window.as_weak();
+        timer.start(TimerMode::SingleShot, Duration::from_secs(5), move || {
+            if let Some(w) = weak.upgrade()
+                && !w.get_is_error()
+            {
+                w.set_status_text("".into());
+            }
+        });
+    }
+}
+
+fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
+    let (logical_w, logical_h) = match view {
+        "dashboard" => (780.0, 580.0),
+        "lock" => (540.0, 470.0),
+        _ => (500.0, 320.0),
+    };
+    let handle = window.window();
+    let scale = handle.scale_factor().max(1.0);
+    let win_w = (logical_w * scale) as u32;
+    let win_h = (logical_h * scale) as u32;
+    handle.set_size(PhysicalSize::new(win_w, win_h));
+
+    if let Some((screen_w, screen_h)) = ctrl.primary_screen_size() {
+        let x = screen_w.saturating_sub(win_w) / 2;
+        let y = screen_h.saturating_sub(win_h) / 2;
+        handle.set_position(PhysicalPosition::new(x as i32, y as i32));
+    }
 }
 
 fn spawn_startup_update_check(
@@ -592,18 +756,4 @@ fn hide_mode_to_index(mode: HideMode) -> i32 {
         HideMode::SuperHidden => 2,
         HideMode::Stealth => 3,
     }
-}
-
-fn center_window(window: &MainWindow, ctrl: &AppController) {
-    let Some((screen_w, screen_h)) = ctrl.primary_screen_size() else {
-        return;
-    };
-    let handle = window.window();
-    let scale = handle.scale_factor().max(1.0);
-    let size = handle.size();
-    let win_w = size.width.max((720.0 * scale) as u32);
-    let win_h = size.height.max((580.0 * scale) as u32);
-    let x = screen_w.saturating_sub(win_w) / 2;
-    let y = screen_h.saturating_sub(win_h) / 2;
-    handle.set_position(PhysicalPosition::new(x as i32, y as i32));
 }

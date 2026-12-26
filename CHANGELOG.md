@@ -4,6 +4,21 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-26
+
+### Added
+- Instant in-place `QuickHeader v2` mode (leading chunk encrypted in-place + compact footer, zero multi-GB body copy; backwards-compatible with v1 containers).
+- Copy button next to the Recovery Key field.
+- Dismiss (`×`) button and 5-second auto-dismiss timer for non-error status banners.
+
+### Fixed
+- Moved Lock and Unlock execution to background threads so large files never freeze the UI (`Not Responding`), with disabled `Locking...` / `Unlocking...` button states.
+- Automatically removes the `.vfg` container after a successful unlock (and clears hidden/system attributes first) to avoid duplicate files.
+- Fixed status banner stretching vertically on Lock/Unlock popups and removed awkward vertical gaps inside popup cards.
+- Fixed long filenames clipping action buttons in the `Items` tab (`min-width: 0px`, `overflow: elide`, disabled horizontal scrollbar).
+- Locked Lock/Unlock/Master popup windows to crisp fixed sizes while keeping the Dashboard resizable.
+- Switched macOS GitHub Actions runner from congested `macos-latest` to `macos-15`.
+
 ## [1.0.1] - 2026-12-25
 
 ### Changed

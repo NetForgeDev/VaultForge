@@ -20,10 +20,11 @@ jobs:
           - os: ubuntu-latest
             target_os: linux
             arch: x86_64
-          - os: macos-latest
+          - os: macos-15
             target_os: macos
             arch: aarch64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 

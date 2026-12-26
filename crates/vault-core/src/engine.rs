@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,8 @@ use crate::crypto::{
 use crate::error::{VaultError, VaultResult};
 use crate::format::{
     DEFAULT_CHUNK_SIZE, DEFAULT_QUICK_HEADER_BYTES, ItemKind, KdfParams, LockMode, MAGIC,
-    PublicHeader, SecretMetadata, has_magic, read_header, write_header,
+    PublicHeader, QUICK_FOOTER_MAGIC, QUICK_FOOTER_TRAILER_LEN, SecretMetadata, has_magic,
+    has_quick_footer_magic, read_header, write_header,
 };
 
 const TAG_LEN: usize = 16;
@@ -63,7 +64,23 @@ pub fn is_vault_file(path: &Path) -> bool {
         return false;
     };
     let mut magic = [0u8; MAGIC.len()];
-    file.read_exact(&mut magic).is_ok() && has_magic(&magic)
+    if file.read_exact(&mut magic).is_ok() && has_magic(&magic) {
+        return true;
+    }
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if meta.len() < QUICK_FOOTER_TRAILER_LEN as u64 {
+        return false;
+    }
+    if file
+        .seek(SeekFrom::End(-(QUICK_FOOTER_MAGIC.len() as i64)))
+        .is_err()
+    {
+        return false;
+    }
+    let mut tail = [0u8; QUICK_FOOTER_MAGIC.len()];
+    file.read_exact(&mut tail).is_ok() && has_quick_footer_magic(&tail)
 }
 
 pub fn lock_path(
@@ -87,6 +104,22 @@ pub fn lock_path(
     let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
     let (header, recovery_key) =
         build_header(&dek, original_name, ItemKind::File, payload_size, opts)?;
+
+    // In-place QuickHeader: encrypt only the leading chunk and append a tiny footer (zero body copy).
+    if opts.mode == LockMode::QuickHeader && opts.remove_source {
+        lock_quick_in_place(
+            source,
+            vault_path,
+            &header,
+            &dek,
+            payload_size,
+            opts.quick_header_bytes,
+        )?;
+        return Ok(LockResult {
+            vault_path: vault_path.to_path_buf(),
+            recovery_key,
+        });
+    }
 
     let temp_path = temp_sibling_path(vault_path);
     let result = (|| -> VaultResult<()> {
@@ -207,8 +240,7 @@ pub fn inspect_vault(
     vault_path: &Path,
     secret: UnlockSecret<'_>,
 ) -> VaultResult<(PublicHeader, SecretMetadata)> {
-    let mut reader = BufReader::new(File::open(vault_path)?);
-    let (header, _) = read_header(&mut reader)?;
+    let (header, _) = read_any_header(vault_path)?;
     let dek = unlock_dek(&header, secret)?;
     let meta = decrypt_metadata(&header, &dek)?;
     Ok((header, meta))
@@ -219,6 +251,19 @@ pub fn unlock_vault(
     dest_dir: &Path,
     secret: UnlockSecret<'_>,
 ) -> VaultResult<UnlockResult> {
+    unlock_vault_with_options(vault_path, dest_dir, secret, false)
+}
+
+pub fn unlock_vault_with_options(
+    vault_path: &Path,
+    dest_dir: &Path,
+    secret: UnlockSecret<'_>,
+    remove_vault: bool,
+) -> VaultResult<UnlockResult> {
+    if is_quick_v2_footer(vault_path)? {
+        return unlock_quick_in_place(vault_path, dest_dir, secret, remove_vault);
+    }
+
     let mut reader = BufReader::new(File::open(vault_path)?);
     let (header, _) = read_header(&mut reader)?;
     let dek = unlock_dek(&header, secret)?;
@@ -273,6 +318,9 @@ pub fn unlock_vault(
                 return Err(err);
             }
             fs::rename(&temp_path, &restored_path)?;
+            if remove_vault {
+                fs::remove_file(vault_path)?;
+            }
             Ok(UnlockResult {
                 restored_path,
                 metadata: meta,
@@ -289,6 +337,10 @@ pub fn unlock_vault(
                 VaultError::Io(io_err) => dec.take_error(io_err),
                 other => other,
             })?;
+            drop(dec);
+            if remove_vault {
+                fs::remove_file(vault_path)?;
+            }
             let restored_path = if meta.item_kind == ItemKind::Directory {
                 dest_dir.join(sanitize_file_name(&meta.original_name)?)
             } else {
@@ -300,6 +352,164 @@ pub fn unlock_vault(
             })
         }
     }
+}
+
+fn lock_quick_in_place(
+    source: &Path,
+    vault_path: &Path,
+    header: &PublicHeader,
+    dek: &[u8; KEY_LEN],
+    payload_size: u64,
+    quick_header_bytes: u64,
+) -> VaultResult<()> {
+    let head_len = payload_size.min(quick_header_bytes) as usize;
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(source)?;
+    let mut head = vec![0u8; head_len];
+    if head_len > 0 {
+        file.read_exact(&mut head)?;
+    }
+
+    let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, 0);
+    let sealed = encrypt_bytes(dek, &nonce, &head, &chunk_aad(0, true))?;
+    if sealed.len() != head_len + TAG_LEN {
+        return Err(VaultError::InvalidFormat);
+    }
+
+    // Overwrite only the leading header bytes in-place, leaving multi-GB body untouched.
+    if head_len > 0 {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&sealed[..head_len])?;
+    }
+
+    let mut footer = Vec::with_capacity(512);
+    write_header(&mut footer, header)?;
+    footer.extend_from_slice(&sealed[head_len..]);
+    let footer_len = u32::try_from(footer.len()).map_err(|_| VaultError::InvalidFormat)?;
+    footer.extend_from_slice(&footer_len.to_le_bytes());
+    footer.extend_from_slice(&QUICK_FOOTER_MAGIC);
+
+    file.seek(SeekFrom::End(0))?;
+    file.write_all(&footer)?;
+    file.flush()?;
+    file.sync_all()?;
+    drop(file);
+
+    if source != vault_path {
+        fs::rename(source, vault_path)?;
+    }
+    Ok(())
+}
+
+fn unlock_quick_in_place(
+    vault_path: &Path,
+    dest_dir: &Path,
+    secret: UnlockSecret<'_>,
+    remove_vault: bool,
+) -> VaultResult<UnlockResult> {
+    let (header, tag, payload_len) = read_quick_footer(vault_path)?;
+    let dek = unlock_dek(&header, secret)?;
+    let meta = decrypt_metadata(&header, &dek)?;
+    if meta.payload_size != payload_len {
+        return Err(VaultError::AuthenticationFailed);
+    }
+
+    let head_len = payload_len.min(header.quick_header_bytes) as usize;
+    let mut src_file = fs::OpenOptions::new()
+        .read(true)
+        .write(remove_vault)
+        .open(vault_path)?;
+    let mut sealed = vec![0u8; head_len + TAG_LEN];
+    if head_len > 0 {
+        src_file.read_exact(&mut sealed[..head_len])?;
+    }
+    sealed[head_len..].copy_from_slice(&tag);
+
+    let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, 0);
+    let plain_head = decrypt_bytes(&dek, &nonce, &sealed, &chunk_aad(0, true))?;
+
+    fs::create_dir_all(dest_dir)?;
+    let safe_name = sanitize_file_name(&meta.original_name)?;
+    let restored_path = dest_dir.join(safe_name);
+
+    if remove_vault {
+        if head_len > 0 {
+            src_file.seek(SeekFrom::Start(0))?;
+            src_file.write_all(&plain_head)?;
+        }
+        src_file.set_len(payload_len)?;
+        src_file.flush()?;
+        src_file.sync_all()?;
+        drop(src_file);
+        if vault_path != restored_path {
+            fs::rename(vault_path, &restored_path)?;
+        }
+    } else {
+        let mut out = BufWriter::new(File::create(&restored_path)?);
+        out.write_all(&plain_head)?;
+        let tail_len = payload_len.saturating_sub(head_len as u64);
+        io::copy(&mut io::Read::by_ref(&mut src_file).take(tail_len), &mut out)?;
+        out.flush()?;
+        out.get_ref().sync_all()?;
+    }
+
+    Ok(UnlockResult {
+        restored_path,
+        metadata: meta,
+    })
+}
+
+fn is_quick_v2_footer(path: &Path) -> VaultResult<bool> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len < QUICK_FOOTER_TRAILER_LEN as u64 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-(QUICK_FOOTER_MAGIC.len() as i64)))?;
+    let mut tail = [0u8; QUICK_FOOTER_MAGIC.len()];
+    file.read_exact(&mut tail)?;
+    Ok(has_quick_footer_magic(&tail))
+}
+
+fn read_quick_footer(path: &Path) -> VaultResult<(PublicHeader, [u8; TAG_LEN], u64)> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < (QUICK_FOOTER_TRAILER_LEN + TAG_LEN) as u64 {
+        return Err(VaultError::InvalidFormat);
+    }
+
+    file.seek(SeekFrom::End(-(QUICK_FOOTER_TRAILER_LEN as i64)))?;
+    let mut trailer = [0u8; QUICK_FOOTER_TRAILER_LEN];
+    file.read_exact(&mut trailer)?;
+    let footer_len = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]) as u64;
+    if !has_quick_footer_magic(&trailer[4..]) {
+        return Err(VaultError::InvalidFormat);
+    }
+
+    let total_footer = footer_len + QUICK_FOOTER_TRAILER_LEN as u64;
+    if footer_len <= TAG_LEN as u64 || total_footer > file_len {
+        return Err(VaultError::InvalidFormat);
+    }
+    let payload_len = file_len - total_footer;
+    file.seek(SeekFrom::Start(payload_len))?;
+
+    let mut footer_bytes = vec![0u8; footer_len as usize];
+    file.read_exact(&mut footer_bytes)?;
+    let tag_offset = footer_bytes.len() - TAG_LEN;
+    let mut cursor = io::Cursor::new(&footer_bytes[..tag_offset]);
+    let (header, _) = read_header(&mut cursor)?;
+    let tag: [u8; TAG_LEN] = footer_bytes[tag_offset..]
+        .try_into()
+        .map_err(|_| VaultError::InvalidFormat)?;
+    Ok((header, tag, payload_len))
+}
+
+fn read_any_header(path: &Path) -> VaultResult<(PublicHeader, Vec<u8>)> {
+    if is_quick_v2_footer(path)? {
+        let (header, _, _) = read_quick_footer(path)?;
+        return Ok((header, Vec::new()));
+    }
+    let mut reader = BufReader::new(File::open(path)?);
+    read_header(&mut reader)
 }
 
 fn build_header(
@@ -719,6 +929,35 @@ mod tests {
             fs::read(unlocked_d.restored_path.join("sub/note.txt"))?,
             b"nested ok"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn quick_in_place_v2_round_trip_and_removes_vault() -> VaultResult<()> {
+        let dir = unique_temp_dir("quick_v2")?;
+        let src = dir.join("giant.mkv");
+        let original: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &original)?;
+
+        let vault = dir.join("giant.mkv.vfg");
+        let mut opts = test_opts("fast-pw", LockMode::QuickHeader);
+        opts.remove_source = true;
+        lock_path(&src, &vault, &opts)?;
+        assert!(!src.exists());
+        assert!(is_vault_file(&vault));
+
+        // Wrong password must leave the vault untouched.
+        assert!(
+            unlock_vault_with_options(&vault, &dir, UnlockSecret::Password("bad"), true).is_err()
+        );
+        assert!(vault.exists());
+
+        let unlocked =
+            unlock_vault_with_options(&vault, &dir, UnlockSecret::Password("fast-pw"), true)?;
+        assert!(!vault.exists());
+        assert_eq!(fs::read(&unlocked.restored_path)?, original);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
