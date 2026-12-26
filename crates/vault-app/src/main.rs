@@ -154,6 +154,35 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_confirm_action(move |kind, target_id| {
+        if let Some(w) = weak.upgrade() {
+            let res = match kind.as_str() {
+                "remove-record" => st.borrow_mut().remove_record(target_id.as_str()),
+                "remove-profile" => st.borrow_mut().remove_profile(target_id.as_str()),
+                "disable-master" => st.borrow_mut().disable_master_password(),
+                "unregister-shell" => st.borrow().unregister_shell(),
+                _ => Ok(()),
+            };
+            match res {
+                Ok(()) => {
+                    let msg = match kind.as_str() {
+                        "remove-record" => "Removed from dashboard list (.vfg file kept intact).",
+                        "remove-profile" => "Profile deleted.",
+                        "disable-master" => "Master Password disabled.",
+                        "unregister-shell" => "Shell integration removed.",
+                        _ => "Done.",
+                    };
+                    set_status(&w, &timer, msg, false);
+                }
+                Err(e) => set_status(&w, &timer, &e, true),
+            }
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_unlock_master(move |pw| {
         if let Some(w) = weak.upgrade() {
             match st.borrow_mut().unlock_master(pw.as_str()) {
@@ -391,7 +420,6 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                 w.get_new_profile_name().to_string(),
                 w.get_new_profile_password().as_str(),
                 w.get_new_profile_timeout().as_str(),
-                w.get_new_profile_cache(),
             );
             match res {
                 Ok(()) => {
@@ -685,11 +713,7 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
         .iter()
         .map(|p| {
             profile_names.push(SharedString::from(p.name.as_str()));
-            let cache_label = if p.cached_secret.is_some() {
-                "cached"
-            } else {
-                "prompt"
-            };
+            let cache_label = AppController::profile_secret_label(p);
             let timeout_label = p
                 .auto_lock_secs
                 .map(|s| format!("{s}s"))
@@ -745,7 +769,7 @@ fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
 fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
     let (logical_w, logical_h) = match view {
         "dashboard" => (780.0, 580.0),
-        "lock" => (540.0, 520.0),
+        "lock" => (540.0, 545.0),
         _ => (500.0, 340.0),
     };
     let handle = window.window();

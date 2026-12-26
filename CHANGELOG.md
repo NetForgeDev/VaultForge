@@ -4,6 +4,18 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-26
+
+### Added
+- **OS Keyring integration (`keyring`):** Profile passwords are now automatically stored in Windows Credential Manager, macOS Keychain, or Linux Secret Service (`sync-secret-service` + `crypto-rust`) for effortless 1-click locking with zero plaintext on disk.
+- **Portable encrypted backups:** Exporting a `VFBAK1:` backup pulls profile secrets from the OS keyring into memory only before encrypting with `AES-256-GCM`; restoring populates the new machine's keyring safely.
+- **Confirmation modal** before sensitive actions (removing an item from the list, deleting a profile, disabling Master Password, or unregistering shell integration).
+
+### Fixed
+- Replaced the in-flow status banner with a floating top-center toast overlay (`z: 100`) so notifications never push controls down or clip buttons on fixed-size Lock/Unlock popups.
+- Removed the confusing `Cache secret` checkbox from the Profiles creation form.
+- Improved uncached-profile error wording and placeholder clarity.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added

@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod keyring_store;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -11,6 +12,7 @@ pub use adapter::{
     APP_DIR_NAME, DB_FILE_NAME, IntegrationConfig, PlatformAdapter, PlatformError, PlatformPaths,
     PlatformResult,
 };
+pub use keyring_store::{delete_profile_secret, load_profile_secret, store_profile_secret};
 
 pub fn current_platform() -> Box<dyn PlatformAdapter> {
     #[cfg(target_os = "windows")]

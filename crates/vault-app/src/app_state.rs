@@ -11,11 +11,14 @@ use vault_core::{
     unlock_sealed_path,
 };
 use vault_db::{
-    HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, VaultRecord, VaultStore,
-    export_backup_text, import_backup_text,
+    HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, PasswordProfile, VaultRecord,
+    VaultStore, export_backup_text, import_backup_text,
 };
 use vault_ipc::{EndpointKind, IpcRequest, endpoint_name, send_request};
-use vault_platform::{IntegrationConfig, PlatformAdapter, current_platform};
+use vault_platform::{
+    IntegrationConfig, PlatformAdapter, current_platform, delete_profile_secret,
+    load_profile_secret, store_profile_secret,
+};
 use zeroize::Zeroizing;
 
 const STEALTH_DIR_NAME: &str = ".vaultforge-data";
@@ -217,7 +220,6 @@ impl AppController {
         name: String,
         password: &str,
         timeout_text: &str,
-        cache_secret: bool,
     ) -> Result<(), String> {
         if name.trim().is_empty() || password.is_empty() {
             return Err("Profile name and password are required.".to_owned());
@@ -234,23 +236,29 @@ impl AppController {
         };
         let store = self.store_mut()?;
         let default_mode = store.settings().default_lock_mode;
-        store
+        // Never persist plaintext secrets inside vault-db.vdb; keep them in the OS keyring.
+        let id = store
             .add_profile(NewProfile {
                 name,
                 password,
                 default_mode,
                 auto_lock_secs,
                 hint: None,
-                cache_secret,
+                cache_secret: false,
                 kdf: KdfParams::default(),
             })
             .map_err(|e| e.to_string())?;
+        if let Err(err) = store_profile_secret(&id, password) {
+            let _ = store.remove_profile(&id);
+            return Err(err.to_string());
+        }
         store.save().map_err(|e| e.to_string())
     }
 
     pub fn remove_profile(&mut self, id: &str) -> Result<(), String> {
         let store = self.store_mut()?;
         store.remove_profile(id).map_err(|e| e.to_string())?;
+        let _ = delete_profile_secret(id);
         store.save().map_err(|e| e.to_string())
     }
 
@@ -311,12 +319,33 @@ impl AppController {
 
     pub fn export_backup_text(&self, password: &str) -> Result<String, String> {
         let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
-        export_backup_text(store.payload(), password, KdfParams::default())
+        let mut export_payload = store.payload().clone();
+        // Pull OS-keyring secrets into the in-memory clone only so backups stay 100% portable.
+        for profile in &mut export_payload.profiles {
+            if profile.cached_secret.is_none()
+                && let Ok(Some(secret)) = load_profile_secret(&profile.id)
+            {
+                profile.cached_secret = Some(secret);
+            }
+        }
+        export_backup_text(&export_payload, password, KdfParams::default())
             .map_err(|e| e.to_string())
     }
 
     pub fn import_backup_text(&mut self, text: &str, password: &str) -> Result<(), String> {
-        let payload = import_backup_text(text, password).map_err(|e| e.to_string())?;
+        let mut payload = import_backup_text(text, password).map_err(|e| e.to_string())?;
+        let has_master = self
+            .store
+            .as_ref()
+            .is_some_and(VaultStore::has_master_password);
+        for profile in &mut payload.profiles {
+            if let Some(secret) = &profile.cached_secret {
+                let _ = store_profile_secret(&profile.id, secret.as_str());
+                if !has_master {
+                    profile.cached_secret = None;
+                }
+            }
+        }
         self.store_mut()?
             .replace_payload(payload)
             .map_err(|e| e.to_string())
@@ -378,6 +407,16 @@ impl AppController {
         }
     }
 
+    pub fn profile_secret_label(profile: &PasswordProfile) -> &'static str {
+        if load_profile_secret(&profile.id).ok().flatten().is_some() {
+            "OS keyring"
+        } else if profile.cached_secret.is_some() {
+            "encrypted DB"
+        } else {
+            "prompt"
+        }
+    }
+
     pub fn record_status(rec: &VaultRecord) -> &'static str {
         if rec.check_availability() == ItemAvailability::Missing {
             "Missing"
@@ -403,12 +442,15 @@ impl AppController {
         {
             let secret = if !typed_password.is_empty() {
                 Zeroizing::new(typed_password.to_owned())
+            } else if let Ok(Some(saved)) = load_profile_secret(&profile.id) {
+                saved
             } else if let Some(cached) = &profile.cached_secret {
                 cached.clone()
             } else {
-                return Err(
-                    "This profile has no cached secret; type its password above.".to_owned(),
-                );
+                return Err(format!(
+                    "Profile '{}' has no saved password. Type it below or recreate the profile.",
+                    profile.name
+                ));
             };
             return Ok(ResolvedLockSecret {
                 secret,

@@ -20,11 +20,11 @@ export component MainWindow inherits Window {
     title: "VaultForge";
     icon: @image-url("../../../assets/vaultforge-app.svg");
     preferred-width: root.view-mode == "dashboard" ? 780px : root.view-mode == "lock" ? 540px : 500px;
-    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? 520px : 340px;
+    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? 545px : 340px;
     min-width: root.view-mode == "dashboard" ? 640px : root.view-mode == "lock" ? 540px : 500px;
     max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
-    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? 520px : 340px;
-    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 520px : 340px;
+    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? 545px : 340px;
+    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 545px : 340px;
     background: Theme.bg;
 
     // View router: "master" | "lock" | "unlock" | "dashboard"
@@ -35,6 +35,11 @@ export component MainWindow inherits Window {
     in-out property <bool> is-busy: false;
     in-out property <float> progress-value: 0.0;
     in-out property <string> progress-label: "";
+    in-out property <bool> confirm-visible: false;
+    in-out property <string> confirm-title: "";
+    in-out property <string> confirm-message: "";
+    in-out property <string> confirm-kind: "";
+    in-out property <string> confirm-target-id: "";
     in-out property <string> app-version: "1.0.1";
     in-out property <string> available-update: "";
 
@@ -95,6 +100,7 @@ export component MainWindow inherits Window {
     callback dismiss-status();
     callback copied-recovery-key();
     callback cancel-operation();
+    callback confirm-action(string, string);
 
     VerticalLayout {
         padding: 18px;
@@ -165,47 +171,6 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Compact status banner with dismiss button
-        if root.status-text != "": Rectangle {
-            vertical-stretch: 0;
-            background: root.is-error ? Theme.danger-bg : Theme.success-bg;
-            border-color: root.is-error ? Theme.danger-border : Theme.success;
-            border-width: 1px;
-            border-radius: 8px;
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 8px;
-                padding-top: 8px;
-                padding-bottom: 8px;
-                spacing: 8px;
-                Text {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    text: root.status-text;
-                    color: root.is-error ? Theme.danger-text : Theme.success-text;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-                Rectangle {
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 6px;
-                    background: dismiss-touch.has-hover ? #ffffff22 : transparent;
-                    Text {
-                        text: "×";
-                        color: root.is-error ? Theme.danger-text : Theme.success-text;
-                        font-size: 15px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    dismiss-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.dismiss-status(); }
-                    }
-                }
-            }
-        }
 
         // MASTER PASSWORD GATE
         if root.view-mode == "master": VfCard {
@@ -265,7 +230,7 @@ export component MainWindow inherits Window {
                     input-type: InputType.password;
                     placeholder-text: root.selected-profile-index == 0
                         ? "Enter lock password"
-                        : "Leave empty to use cached profile password";
+                        : "Enter profile password (optional if cached)";
                     text <=> root.password-input;
                     accepted => {
                         if !root.is-busy {
@@ -569,7 +534,7 @@ export component MainWindow inherits Window {
                                             clicked => { root.unlock-record(row.id); }
                                         }
                                         VfButton { text: "Reveal"; compact: true; clicked => { root.reveal-record(row.id); } }
-                                        VfButton { text: "Remove"; compact: true; clicked => { root.remove-record(row.id); } }
+                                        VfButton { text: "Remove"; compact: true; clicked => { root.confirm-kind = "remove-record"; root.confirm-target-id = row.id; root.confirm-title = "Remove from list?"; root.confirm-message = "This only removes '" + row.name + "' from the dashboard. Your .vfg file on disk stays safe and locked."; root.confirm-visible = true; } }
                                     }
                                 }
                             }
@@ -610,10 +575,13 @@ export component MainWindow inherits Window {
                             placeholder-text: "Timeout (s)";
                             text <=> root.new-profile-timeout;
                         }
-                        CheckBox {
+                        Text {
                             horizontal-stretch: 1;
-                            text: "Cache secret (requires Master Password)";
-                            checked <=> root.new-profile-cache;
+                            text: "Passwords are stored securely in your OS Credential Manager.";
+                            color: Theme.subtle;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
                         }
                         VfButton {
                             text: "Add";
@@ -644,7 +612,7 @@ export component MainWindow inherits Window {
                                         Text { text: p.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
                                         Text { text: p.details; color: Theme.muted; font-size: 11px; overflow: elide; }
                                     }
-                                    VfButton { text: "Delete"; compact: true; clicked => { root.remove-profile(p.id); } }
+                                    VfButton { text: "Delete"; compact: true; clicked => { root.confirm-kind = "remove-profile"; root.confirm-target-id = p.id; root.confirm-title = "Delete profile?"; root.confirm-message = "Deletes profile '" + p.name + "' and its OS keyring entry. Already locked .vfg files still unlock with the same password."; root.confirm-visible = true; } }
                                 }
                             }
                         }
@@ -777,7 +745,7 @@ export component MainWindow inherits Window {
                             if root.has-master-password: VfButton {
                                 text: "Disable";
                                 danger: true;
-                                clicked => { root.disable-master-password(); }
+                                clicked => { root.confirm-kind = "disable-master"; root.confirm-target-id = ""; root.confirm-title = "Disable Master Password?"; root.confirm-message = "The dashboard database will no longer be encrypted. Profile passwords remain safely inside your OS keyring."; root.confirm-visible = true; }
                             }
                         }
 
@@ -812,7 +780,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             spacing: 10px;
                             VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
-                            VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.unregister-shell(); } }
+                            VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.confirm-kind = "unregister-shell"; root.confirm-target-id = ""; root.confirm-title = "Unregister shell integration?"; root.confirm-message = "Removes VaultForge from the right-click context menu and clears .vfg file associations. Locked files stay intact."; root.confirm-visible = true; } }
                         }
                     }
                 }
@@ -887,6 +855,115 @@ export component MainWindow inherits Window {
                         VfButton {
                             text: "Check Updates";
                             clicked => { root.check-updates(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating toast overlay (never shifts layout or clips fixed popups)
+    if root.status-text != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        width: min(parent.width - 36px, 520px);
+        height: toast-layout.preferred-height;
+        z: 100;
+        background: root.is-error ? Theme.danger-bg : Theme.success-bg;
+        border-color: root.is-error ? Theme.danger-border : Theme.success;
+        border-width: 1px;
+        border-radius: 10px;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 4px;
+
+        toast-layout := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.status-text;
+                color: root.is-error ? Theme.danger-text : Theme.success-text;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 6px;
+                background: dismiss-touch.has-hover ? #ffffff22 : transparent;
+                Text {
+                    text: "×";
+                    color: root.is-error ? Theme.danger-text : Theme.success-text;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                dismiss-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss-status(); }
+                }
+            }
+        }
+    }
+
+    // Confirmation modal overlay for sensitive actions
+    if root.confirm-visible: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 200;
+        background: #000000aa;
+
+        TouchArea {
+            clicked => { root.confirm-visible = false; }
+        }
+
+        VfCard {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.width - 48px, 440px);
+            height: confirm-layout.preferred-height;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #000000bb;
+            drop-shadow-offset-y: 8px;
+
+            TouchArea {}
+
+            confirm-layout := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.confirm-title;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.confirm-message;
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    VfButton {
+                        text: "Cancel";
+                        clicked => { root.confirm-visible = false; }
+                    }
+                    VfButton {
+                        text: "Confirm";
+                        danger: true;
+                        clicked => {
+                            root.confirm-visible = false;
+                            root.confirm-action(root.confirm-kind, root.confirm-target-id);
                         }
                     }
                 }
