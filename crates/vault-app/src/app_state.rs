@@ -17,7 +17,8 @@ use vault_db::{
 use vault_ipc::{EndpointKind, IpcRequest, endpoint_name, send_request};
 use vault_platform::{
     IntegrationConfig, PlatformAdapter, current_platform, delete_profile_secret,
-    load_profile_secret, store_profile_secret,
+    delete_recovery_key, load_profile_secret, load_recovery_key, store_profile_secret,
+    store_recovery_key,
 };
 use zeroize::Zeroizing;
 
@@ -51,7 +52,7 @@ pub struct LockJob {
 pub struct LockJobOutcome {
     pub message: String,
     pub recovery_key: Option<Zeroizing<String>>,
-    pub new_records: Vec<NewRecord>,
+    pub new_records: Vec<(NewRecord, Option<Zeroizing<String>>)>,
 }
 
 pub struct UnlockJob {
@@ -172,8 +173,12 @@ impl AppController {
     pub fn commit_lock_outcome(&mut self, outcome: LockJobOutcome) {
         self.pending_lock_paths.clear();
         if let Some(store) = self.store.as_mut() {
-            for rec in outcome.new_records {
-                let _ = store.add_record(rec);
+            for (rec, recovery_key) in outcome.new_records {
+                if let Ok(id) = store.add_record(rec)
+                    && let Some(key) = recovery_key
+                {
+                    let _ = store_recovery_key(&id, key.as_str());
+                }
             }
             let _ = store.save();
         }
@@ -266,9 +271,33 @@ impl AppController {
     pub fn remove_record(&mut self, id: &str) -> Result<(), String> {
         let store = self.store_mut()?;
         store.remove_record(id).map_err(|e| e.to_string())?;
+        let _ = delete_recovery_key(id);
         store.save().map_err(|e| e.to_string())?;
         self.sync_agent();
         Ok(())
+    }
+
+    pub fn clear_all_records(&mut self) -> Result<usize, String> {
+        let store = self.store_mut()?;
+        let ids: Vec<String> = store.records().iter().map(|r| r.id.clone()).collect();
+        let count = ids.len();
+        for id in ids {
+            let _ = store.remove_record(&id);
+            let _ = delete_recovery_key(&id);
+        }
+        store.save().map_err(|e| e.to_string())?;
+        self.sync_agent();
+        Ok(count)
+    }
+
+    pub fn record_has_recovery_key(record_id: &str) -> bool {
+        load_recovery_key(record_id).ok().flatten().is_some()
+    }
+
+    pub fn get_record_recovery_key(record_id: &str) -> Result<Zeroizing<String>, String> {
+        load_recovery_key(record_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "No Recovery Key saved for this item.".to_owned())
     }
 
     pub fn reveal_record(&self, id: &str) -> Result<(), String> {
@@ -371,6 +400,9 @@ impl AppController {
     }
 
     pub fn register_shell(&self) -> Result<(), String> {
+        if vault_platform::adapter::is_portable_mode() {
+            return Err("Shell integration is disabled in portable mode.".to_owned());
+        }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let cfg = IntegrationConfig::new(exe, None);
         self.platform
@@ -386,6 +418,18 @@ impl AppController {
 
     pub fn open_url(&self, url: &str) -> Result<(), String> {
         self.platform.open_url(url).map_err(|e| e.to_string())
+    }
+
+    pub fn is_portable(&self) -> bool {
+        vault_platform::adapter::is_portable_mode()
+    }
+
+    pub fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
+        self.platform.pick_file(title, vault_only)
+    }
+
+    pub fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        self.platform.pick_folder(title)
     }
 
     pub fn primary_screen_size(&self) -> Option<(u32, u32)> {
@@ -542,16 +586,20 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         let res = lock_bundle(&refs, &vault_path, ItemKind::Bundle, &bundle_opts)
             .map_err(|e| e.to_string())?;
         apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+        let item_rk = res.recovery_key.clone();
         last_recovery = res.recovery_key;
-        new_records.push(NewRecord {
-            display_name: "VaultBundle".to_owned(),
-            item_kind: ItemKind::Bundle,
-            lock_mode: LockMode::FullStream,
-            original_path: parent.to_path_buf(),
-            vault_path: res.vault_path,
-            profile_id: job.profile_id,
-            auto_lock_secs: job.auto_lock_secs,
-        });
+        new_records.push((
+            NewRecord {
+                display_name: "VaultBundle".to_owned(),
+                item_kind: ItemKind::Bundle,
+                lock_mode: LockMode::FullStream,
+                original_path: parent.to_path_buf(),
+                vault_path: res.vault_path,
+                profile_id: job.profile_id,
+                auto_lock_secs: job.auto_lock_secs,
+            },
+            item_rk,
+        ));
         return Ok(LockJobOutcome {
             message: format!("Locked all selected items into one container{skipped_note}."),
             recovery_key: last_recovery,
@@ -603,16 +651,20 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         };
 
         apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+        let item_rk = res.recovery_key.clone();
         last_recovery = res.recovery_key.or(last_recovery);
-        new_records.push(NewRecord {
-            display_name: stem,
-            item_kind: kind,
-            lock_mode: job.mode,
-            original_path: src,
-            vault_path: res.vault_path,
-            profile_id: job.profile_id.clone(),
-            auto_lock_secs: job.auto_lock_secs,
-        });
+        new_records.push((
+            NewRecord {
+                display_name: stem,
+                item_kind: kind,
+                lock_mode: job.mode,
+                original_path: src,
+                vault_path: res.vault_path,
+                profile_id: job.profile_id.clone(),
+                auto_lock_secs: job.auto_lock_secs,
+            },
+            item_rk,
+        ));
     }
 
     Ok(LockJobOutcome {

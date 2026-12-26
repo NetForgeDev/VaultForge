@@ -130,6 +130,14 @@ impl PlatformAdapter for WindowsAdapter {
     fn available_disk_space(&self, path: &Path) -> Option<u64> {
         query_available_disk_space(path)
     }
+
+    fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
+        pick_file_dialog(title, vault_only)
+    }
+
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        pick_folder_dialog(title)
+    }
 }
 
 fn register_context_menu(
@@ -283,6 +291,43 @@ fn query_available_disk_space(path: &Path) -> Option<u64> {
     // SAFETY: `wide` is null-terminated UTF-16 and output pointers refer to valid stack integers.
     let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
     (ok != 0).then_some(avail)
+}
+
+fn pick_file_dialog(title: &str, vault_only: bool) -> Option<PathBuf> {
+    let filter = if vault_only {
+        "VaultForge Containers (*.vfg)|*.vfg|All files (*.*)|*.*"
+    } else {
+        "All files (*.*)|*.*"
+    };
+    let safe_title = title.replace('\'', "");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{safe_title}'; $d.Filter = '{filter}'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}"
+    );
+    run_hidden_ps(&script)
+}
+
+fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
+    let safe_title = title.replace('\'', "");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{safe_title}'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.SelectedPath) }}"
+    );
+    run_hidden_ps(&script)
+}
+
+fn run_hidden_ps(script: &str) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
 }
 
 #[cfg(test)]

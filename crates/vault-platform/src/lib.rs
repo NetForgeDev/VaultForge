@@ -12,7 +12,10 @@ pub use adapter::{
     APP_DIR_NAME, DB_FILE_NAME, IntegrationConfig, PlatformAdapter, PlatformError, PlatformPaths,
     PlatformResult,
 };
-pub use keyring_store::{delete_profile_secret, load_profile_secret, store_profile_secret};
+pub use keyring_store::{
+    delete_profile_secret, delete_recovery_key, load_profile_secret, load_recovery_key,
+    store_profile_secret, store_recovery_key,
+};
 
 pub fn current_platform() -> Box<dyn PlatformAdapter> {
     #[cfg(target_os = "windows")]

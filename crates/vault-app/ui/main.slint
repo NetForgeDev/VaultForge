@@ -7,6 +7,7 @@ export struct RecordRow {
     meta: string,
     status: string,
     is-locked: bool,
+    has-recovery: bool,
 }
 
 export struct ProfileRow {
@@ -40,6 +41,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-message: "";
     in-out property <string> confirm-kind: "";
     in-out property <string> confirm-target-id: "";
+    in-out property <string> clipboard-staging: "";
     in-out property <string> app-version: "1.0.1";
     in-out property <string> available-update: "";
 
@@ -66,6 +68,7 @@ export component MainWindow inherits Window {
     in-out property <bool> has-master-password: false;
     in-out property <bool> check-updates-startup: true;
     in-out property <bool> auto-close-after-action: false;
+    in-out property <bool> is-portable: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <string> quick-header-mb-text: "4";
@@ -102,6 +105,15 @@ export component MainWindow inherits Window {
     callback copied-recovery-key();
     callback cancel-operation();
     callback confirm-action(string, string);
+    callback copy-record-recovery(string);
+    callback browse-lock-file();
+    callback browse-lock-folder();
+    callback browse-unlock-file();
+
+    public function copy-staged() {
+        clip-helper.select-all();
+        clip-helper.copy();
+    }
 
     VerticalLayout {
         padding: 18px;
@@ -460,6 +472,13 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     padding: 14px;
                     spacing: 10px;
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 8px;
+                        VfButton { text: "Lock File"; primary: true; compact: true; clicked => { root.browse-lock-file(); } }
+                        VfButton { text: "Lock Folder"; compact: true; clicked => { root.browse-lock-folder(); } }
+                        VfButton { text: "Unlock .vfg"; compact: true; clicked => { root.browse-unlock-file(); } }
+                    }
                     if root.records.length == 0: VerticalLayout {
                         padding: 24px;
                         spacing: 8px;
@@ -485,6 +504,28 @@ export component MainWindow inherits Window {
                             font-size: 12px;
                             horizontal-alignment: center;
                             wrap: word-wrap;
+                        }
+                    }
+                    if root.records.length > 0: HorizontalLayout {
+                        vertical-stretch: 0;
+                        alignment: space-between;
+                        Text {
+                            text: root.records.length + " tracked item(s)";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        VfButton {
+                            text: "Clear All";
+                            danger: true;
+                            compact: true;
+                            clicked => {
+                                root.confirm-kind = "clear-records";
+                                root.confirm-target-id = "";
+                                root.confirm-title = "Clear all items?";
+                                root.confirm-message = "Removes all tracked entries and saved Recovery Keys from the dashboard. Your .vfg files on disk remain completely intact and locked.";
+                                root.confirm-visible = true;
+                            }
                         }
                     }
                     if root.records.length > 0: ScrollView {
@@ -533,6 +574,11 @@ export component MainWindow inherits Window {
                                             primary: true;
                                             compact: true;
                                             clicked => { root.unlock-record(row.id); }
+                                        }
+                                        if row.has-recovery: VfButton {
+                                            text: "Copy Key";
+                                            compact: true;
+                                            clicked => { root.copy-record-recovery(row.id); }
                                         }
                                         VfButton { text: "Reveal"; compact: true; clicked => { root.reveal-record(row.id); } }
                                         VfButton { text: "Remove"; compact: true; clicked => { root.confirm-kind = "remove-record"; root.confirm-target-id = row.id; root.confirm-title = "Remove from list?"; root.confirm-message = "This only removes '" + row.name + "' from the dashboard. Your .vfg file on disk stays safe and locked."; root.confirm-visible = true; } }
@@ -782,7 +828,13 @@ export component MainWindow inherits Window {
 
                         VfDivider {}
                         VfSectionTitle { text: "SHELL INTEGRATION"; }
-                        HorizontalLayout {
+                        if root.is-portable: Text {
+                            text: "Portable mode detected: shell integration is disabled so moving or deleting this executable never leaves dangling registry entries.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        if !root.is-portable: HorizontalLayout {
                             spacing: 10px;
                             VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
                             VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.confirm-kind = "unregister-shell"; root.confirm-target-id = ""; root.confirm-title = "Unregister shell integration?"; root.confirm-message = "Removes VaultForge from the right-click context menu and clears .vfg file associations. Locked files stay intact."; root.confirm-visible = true; } }
@@ -865,6 +917,13 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    clip-helper := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        text <=> root.clipboard-staging;
     }
 
     // Floating toast overlay (never shifts layout or clips fixed popups)

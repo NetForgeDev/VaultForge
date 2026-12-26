@@ -37,3 +37,19 @@ pub fn delete_profile_secret(profile_id: &str) -> PlatformResult<()> {
         ))),
     }
 }
+
+fn recovery_account(record_id: &str) -> String {
+    format!("recovery:{record_id}")
+}
+
+pub fn store_recovery_key(record_id: &str, key: &str) -> PlatformResult<()> {
+    store_profile_secret(&recovery_account(record_id), key)
+}
+
+pub fn load_recovery_key(record_id: &str) -> PlatformResult<Option<Zeroizing<String>>> {
+    load_profile_secret(&recovery_account(record_id))
+}
+
+pub fn delete_recovery_key(record_id: &str) -> PlatformResult<()> {
+    delete_profile_secret(&recovery_account(record_id))
+}

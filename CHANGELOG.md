@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Remembered lock defaults:** Re-locking a previously locked file or folder automatically pre-selects its last used password profile and lock method.
 - **Dynamic popup height:** Lock and Unlock popups automatically adjust height for multi-select options, Recovery Key display, and progress bars with zero clipping or dead space.
 - **Auto-dismissing toasts everywhere:** Success notifications auto-dismiss after 5 seconds and error notifications after 9 seconds (including update checks).
+- **Per-item Recovery Key storage & copy:** Each locked item's Recovery Key is saved securely inside the OS keyring (`recovery:<id>`) and can be copied with one click from the `Items` tab.
+- **`Clear All` items button:** Quickly clear the entire dashboard list (with confirmation modal) while keeping all `.vfg` files safely locked on disk.
+- **Direct dashboard pickers (`Lock File`, `Lock Folder`, `Unlock .vfg`):** Lock or unlock any file or folder straight from the `Items` tab without relying on context menus.
+- **Portable mode auto-detection:** Automatically disables right-click shell registration in portable builds so moving or deleting the executable never leaves broken registry entries.
 
 ### Fixed
 - **Linux CI & Release builds:** Installed missing `libdbus-1-dev` dependency required by `libdbus-sys` (`keyring` on Linux).

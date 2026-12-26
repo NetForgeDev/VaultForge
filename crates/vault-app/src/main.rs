@@ -107,6 +107,7 @@ fn main() {
 
     window.set_view_mode(initial_view.into());
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    window.set_is_portable(ctx.state.borrow().is_portable());
     refresh_ui(&window, &ctx.state.borrow());
     resize_and_center(&window, &ctx.state.borrow(), initial_view);
     wire_callbacks(&window, &ctx);
@@ -154,10 +155,83 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_browse_lock_file(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let picked = st.borrow().pick_file("Select a file to lock", false);
+        if let Some(path) = picked {
+            st.borrow_mut().pending_lock_paths = vec![path];
+            w.set_view_mode("lock".into());
+            w.set_recovery_key_output("".into());
+            resize_and_center(&w, &st.borrow(), "lock");
+            set_status(&w, &timer, "", false);
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_browse_lock_folder(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let picked = st.borrow().pick_folder("Select a folder to lock");
+        if let Some(path) = picked {
+            st.borrow_mut().pending_lock_paths = vec![path];
+            w.set_view_mode("lock".into());
+            w.set_recovery_key_output("".into());
+            resize_and_center(&w, &st.borrow(), "lock");
+            set_status(&w, &timer, "", false);
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_browse_unlock_file(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let picked = st
+            .borrow()
+            .pick_file("Select a .vfg container to unlock", true);
+        if let Some(path) = picked {
+            st.borrow_mut().pending_unlock_path = Some(path);
+            w.set_view_mode("unlock".into());
+            resize_and_center(&w, &st.borrow(), "unlock");
+            set_status(&w, &timer, "", false);
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_copy_record_recovery(move |id| {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        match AppController::get_record_recovery_key(id.as_str()) {
+            Ok(key) => {
+                w.set_clipboard_staging(key.as_str().into());
+                w.invoke_copy_staged();
+                w.set_clipboard_staging("".into());
+                set_status(&w, &timer, "Recovery Key copied to clipboard.", false);
+            }
+            Err(e) => set_status(&w, &timer, &e, true),
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_confirm_action(move |kind, target_id| {
         if let Some(w) = weak.upgrade() {
             let res = match kind.as_str() {
                 "remove-record" => st.borrow_mut().remove_record(target_id.as_str()),
+                "clear-records" => st.borrow_mut().clear_all_records().map(|_| ()),
                 "remove-profile" => st.borrow_mut().remove_profile(target_id.as_str()),
                 "disable-master" => st.borrow_mut().disable_master_password(),
                 "unregister-shell" => st.borrow().unregister_shell(),
@@ -167,6 +241,7 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                 Ok(()) => {
                     let msg = match kind.as_str() {
                         "remove-record" => "Removed from dashboard list (.vfg file kept intact).",
+                        "clear-records" => "All tracked items cleared (.vfg files kept intact).",
                         "remove-profile" => "Profile deleted.",
                         "disable-master" => "Master Password disabled.",
                         "unregister-shell" => "Shell integration removed.",
@@ -772,6 +847,7 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             .into(),
             status: AppController::record_status(r).into(),
             is_locked: r.state == ItemState::Locked,
+            has_recovery: AppController::record_has_recovery_key(&r.id),
         })
         .collect();
     window.set_records(ModelRc::from(Rc::new(VecModel::from(record_rows))));

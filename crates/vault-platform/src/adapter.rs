@@ -89,6 +89,14 @@ pub trait PlatformAdapter {
     fn available_disk_space(&self, _path: &Path) -> Option<u64> {
         None
     }
+
+    fn pick_file(&self, _title: &str, _vault_only: bool) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub fn xml_escape(input: &str) -> String {
@@ -104,6 +112,27 @@ pub fn xml_escape(input: &str) -> String {
         }
     }
     out
+}
+
+pub fn is_portable_mode() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let name_is_portable = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().contains("portable"));
+    if name_is_portable {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let is_dev_build = exe.components().any(|c| c.as_os_str() == "target");
+        if !is_dev_build && let Some(dir) = exe.parent() {
+            return !dir.join("unins000.exe").exists();
+        }
+    }
+    false
 }
 
 pub fn validate_http_url(url: &str) -> PlatformResult<()> {
