@@ -4,6 +4,21 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-26
+
+### Added
+- **Three lock methods** with a crisp segmented selector and live security/speed descriptions:
+  - **Full AES (`FullStream`):** Full `AES-256-GCM` encryption across every byte.
+  - **Quick Vault (`QuickHeader`):** Instant in-place header encryption for files + sealed same-drive folder vault (`.vaultforge-data/<id>/` with `Hidden + System`, `icacls` ACL deny, and a single `.vfg` stub — fast even on 500 GB / thousands of files).
+  - **Shield Lock (`ShieldAcl`):** Instant zero-copy access lock (single `.vfg` stub + same-drive hidden/ACL-protected storage) for everyday privacy.
+- Live progress bar, file counter, and **Cancel** button with automatic header rollback on abort.
+- Preflight free disk-space check (`GetDiskFreeSpaceExW` on Windows) before starting `Full AES`.
+- Automatic skipping of already-locked `.vfg` files during multi-select locking.
+
+### Changed
+- Redesigned the `Settings` tab with full-width responsive rows matching modern desktop conventions.
+- Split macOS builds into a non-blocking `build-macos` job (`macos-15`, `continue-on-error: true`, plus `workflow_dispatch`) so GitHub Mac runner capacity limits never block Windows and Linux releases.
+
 ## [1.0.2] - 2026-12-26
 
 ### Added

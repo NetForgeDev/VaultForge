@@ -44,6 +44,7 @@ Keep strict one-way dependencies:
 - **Independent Master Password:** Panel Master Password encrypts the local DB only; it MUST NOT be required to unlock an individual `.vfg` file.
 - **Mandatory update checksums:** Never accept or execute a downloaded release asset without verifying its SHA-256 against `SHA256SUMS.txt` over HTTPS.
 - **Hide modes vs. encryption:** OS hiding (`Hidden`, `SuperHidden`, `Stealth`) is strictly layered on top of `.vfg` encryption; `Stealth` always stays on the source volume.
+- **Sealed folder vaults (`QuickHeader` / `ShieldAcl`):** Store payloads inside `<parent>/.vaultforge-data/<id>/data` (same volume, `Hidden + System` + ACL deny without removing owner `WRITE_DAC`) and expose a single `.vfg` stub (`chunk_size = 0` sentinel).
 - **Coding style:** KISS, YAGNI, SRP (~150–400 lines per module), DRY (extract only truly shared logic), trait-based OS abstraction, flat early returns, explicit `thiserror` errors, and "why"-only comments.
 
 ## Boundaries

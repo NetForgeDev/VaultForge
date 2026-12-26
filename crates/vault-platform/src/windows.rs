@@ -122,6 +122,14 @@ impl PlatformAdapter for WindowsAdapter {
     fn set_hidden_flags(&self, path: &Path, hidden: bool, system: bool) -> PlatformResult<()> {
         apply_hidden_flags(path, hidden, system)
     }
+
+    fn set_access_denied(&self, path: &Path, denied: bool) -> PlatformResult<()> {
+        apply_access_denied(path, denied)
+    }
+
+    fn available_disk_space(&self, path: &Path) -> Option<u64> {
+        query_available_disk_space(path)
+    }
 }
 
 fn register_context_menu(
@@ -231,6 +239,50 @@ fn apply_hidden_flags(path: &Path, hidden: bool, system: bool) -> PlatformResult
         return Err(PlatformError::Os("SetFileAttributesW failed".to_owned()));
     }
     Ok(())
+}
+
+fn apply_access_denied(path: &Path, denied: bool) -> PlatformResult<()> {
+    let target = path.display().to_string();
+    // Use well-known SID *S-1-1-0 (Everyone) so rules work across all Windows UI languages.
+    // Omit WRITE_DAC so the owner can always remove the deny ACE without elevation.
+    let status = if denied {
+        Command::new("icacls")
+            .args([&target, "/deny", "*S-1-1-0:(OI)(CI)(RD,WD,AD,REA,WEA,X,DE)"])
+            .status()?
+    } else {
+        Command::new("icacls")
+            .args([&target, "/remove:d", "*S-1-1-0"])
+            .status()?
+    };
+    if !status.success() {
+        return Err(PlatformError::Os(format!(
+            "icacls exited with status {status}"
+        )));
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
+fn query_available_disk_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let probe = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let wide: Vec<u16> = probe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail = 0u64;
+    let mut total = 0u64;
+    let mut free = 0u64;
+    // SAFETY: `wide` is null-terminated UTF-16 and output pointers refer to valid stack integers.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (ok != 0).then_some(avail)
 }
 
 #[cfg(test)]

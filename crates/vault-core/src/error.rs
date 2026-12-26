@@ -31,6 +31,12 @@ pub enum VaultError {
 
     #[error("path error: {0}")]
     InvalidPath(String),
+
+    #[error("operation cancelled by user")]
+    Cancelled,
+
+    #[error("not enough free disk space (need {needed} bytes, available {available} bytes)")]
+    InsufficientSpace { needed: u64, available: u64 },
 }
 
 pub type VaultResult<T> = Result<T, VaultError>;

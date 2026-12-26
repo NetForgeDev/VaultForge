@@ -6,6 +6,7 @@ mod updater;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use slint::{
     ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, TimerMode,
     VecModel,
 };
-use vault_core::LockMode;
+use vault_core::{LockMode, ProgressTracker};
 use vault_db::{HideMode, ItemState};
 use vault_ipc::{CollectOutcome, EndpointKind, collect_multi_select, endpoint_name};
 
@@ -35,6 +36,7 @@ use ui::{MainWindow, ProfileRow, RecordRow};
 struct UiContext {
     state: Rc<RefCell<AppController>>,
     pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>>,
+    active_progress: Arc<Mutex<Option<Arc<ProgressTracker>>>>,
     status_timer: Rc<Timer>,
 }
 
@@ -99,6 +101,7 @@ fn main() {
     let ctx = UiContext {
         state: Rc::new(RefCell::new(ctrl)),
         pending_update: Arc::new(Mutex::new(None)),
+        active_progress: Arc::new(Mutex::new(None)),
         status_timer: Rc::new(Timer::default()),
     };
 
@@ -131,6 +134,15 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
         }
     });
 
+    let active_prog = Arc::clone(&ctx.active_progress);
+    window.on_cancel_operation(move || {
+        if let Ok(slot) = active_prog.lock()
+            && let Some(tracker) = slot.as_ref()
+        {
+            tracker.cancel();
+        }
+    });
+
     let weak = window.as_weak();
     let timer = Rc::clone(&ctx.status_timer);
     window.on_copied_recovery_key(move || {
@@ -157,12 +169,10 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
         }
     });
 
-    // Run lock on a background thread so large files never freeze the UI window.
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
-    let active_state = Rc::clone(&ctx.state);
-    let active_timer = Rc::clone(&ctx.status_timer);
+    let active_prog = Arc::clone(&ctx.active_progress);
     window.on_submit_lock(move || {
         let Some(w) = weak.upgrade() else {
             return;
@@ -171,7 +181,7 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
         let req = LockRequest {
             typed_password: pw.as_str(),
             profile_index: w.get_selected_profile_index().max(0) as usize,
-            quick_mode: w.get_lock_mode_quick(),
+            mode: lock_mode_from_index(w.get_lock_mode_index()),
             create_recovery: w.get_create_recovery(),
             bundle_multi: w.get_bundle_multi(),
             hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
@@ -185,34 +195,45 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
             }
         };
 
+        let tracker = Arc::clone(&job.progress);
+        if let Ok(mut slot) = active_prog.lock() {
+            *slot = Some(Arc::clone(&tracker));
+        }
+
         w.set_is_busy(true);
-        set_status(&w, &timer, "Locking...", false);
+        w.set_progress_value(0.0);
+        w.set_progress_label("Preparing...".into());
+        set_status(&w, &timer, "", false);
+
         let (tx, rx) = std::sync::mpsc::channel();
-        let weak_done = weak.clone();
         std::thread::spawn(move || {
             let outcome = execute_lock_job(job);
             let _ = tx.send(outcome);
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(win) = weak_done.upgrade() {
-                    win.set_is_busy(false);
-                }
-            });
         });
 
         let poll_timer = Rc::new(Timer::default());
         let poll_ref = Rc::clone(&poll_timer);
         let weak_poll = weak.clone();
-        let st_done = Rc::clone(&active_state);
-        let timer_done = Rc::clone(&active_timer);
+        let st_done = Rc::clone(&st);
+        let timer_done = Rc::clone(&timer);
+        let prog_done = Arc::clone(&active_prog);
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            if let Some(win) = weak_poll.upgrade() {
+                update_progress_ui(&win, &tracker);
+            }
             let Ok(outcome) = rx.try_recv() else {
                 return;
             };
             poll_ref.stop();
+            if let Ok(mut slot) = prog_done.lock() {
+                *slot = None;
+            }
             let Some(win) = weak_poll.upgrade() else {
                 return;
             };
             win.set_is_busy(false);
+            win.set_progress_value(0.0);
+            win.set_progress_label("".into());
             match outcome {
                 Ok(done) => {
                     win.set_password_input("".into());
@@ -229,12 +250,10 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
         });
     });
 
-    // Run unlock on a background thread so large files never freeze the UI window.
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
-    let active_state = Rc::clone(&ctx.state);
-    let active_timer = Rc::clone(&ctx.status_timer);
+    let active_prog = Arc::clone(&ctx.active_progress);
     window.on_submit_unlock(move || {
         let Some(w) = weak.upgrade() else {
             return;
@@ -251,34 +270,45 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
             }
         };
 
+        let tracker = Arc::clone(&job.progress);
+        if let Ok(mut slot) = active_prog.lock() {
+            *slot = Some(Arc::clone(&tracker));
+        }
+
         w.set_is_busy(true);
-        set_status(&w, &timer, "Unlocking...", false);
+        w.set_progress_value(0.0);
+        w.set_progress_label("Unlocking...".into());
+        set_status(&w, &timer, "", false);
+
         let (tx, rx) = std::sync::mpsc::channel();
-        let weak_done = weak.clone();
         std::thread::spawn(move || {
             let outcome = execute_unlock_job(job);
             let _ = tx.send(outcome);
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(win) = weak_done.upgrade() {
-                    win.set_is_busy(false);
-                }
-            });
         });
 
         let poll_timer = Rc::new(Timer::default());
         let poll_ref = Rc::clone(&poll_timer);
         let weak_poll = weak.clone();
-        let st_done = Rc::clone(&active_state);
-        let timer_done = Rc::clone(&active_timer);
+        let st_done = Rc::clone(&st);
+        let timer_done = Rc::clone(&timer);
+        let prog_done = Arc::clone(&active_prog);
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+            if let Some(win) = weak_poll.upgrade() {
+                update_progress_ui(&win, &tracker);
+            }
             let Ok(outcome) = rx.try_recv() else {
                 return;
             };
             poll_ref.stop();
+            if let Ok(mut slot) = prog_done.lock() {
+                *slot = None;
+            }
             let Some(win) = weak_poll.upgrade() else {
                 return;
             };
             win.set_is_busy(false);
+            win.set_progress_value(0.0);
+            win.set_progress_label("".into());
             match outcome {
                 Ok(done) => {
                     win.set_password_input("".into());
@@ -398,7 +428,7 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
             let update = SettingsUpdate {
                 auto_lock: w.get_auto_lock_enabled(),
                 timeout_text: timeout_text.as_str(),
-                quick_mode: w.get_default_quick_mode(),
+                default_lock_mode: lock_mode_from_index(w.get_default_lock_mode_index()),
                 hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
                 obfuscate_names: w.get_obfuscate_names(),
                 quick_header_mb_text: quick_mb_text.as_str(),
@@ -608,6 +638,16 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
     });
 }
 
+fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker) {
+    let total = tracker.files_total.load(Ordering::Relaxed);
+    let done = tracker.files_done.load(Ordering::Relaxed);
+    if total > 0 {
+        let ratio = (done as f32 / total as f32).clamp(0.0, 1.0);
+        window.set_progress_value(ratio);
+        window.set_progress_label(format!("{done} / {total} files ({:.0}%)", ratio * 100.0).into());
+    }
+}
+
 fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     if !ctrl.pending_lock_paths.is_empty() {
         let count = ctrl.pending_lock_paths.len();
@@ -627,10 +667,11 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     };
 
     let settings = store.settings();
+    let mode_idx = lock_mode_to_index(settings.default_lock_mode);
     window.set_auto_lock_enabled(settings.auto_lock_enabled);
     window.set_default_timeout_text(settings.default_auto_lock_secs.to_string().into());
-    window.set_default_quick_mode(settings.default_lock_mode == LockMode::QuickHeader);
-    window.set_lock_mode_quick(settings.default_lock_mode == LockMode::QuickHeader);
+    window.set_default_lock_mode_index(mode_idx);
+    window.set_lock_mode_index(mode_idx);
     window.set_create_recovery(settings.default_create_recovery_key);
     window.set_has_master_password(store.has_master_password());
     window.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
@@ -704,8 +745,8 @@ fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
 fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
     let (logical_w, logical_h) = match view {
         "dashboard" => (780.0, 580.0),
-        "lock" => (540.0, 470.0),
-        _ => (500.0, 320.0),
+        "lock" => (540.0, 520.0),
+        _ => (500.0, 340.0),
     };
     let handle = window.window();
     let scale = handle.scale_factor().max(1.0);
@@ -738,6 +779,22 @@ fn spawn_startup_update_check(
             });
         }
     });
+}
+
+fn lock_mode_from_index(idx: i32) -> LockMode {
+    match idx {
+        1 => LockMode::QuickHeader,
+        2 => LockMode::ShieldAcl,
+        _ => LockMode::FullStream,
+    }
+}
+
+fn lock_mode_to_index(mode: LockMode) -> i32 {
+    match mode {
+        LockMode::FullStream => 0,
+        LockMode::QuickHeader => 1,
+        LockMode::ShieldAcl => 2,
+    }
 }
 
 fn hide_mode_from_index(idx: i32) -> HideMode {

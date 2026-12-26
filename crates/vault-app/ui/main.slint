@@ -20,11 +20,11 @@ export component MainWindow inherits Window {
     title: "VaultForge";
     icon: @image-url("../../../assets/vaultforge-app.svg");
     preferred-width: root.view-mode == "dashboard" ? 780px : root.view-mode == "lock" ? 540px : 500px;
-    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? 470px : 320px;
+    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? 520px : 340px;
     min-width: root.view-mode == "dashboard" ? 640px : root.view-mode == "lock" ? 540px : 500px;
     max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
-    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? 470px : 320px;
-    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 470px : 320px;
+    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? 520px : 340px;
+    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 520px : 340px;
     background: Theme.bg;
 
     // View router: "master" | "lock" | "unlock" | "dashboard"
@@ -33,6 +33,8 @@ export component MainWindow inherits Window {
     in-out property <string> status-text: "";
     in-out property <bool> is-error: false;
     in-out property <bool> is-busy: false;
+    in-out property <float> progress-value: 0.0;
+    in-out property <string> progress-label: "";
     in-out property <string> app-version: "1.0.1";
     in-out property <string> available-update: "";
 
@@ -41,7 +43,7 @@ export component MainWindow inherits Window {
     in-out property <[string]> profile-names: ["Custom password"];
     in-out property <int> selected-profile-index: 0;
     in-out property <string> password-input: "";
-    in-out property <bool> lock-mode-quick: false;
+    in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
     in-out property <bool> bundle-multi: false;
     in-out property <bool> multi-select: false;
@@ -55,7 +57,7 @@ export component MainWindow inherits Window {
     in-out property <[ProfileRow]> profiles: [];
     in-out property <bool> auto-lock-enabled: false;
     in-out property <string> default-timeout-text: "300";
-    in-out property <bool> default-quick-mode: false;
+    in-out property <int> default-lock-mode-index: 0;
     in-out property <bool> has-master-password: false;
     in-out property <bool> check-updates-startup: true;
     in-out property <int> hide-mode-index: 0;
@@ -92,6 +94,7 @@ export component MainWindow inherits Window {
     callback install-update();
     callback dismiss-status();
     callback copied-recovery-key();
+    callback cancel-operation();
 
     VerticalLayout {
         padding: 18px;
@@ -270,9 +273,37 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                CheckBox {
-                    text: "Quick Lock (instant in-place header — lower secrecy than Full)";
-                    checked <=> root.lock-mode-quick;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Lock method"; color: Theme.muted; font-size: 12px; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VfTabButton {
+                            text: "Full AES";
+                            active: root.lock-mode-index == 0;
+                            clicked => { root.lock-mode-index = 0; }
+                        }
+                        VfTabButton {
+                            text: "Quick Vault";
+                            active: root.lock-mode-index == 1;
+                            clicked => { root.lock-mode-index = 1; }
+                        }
+                        VfTabButton {
+                            text: "Shield Lock";
+                            active: root.lock-mode-index == 2;
+                            clicked => { root.lock-mode-index = 2; }
+                        }
+                    }
+                    Text {
+                        text: root.lock-mode-index == 0
+                            ? "Full AES-256-GCM encryption across every byte (highest security, disk I/O bound)."
+                            : root.lock-mode-index == 1
+                                ? "Fast in-place header encryption + sealed folder vault with ACL (great for giant files/folders)."
+                                : "Instant zero-copy access lock (Kakasoft/Subisoft style: everyday privacy, not forensic encryption).";
+                        color: root.lock-mode-index == 2 ? Theme.warning-text : Theme.subtle;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
                 }
                 CheckBox {
                     text: "Generate Recovery Key (strongly recommended)";
@@ -334,8 +365,36 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+                if root.is-busy: VerticalLayout {
+                    spacing: 4px;
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.surface-alt;
+                        clip: true;
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * root.progress-value;
+                            height: parent.height;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: root.progress-label;
+                        color: Theme.muted;
+                        font-size: 11px;
+                    }
+                }
                 HorizontalLayout {
                     alignment: end;
+                    spacing: 8px;
+                    if root.is-busy: VfButton {
+                        text: "Cancel";
+                        danger: true;
+                        clicked => { root.cancel-operation(); }
+                    }
                     VfButton {
                         text: root.is-busy ? "Locking..." : "Lock Now";
                         primary: true;
@@ -376,6 +435,28 @@ export component MainWindow inherits Window {
                         if !root.is-busy {
                             root.submit-unlock();
                         }
+                    }
+                }
+                if root.is-busy: VerticalLayout {
+                    spacing: 4px;
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.surface-alt;
+                        clip: true;
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * root.progress-value;
+                            height: parent.height;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: root.progress-label;
+                        color: Theme.muted;
+                        font-size: 11px;
                     }
                 }
                 HorizontalLayout {
@@ -587,54 +668,70 @@ export component MainWindow inherits Window {
                             checked <=> root.auto-lock-enabled;
                         }
                         HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text {
-                                text: "Default idle timeout (seconds):";
-                                color: Theme.text;
-                                font-size: 13px;
-                                vertical-alignment: center;
+                            spacing: 12px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                Text { text: "Default idle timeout (seconds)"; color: Theme.text; font-size: 13px; }
+                                Text { text: "Applies to unlocked items unless overridden per profile"; color: Theme.subtle; font-size: 11px; }
                             }
                             LineEdit {
                                 height: 36px;
-                                width: 100px;
+                                width: 120px;
                                 text <=> root.default-timeout-text;
                             }
                         }
 
                         VfDivider {}
                         VfSectionTitle { text: "SECURITY & DEFAULTS"; }
-                        CheckBox {
-                            text: "Default to Quick Lock mode (instant in-place header encryption)";
-                            checked <=> root.default-quick-mode;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                Text { text: "Default lock method"; color: Theme.text; font-size: 13px; }
+                                Text { text: "Choose balance between maximum encryption and instant speed"; color: Theme.subtle; font-size: 11px; }
+                            }
+                            ComboBox {
+                                height: 36px;
+                                width: 250px;
+                                model: ["Full AES-256-GCM", "Quick Vault (Header + Sealed)", "Shield Lock (Zero-Copy ACL)"];
+                                current-index <=> root.default-lock-mode-index;
+                            }
                         }
                         HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text {
-                                text: "Quick Lock header size (MB):";
-                                color: Theme.text;
-                                font-size: 13px;
-                                vertical-alignment: center;
+                            spacing: 12px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                Text { text: "Quick Lock header size (MB)"; color: Theme.text; font-size: 13px; }
+                                Text { text: "Leading chunk encrypted in-place (1-64 MB)"; color: Theme.subtle; font-size: 11px; }
                             }
                             LineEdit {
                                 height: 36px;
-                                width: 80px;
+                                width: 120px;
                                 text <=> root.quick-header-mb-text;
                             }
                         }
                         HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text {
-                                text: "Default visibility:";
-                                color: Theme.text;
-                                font-size: 13px;
-                                vertical-alignment: center;
+                            spacing: 12px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                Text { text: "Default visibility"; color: Theme.text; font-size: 13px; }
+                                Text { text: "Layered on top of .vfg encryption"; color: Theme.subtle; font-size: 11px; }
                             }
                             ComboBox {
                                 height: 36px;
-                                width: 260px;
+                                width: 250px;
                                 model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
                                 current-index <=> root.hide-mode-index;
                             }
@@ -648,10 +745,9 @@ export component MainWindow inherits Window {
                             checked <=> root.check-updates-startup;
                         }
                         HorizontalLayout {
-                            alignment: start;
-                            spacing: 8px;
-                            VfButton { text: "Save Settings"; primary: true; clicked => { root.save-settings(); } }
-                            VfButton { text: "Check for Updates"; clicked => { root.check-updates(); } }
+                            spacing: 10px;
+                            VfButton { horizontal-stretch: 1; text: "Save Settings"; primary: true; clicked => { root.save-settings(); } }
+                            VfButton { horizontal-stretch: 1; text: "Check for Updates"; clicked => { root.check-updates(); } }
                         }
 
                         VfDivider {}
@@ -714,10 +810,9 @@ export component MainWindow inherits Window {
                         VfDivider {}
                         VfSectionTitle { text: "SHELL INTEGRATION"; }
                         HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            VfButton { text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
-                            VfButton { text: "Unregister Shell Integration"; clicked => { root.unregister-shell(); } }
+                            spacing: 10px;
+                            VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
+                            VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.unregister-shell(); } }
                         }
                     }
                 }

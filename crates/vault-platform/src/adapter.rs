@@ -81,6 +81,14 @@ pub trait PlatformAdapter {
     fn set_hidden_flags(&self, _path: &Path, _hidden: bool, _system: bool) -> PlatformResult<()> {
         Ok(())
     }
+
+    fn set_access_denied(&self, _path: &Path, _denied: bool) -> PlatformResult<()> {
+        Ok(())
+    }
+
+    fn available_disk_space(&self, _path: &Path) -> Option<u64> {
+        None
+    }
 }
 
 pub fn xml_escape(input: &str) -> String {

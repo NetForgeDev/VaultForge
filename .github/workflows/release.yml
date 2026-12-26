@@ -4,12 +4,13 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-core:
     strategy:
       fail-fast: false
       matrix:
@@ -20,9 +21,6 @@ jobs:
           - os: ubuntu-latest
             target_os: linux
             arch: x86_64
-          - os: macos-15
-            target_os: macos
-            arch: aarch64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -72,31 +70,53 @@ jobs:
           cp -r assets stage/assets
           tar -czf "dist/VaultForge-${VER}-${{ matrix.target_os }}-${{ matrix.arch }}.tar.gz" -C stage .
 
-      - name: Package macOS DMG
-        if: runner.os == 'macOS'
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          mkdir -p stage dist
-          cp target/release/VaultForge LICENSE README.md stage/
-          cp -r assets stage/assets
-          hdiutil create -volname VaultForge -srcfolder stage -ov -format UDZO \
-            "dist/VaultForge-${VER}-${{ matrix.target_os }}-${{ matrix.arch }}.dmg"
-
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: VaultForge-${{ matrix.target_os }}-${{ matrix.arch }}
           path: dist/VaultForge-*
 
+  build-macos:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build single VaultForge release binary
+        run: cargo build --release -p vault-app
+
+      - name: Package macOS DMG
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p stage dist
+          cp target/release/VaultForge LICENSE README.md stage/
+          cp -r assets stage/assets
+          hdiutil create -volname VaultForge -srcfolder stage -ov -format UDZO \
+            "dist/VaultForge-${VER}-macos-aarch64.dmg"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: VaultForge-macos-aarch64
+          path: dist/VaultForge-*
+
   publish:
-    needs: build
+    needs: [build-core, build-macos]
+    if: always() && needs.build-core.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download all release artifacts
+      - name: Download all available release artifacts
         uses: actions/download-artifact@v8
         with:
           path: dist

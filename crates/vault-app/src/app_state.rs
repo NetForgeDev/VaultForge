@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use vault_core::crypto::random_bytes;
 use vault_core::engine::unlock_vault_with_options;
 use vault_core::format::VAULT_EXTENSION;
 use vault_core::{
-    ItemKind, KdfParams, LockMode, LockOptions, UnlockSecret, is_vault_file, lock_bundle, lock_path,
+    ItemKind, KdfParams, LockMode, LockOptions, ProgressTracker, UnlockSecret, is_sealed_stub,
+    is_vault_file, lock_bundle, lock_path, lock_sealed_path, peek_sealed_storage_dir,
+    unlock_sealed_path,
 };
 use vault_db::{
     HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, VaultRecord, VaultStore,
@@ -20,7 +23,7 @@ const STEALTH_DIR_NAME: &str = ".vaultforge-data";
 pub struct LockRequest<'a> {
     pub typed_password: &'a str,
     pub profile_index: usize,
-    pub quick_mode: bool,
+    pub mode: LockMode,
     pub create_recovery: bool,
     pub bundle_multi: bool,
     pub hide_mode: HideMode,
@@ -29,6 +32,7 @@ pub struct LockRequest<'a> {
 
 pub struct LockJob {
     pub paths: Vec<PathBuf>,
+    pub skipped_already_locked: usize,
     pub secret: Zeroizing<String>,
     pub profile_id: Option<String>,
     pub auto_lock_secs: Option<u64>,
@@ -38,6 +42,7 @@ pub struct LockJob {
     pub hide_mode: HideMode,
     pub obfuscate_name: bool,
     pub quick_header_bytes: u64,
+    pub progress: Arc<ProgressTracker>,
 }
 
 pub struct LockJobOutcome {
@@ -50,6 +55,7 @@ pub struct UnlockJob {
     pub vault_path: PathBuf,
     pub secret: Zeroizing<String>,
     pub use_recovery: bool,
+    pub progress: Arc<ProgressTracker>,
 }
 
 pub struct UnlockJobOutcome {
@@ -60,7 +66,7 @@ pub struct UnlockJobOutcome {
 pub struct SettingsUpdate<'a> {
     pub auto_lock: bool,
     pub timeout_text: &'a str,
-    pub quick_mode: bool,
+    pub default_lock_mode: LockMode,
     pub hide_mode: HideMode,
     pub obfuscate_names: bool,
     pub quick_header_mb_text: &'a str,
@@ -116,6 +122,21 @@ impl AppController {
         if self.pending_lock_paths.is_empty() {
             return Err("No items selected to lock.".to_owned());
         }
+
+        // Prevent accidental double-locking when multi-selecting mixed files and .vfg containers.
+        let mut unlocked_paths = Vec::new();
+        let mut skipped = 0usize;
+        for p in &self.pending_lock_paths {
+            if p.is_file() && is_vault_file(p) {
+                skipped += 1;
+            } else {
+                unlocked_paths.push(p.clone());
+            }
+        }
+        if unlocked_paths.is_empty() {
+            return Err("Selected item(s) are already locked.".to_owned());
+        }
+
         let ResolvedLockSecret {
             secret,
             profile_id,
@@ -129,20 +150,18 @@ impl AppController {
             .clamp(1, 64);
 
         Ok(LockJob {
-            paths: self.pending_lock_paths.clone(),
+            paths: unlocked_paths,
+            skipped_already_locked: skipped,
             secret,
             profile_id,
             auto_lock_secs,
-            mode: if req.quick_mode {
-                LockMode::QuickHeader
-            } else {
-                LockMode::FullStream
-            },
+            mode: req.mode,
             create_recovery: req.create_recovery,
             bundle_multi: req.bundle_multi,
             hide_mode: req.hide_mode,
             obfuscate_name: req.obfuscate_name,
             quick_header_bytes: quick_mb * 1024 * 1024,
+            progress: ProgressTracker::new(),
         })
     }
 
@@ -173,6 +192,7 @@ impl AppController {
             vault_path,
             secret: Zeroizing::new(secret_text.to_owned()),
             use_recovery,
+            progress: ProgressTracker::new(),
         })
     }
 
@@ -275,11 +295,7 @@ impl AppController {
         let s = store.settings_mut();
         s.auto_lock_enabled = update.auto_lock;
         s.default_auto_lock_secs = timeout;
-        s.default_lock_mode = if update.quick_mode {
-            LockMode::QuickHeader
-        } else {
-            LockMode::FullStream
-        };
+        s.default_lock_mode = update.default_lock_mode;
         s.default_hide_mode = update.hide_mode;
         s.obfuscate_vault_names = update.obfuscate_names;
         s.quick_header_mb = quick_mb;
@@ -430,8 +446,17 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         quick_header_bytes: job.quick_header_bytes,
     };
 
+    if job.mode == LockMode::FullStream {
+        preflight_disk_space(platform.as_ref(), &job.paths)?;
+    }
+
     let mut last_recovery = None;
     let mut new_records = Vec::new();
+    let skipped_note = if job.skipped_already_locked > 0 {
+        format!(" (skipped {} already locked)", job.skipped_already_locked)
+    } else {
+        String::new()
+    };
 
     if job.bundle_multi && job.paths.len() > 1 {
         let refs: Vec<&Path> = job.paths.iter().map(PathBuf::as_path).collect();
@@ -443,8 +468,17 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             job.hide_mode,
             job.obfuscate_name,
         )?;
-        let res =
-            lock_bundle(&refs, &vault_path, ItemKind::Bundle, &opts).map_err(|e| e.to_string())?;
+        let bundle_opts = LockOptions {
+            password: &job.secret,
+            mode: LockMode::FullStream,
+            create_recovery_key: job.create_recovery,
+            kdf: KdfParams::default(),
+            remove_source: true,
+            chunk_size: vault_core::format::DEFAULT_CHUNK_SIZE,
+            quick_header_bytes: job.quick_header_bytes,
+        };
+        let res = lock_bundle(&refs, &vault_path, ItemKind::Bundle, &bundle_opts)
+            .map_err(|e| e.to_string())?;
         apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
         last_recovery = res.recovery_key;
         new_records.push(NewRecord {
@@ -457,7 +491,7 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             auto_lock_secs: job.auto_lock_secs,
         });
         return Ok(LockJobOutcome {
-            message: "Locked all selected items into one container.".to_owned(),
+            message: format!("Locked all selected items into one container{skipped_note}."),
             recovery_key: last_recovery,
             new_records,
         });
@@ -471,15 +505,11 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             .and_then(|n| n.to_str())
             .unwrap_or("locked_item")
             .to_owned();
-        let kind = if src.is_dir() {
+        let is_dir = src.is_dir();
+        let kind = if is_dir {
             ItemKind::Directory
         } else {
             ItemKind::File
-        };
-        let effective_mode = if kind == ItemKind::File {
-            job.mode
-        } else {
-            LockMode::FullStream
         };
         let vault_path = target_vault_path(
             platform.as_ref(),
@@ -488,13 +518,26 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             job.hide_mode,
             job.obfuscate_name,
         )?;
-        let res = lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?;
+
+        let use_sealed =
+            job.mode == LockMode::ShieldAcl || (job.mode == LockMode::QuickHeader && is_dir);
+        let res = if use_sealed {
+            let sealed = lock_sealed_path(&src, &vault_path, &opts, Some(&job.progress))
+                .map_err(|e| e.to_string())?;
+            let _ = platform.set_hidden_flags(&sealed.stealth_root, true, true);
+            let _ = platform.set_hidden_flags(&sealed.storage_dir, true, true);
+            let _ = platform.set_access_denied(&sealed.storage_dir, true);
+            sealed.lock_result
+        } else {
+            lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?
+        };
+
         apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
         last_recovery = res.recovery_key.or(last_recovery);
         new_records.push(NewRecord {
             display_name: stem,
             item_kind: kind,
-            lock_mode: effective_mode,
+            lock_mode: job.mode,
             original_path: src,
             vault_path: res.vault_path,
             profile_id: job.profile_id.clone(),
@@ -503,7 +546,7 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
     }
 
     Ok(LockJobOutcome {
-        message: format!("Locked {count} item(s)."),
+        message: format!("Locked {count} item(s){skipped_note}."),
         recovery_key: last_recovery,
         new_records,
     })
@@ -511,7 +554,6 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
 
 pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
     let platform = current_platform();
-    // Clear hidden/system flags before in-place modification or removal on Windows.
     let _ = platform.set_hidden_flags(&job.vault_path, false, false);
     let dest_dir = unlock_destination(&job.vault_path);
     let secret = if job.use_recovery {
@@ -519,12 +561,66 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
     } else {
         UnlockSecret::Password(&job.secret)
     };
-    let unlocked = unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
+
+    let unlocked = if is_sealed_stub(&job.vault_path) {
+        let storage_dir = peek_sealed_storage_dir(
+            &job.vault_path,
+            match secret {
+                UnlockSecret::Password(s) => UnlockSecret::Password(s),
+                UnlockSecret::RecoveryKey(s) => UnlockSecret::RecoveryKey(s),
+            },
+        )
         .map_err(|e| e.to_string())?;
+        let _ = platform.set_access_denied(&storage_dir, false);
+        let _ = platform.set_hidden_flags(&storage_dir, false, false);
+        unlock_sealed_path(&job.vault_path, &dest_dir, secret, Some(&job.progress))
+            .map_err(|e| e.to_string())?
+    } else {
+        unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
+            .map_err(|e| e.to_string())?
+    };
+
     Ok(UnlockJobOutcome {
         message: format!("Unlocked to {}", unlocked.restored_path.display()),
         vault_path: job.vault_path,
     })
+}
+
+fn preflight_disk_space(platform: &dyn PlatformAdapter, paths: &[PathBuf]) -> Result<(), String> {
+    let Some(first) = paths.first() else {
+        return Ok(());
+    };
+    let Some(avail) = platform.available_disk_space(first) else {
+        return Ok(());
+    };
+    let needed: u64 = paths.iter().map(|p| path_size(p)).sum();
+    if needed > avail {
+        return Err(format!(
+            "Not enough free space for Full AES (need ~{} MB, free ~{} MB). Try Quick Vault or Shield Lock.",
+            needed / (1024 * 1024),
+            avail / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+fn path_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| path_size(&e.path()))
+        .fold(0u64, u64::saturating_add)
 }
 
 fn target_vault_path(

@@ -20,6 +20,7 @@ pub const WRAPPED_DEK_LEN: usize = 32 + 16;
 pub enum LockMode {
     FullStream,
     QuickHeader,
+    ShieldAcl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +74,8 @@ pub struct SecretMetadata {
     pub item_kind: ItemKind,
     pub payload_size: u64,
     pub created_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_store_id: Option<String>,
 }
 
 pub fn has_magic(prefix: &[u8]) -> bool {
@@ -92,6 +95,7 @@ pub fn slot_aad(label: &[u8], mode: LockMode, kdf: &KdfParams, salt: &[u8; SALT_
     aad.push(match mode {
         LockMode::FullStream => 1,
         LockMode::QuickHeader => 2,
+        LockMode::ShieldAcl => 3,
     });
     aad.extend_from_slice(&kdf.m_cost_kib.to_le_bytes());
     aad.extend_from_slice(&kdf.t_cost.to_le_bytes());
@@ -147,7 +151,9 @@ pub fn read_header<R: Read>(reader: &mut R) -> VaultResult<(PublicHeader, Vec<u8
         .map_err(|_| VaultError::InvalidFormat)?;
     let header: PublicHeader =
         serde_json::from_slice(&json).map_err(|_| VaultError::InvalidFormat)?;
-    if header.chunk_size == 0 || header.password_slot.wrapped_dek.len() != WRAPPED_DEK_LEN {
+    if (header.mode == LockMode::FullStream && header.chunk_size == 0)
+        || header.password_slot.wrapped_dek.len() != WRAPPED_DEK_LEN
+    {
         return Err(VaultError::InvalidFormat);
     }
     if let Some(slot) = &header.recovery_slot

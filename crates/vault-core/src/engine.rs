@@ -128,6 +128,7 @@ pub fn lock_path(
 
         let mut input = BufReader::new(File::open(source)?);
         match opts.mode {
+            LockMode::ShieldAcl => return Err(VaultError::InvalidFormat),
             LockMode::FullStream => {
                 let mut enc = ChunkedEncryptWriter::new(
                     out,
@@ -263,6 +264,9 @@ pub fn unlock_vault_with_options(
     if is_quick_v2_footer(vault_path)? {
         return unlock_quick_in_place(vault_path, dest_dir, secret, remove_vault);
     }
+    if crate::sealed::is_sealed_stub(vault_path) {
+        return crate::sealed::unlock_sealed_path(vault_path, dest_dir, secret, None);
+    }
 
     let mut reader = BufReader::new(File::open(vault_path)?);
     let (header, _) = read_header(&mut reader)?;
@@ -279,6 +283,7 @@ pub fn unlock_vault_with_options(
             let res = (|| -> VaultResult<()> {
                 let mut out = BufWriter::new(File::create(&temp_path)?);
                 match header.mode {
+                    LockMode::ShieldAcl => return Err(VaultError::InvalidFormat),
                     LockMode::FullStream => {
                         let mut dec = ChunkedDecryptReader::new(
                             reader,
@@ -447,7 +452,10 @@ fn unlock_quick_in_place(
         let mut out = BufWriter::new(File::create(&restored_path)?);
         out.write_all(&plain_head)?;
         let tail_len = payload_len.saturating_sub(head_len as u64);
-        io::copy(&mut io::Read::by_ref(&mut src_file).take(tail_len), &mut out)?;
+        io::copy(
+            &mut io::Read::by_ref(&mut src_file).take(tail_len),
+            &mut out,
+        )?;
         out.flush()?;
         out.get_ref().sync_all()?;
     }
@@ -557,6 +565,7 @@ fn build_header(
         item_kind,
         payload_size,
         created_at_unix,
+        vault_store_id: None,
     };
     let meta_json = Zeroizing::new(serde_json::to_vec(&meta)?);
 
@@ -621,6 +630,7 @@ fn metadata_aad(header: &PublicHeader) -> Vec<u8> {
     aad.push(match header.mode {
         LockMode::FullStream => 1,
         LockMode::QuickHeader => 2,
+        LockMode::ShieldAcl => 3,
     });
     aad.extend_from_slice(&header.chunk_size.to_le_bytes());
     aad.extend_from_slice(&header.quick_header_bytes.to_le_bytes());

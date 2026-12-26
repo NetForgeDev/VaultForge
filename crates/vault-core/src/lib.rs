@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod engine;
 pub mod error;
 pub mod format;
+pub mod sealed;
 
 pub use engine::{
     LockOptions, LockResult, UnlockResult, UnlockSecret, inspect_vault, is_vault_file, lock_bundle,
@@ -10,3 +11,7 @@ pub use engine::{
 };
 pub use error::{VaultError, VaultResult};
 pub use format::{ItemKind, KdfParams, LockMode, PublicHeader, SecretMetadata};
+pub use sealed::{
+    ProgressTracker, SEALED_STORAGE_DIR, SealedLockOutput, is_sealed_stub, lock_sealed_path,
+    peek_sealed_storage_dir, unlock_sealed_path,
+};
