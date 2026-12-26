@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfSectionTitle, VfTabButton } from "components.slint";
+import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfProgressBar, VfSectionTitle, VfTabButton } from "components.slint";
 
 export struct RecordRow {
     id: string,
@@ -25,11 +25,11 @@ export component MainWindow inherits Window {
     min-width: root.view-mode == "dashboard" ? 640px : root.view-mode == "lock" ? 540px : 500px;
     max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
     min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
-    private property <length> lock-popup-height: 425px
+    private property <length> lock-popup-height: 492px
         + (root.multi-select ? 30px : 0px)
         + (root.recovery-key-output != "" ? 86px : 0px)
         + (root.is-busy ? 44px : 0px);
-    private property <length> unlock-popup-height: 255px
+    private property <length> unlock-popup-height: 276px
         + (root.is-busy ? 44px : 0px);
     max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
     background: Theme.bg;
@@ -75,6 +75,7 @@ export component MainWindow inherits Window {
     in-out property <bool> check-updates-startup: true;
     in-out property <bool> auto-close-after-action: false;
     in-out property <bool> is-portable: false;
+    in-out property <bool> lock-picker-open: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <string> quick-header-mb-text: "4";
@@ -284,7 +285,7 @@ export component MainWindow inherits Window {
                             ? "Full AES-256-GCM encryption across every byte (highest security, disk I/O bound)."
                             : root.lock-mode-index == 1
                                 ? "Fast in-place header encryption + sealed folder vault with ACL (great for giant files/folders)."
-                                : "Instant zero-copy access lock (Kakasoft/Subisoft style: everyday privacy, not forensic encryption).";
+                                : "Instant zero-copy access lock (everyday privacy, not forensic encryption).";
                         color: root.lock-mode-index == 2 ? Theme.warning-text : Theme.subtle;
                         font-size: 11px;
                         wrap: word-wrap;
@@ -350,27 +351,9 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                if root.is-busy: VerticalLayout {
-                    spacing: 4px;
-                    Rectangle {
-                        height: 8px;
-                        border-radius: 4px;
-                        background: Theme.surface-alt;
-                        clip: true;
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width * root.progress-value;
-                            height: parent.height;
-                            border-radius: 4px;
-                            background: Theme.accent;
-                        }
-                    }
-                    Text {
-                        text: root.progress-label;
-                        color: Theme.muted;
-                        font-size: 11px;
-                    }
+                if root.is-busy: VfProgressBar {
+                    value: root.progress-value;
+                    label: root.progress-label;
                 }
                 HorizontalLayout {
                     alignment: end;
@@ -380,7 +363,12 @@ export component MainWindow inherits Window {
                         danger: true;
                         clicked => { root.cancel-operation(); }
                     }
-                    VfButton {
+                    if root.recovery-key-output != "" && !root.is-busy: VfButton {
+                        text: "Switch to Unlock";
+                        primary: true;
+                        clicked => { root.switch-to-unlock(); }
+                    }
+                    if root.recovery-key-output == "" || root.is-busy: VfButton {
                         text: root.is-busy ? "Locking..." : "Lock Now";
                         primary: true;
                         clicked => {
@@ -422,27 +410,9 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                if root.is-busy: VerticalLayout {
-                    spacing: 4px;
-                    Rectangle {
-                        height: 8px;
-                        border-radius: 4px;
-                        background: Theme.surface-alt;
-                        clip: true;
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width * root.progress-value;
-                            height: parent.height;
-                            border-radius: 4px;
-                            background: Theme.accent;
-                        }
-                    }
-                    Text {
-                        text: root.progress-label;
-                        color: Theme.muted;
-                        font-size: 11px;
-                    }
+                if root.is-busy: VfProgressBar {
+                    value: root.progress-value;
+                    label: root.progress-label;
                 }
                 HorizontalLayout {
                     alignment: end;
@@ -482,9 +452,37 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         vertical-stretch: 0;
                         spacing: 8px;
-                        VfButton { text: "Lock File"; primary: true; compact: true; clicked => { root.browse-lock-file(); } }
-                        VfButton { text: "Lock Folder"; compact: true; clicked => { root.browse-lock-folder(); } }
-                        VfButton { text: "Unlock .vfg"; compact: true; clicked => { root.browse-unlock-file(); } }
+                        VfButton {
+                            text: "Lock";
+                            compact: true;
+                            clicked => { root.lock-picker-open = !root.lock-picker-open; }
+                        }
+                        VfButton {
+                            text: "Unlock";
+                            compact: true;
+                            clicked => {
+                                root.lock-picker-open = false;
+                                root.browse-unlock-file();
+                            }
+                        }
+                        if root.lock-picker-open: VfButton {
+                            text: "Choose File...";
+                            primary: true;
+                            compact: true;
+                            clicked => {
+                                root.lock-picker-open = false;
+                                root.browse-lock-file();
+                            }
+                        }
+                        if root.lock-picker-open: VfButton {
+                            text: "Choose Folder...";
+                            primary: true;
+                            compact: true;
+                            clicked => {
+                                root.lock-picker-open = false;
+                                root.browse-lock-folder();
+                            }
+                        }
                     }
                     if root.records.length == 0: VerticalLayout {
                         padding: 24px;

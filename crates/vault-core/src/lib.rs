@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod engine;
 pub mod error;
 pub mod format;
+mod header_ops;
 pub mod inplace_full;
 pub mod sealed;
 

@@ -1,21 +1,19 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use zeroize::Zeroizing;
 
 use crate::archive;
-use crate::crypto::{
-    KEY_LEN, NONCE_LEN, PASSWORD_SLOT_LABEL, RECOVERY_SLOT_LABEL, decrypt_bytes,
-    derive_chunk_nonce, encrypt_bytes, generate_recovery_key, parse_recovery_key, random_bytes,
-    unwrap_dek, wrap_dek,
-};
+use crate::crypto::{KEY_LEN, decrypt_bytes, derive_chunk_nonce, encrypt_bytes, random_bytes};
 use crate::error::{VaultError, VaultResult};
 use crate::format::{
     DEFAULT_CHUNK_SIZE, DEFAULT_QUICK_HEADER_BYTES, ItemKind, KdfParams, LockMode, MAGIC,
     PublicHeader, QUICK_FOOTER_MAGIC, QUICK_FOOTER_TRAILER_LEN, SecretMetadata, has_magic,
     has_quick_footer_magic, read_header, write_header,
+};
+use crate::header_ops::{
+    HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
 };
 
 const TAG_LEN: usize = 16;
@@ -581,98 +579,34 @@ fn build_header(
     if opts.chunk_size == 0 {
         return Err(VaultError::InvalidFormat);
     }
-
-    let password_slot = wrap_dek(
-        dek,
-        opts.password.as_bytes(),
-        PASSWORD_SLOT_LABEL,
-        opts.mode,
-        &opts.kdf,
-    )?;
-    let (recovery_slot, recovery_key) = if opts.create_recovery_key {
-        let formatted = generate_recovery_key()?;
-        let raw = parse_recovery_key(&formatted)?;
-        let slot = wrap_dek(
-            dek,
-            raw.as_slice(),
-            RECOVERY_SLOT_LABEL,
-            opts.mode,
-            &opts.kdf,
-        )?;
-        (Some(slot), Some(formatted))
-    } else {
-        (None, None)
-    };
-
-    let stream_nonce_prefix = random_bytes::<8>()?;
-    let meta_nonce = random_bytes::<NONCE_LEN>()?;
-    let created_at_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
     let meta = SecretMetadata {
         original_name,
         item_kind,
         payload_size,
-        created_at_unix,
+        created_at_unix: unix_now_secs(),
         vault_store_id: None,
     };
-    let meta_json = Zeroizing::new(serde_json::to_vec(&meta)?);
-
-    let mut header = PublicHeader {
+    let spec = HeaderBuildSpec {
         mode: opts.mode,
         kdf: opts.kdf,
         chunk_size: opts.chunk_size as u32,
         quick_header_bytes: opts.quick_header_bytes,
-        stream_nonce_prefix,
-        password_slot,
-        recovery_slot,
-        meta_nonce,
-        encrypted_meta: Vec::new(),
+        stream_nonce_prefix: random_bytes::<8>()?,
+        password: opts.password,
+        create_recovery_key: opts.create_recovery_key,
     };
-    header.encrypted_meta =
-        encrypt_bytes(dek, &header.meta_nonce, &meta_json, &metadata_aad(&header))?;
-    Ok((header, recovery_key))
+    seal_public_header(dek, spec, &meta, metadata_aad)
 }
 
 fn unlock_dek(
     header: &PublicHeader,
     secret: UnlockSecret<'_>,
 ) -> VaultResult<Zeroizing<[u8; KEY_LEN]>> {
-    match secret {
-        UnlockSecret::Password(pw) => unwrap_dek(
-            &header.password_slot,
-            pw.as_bytes(),
-            PASSWORD_SLOT_LABEL,
-            header.mode,
-            &header.kdf,
-        ),
-        UnlockSecret::RecoveryKey(rk) => {
-            let slot = header
-                .recovery_slot
-                .as_ref()
-                .ok_or(VaultError::AuthenticationFailed)?;
-            let raw = parse_recovery_key(rk)?;
-            unwrap_dek(
-                slot,
-                raw.as_slice(),
-                RECOVERY_SLOT_LABEL,
-                header.mode,
-                &header.kdf,
-            )
-        }
-    }
+    unlock_header_dek(header, secret)
 }
 
 fn decrypt_metadata(header: &PublicHeader, dek: &[u8; KEY_LEN]) -> VaultResult<SecretMetadata> {
-    let plain = decrypt_bytes(
-        dek,
-        &header.meta_nonce,
-        &header.encrypted_meta,
-        &metadata_aad(header),
-    )?;
-    Ok(serde_json::from_slice(&plain)?)
+    decrypt_header_meta(header, dek, metadata_aad)
 }
 
 fn metadata_aad(header: &PublicHeader) -> Vec<u8> {

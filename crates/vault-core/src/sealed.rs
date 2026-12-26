@@ -8,16 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::crypto::{
-    KEY_LEN, NONCE_LEN, PASSWORD_SLOT_LABEL, RECOVERY_SLOT_LABEL, decrypt_bytes,
-    derive_chunk_nonce, encrypt_bytes, generate_recovery_key, parse_recovery_key, random_bytes,
-    unwrap_dek, wrap_dek,
-};
+use crate::crypto::{KEY_LEN, decrypt_bytes, derive_chunk_nonce, encrypt_bytes, random_bytes};
 use crate::engine::{LockOptions, LockResult, UnlockResult, UnlockSecret};
 use crate::error::{VaultError, VaultResult};
 use crate::format::{
     ItemKind, LockMode, MAGIC, PublicHeader, SecretMetadata, read_header, write_header,
 };
+use crate::header_ops::{HeaderBuildSpec, seal_public_header, unlock_header_dek};
 
 pub const SEALED_STORAGE_DIR: &str = ".vaultforge-data";
 const DATA_SUBDIR: &str = "data";
@@ -284,44 +281,17 @@ fn write_stub_file(
     stream_nonce_prefix: [u8; 8],
     opts: &LockOptions<'_>,
 ) -> VaultResult<Option<Zeroizing<String>>> {
-    let password_slot = wrap_dek(
-        dek,
-        opts.password.as_bytes(),
-        PASSWORD_SLOT_LABEL,
-        opts.mode,
-        &opts.kdf,
-    )?;
-    let (recovery_slot, recovery_key) = if opts.create_recovery_key {
-        let formatted = generate_recovery_key()?;
-        let raw = parse_recovery_key(&formatted)?;
-        let slot = wrap_dek(
-            dek,
-            raw.as_slice(),
-            RECOVERY_SLOT_LABEL,
-            opts.mode,
-            &opts.kdf,
-        )?;
-        (Some(slot), Some(formatted))
-    } else {
-        (None, None)
-    };
-
-    let meta_nonce = random_bytes::<NONCE_LEN>()?;
-    let manifest_json = Zeroizing::new(serde_json::to_vec(manifest)?);
-    let mut header = PublicHeader {
+    let spec = HeaderBuildSpec {
         mode: opts.mode,
         kdf: opts.kdf,
         // Sentinel chunk_size = 0 distinguishes a sealed stub from legacy v1 QuickHeader files.
         chunk_size: 0,
         quick_header_bytes: opts.quick_header_bytes,
         stream_nonce_prefix,
-        password_slot,
-        recovery_slot,
-        meta_nonce,
-        encrypted_meta: Vec::new(),
+        password: opts.password,
+        create_recovery_key: opts.create_recovery_key,
     };
-    let aad = stub_aad(&header);
-    header.encrypted_meta = encrypt_bytes(dek, &header.meta_nonce, &manifest_json, &aad)?;
+    let (header, recovery_key) = seal_public_header(dek, spec, manifest, stub_aad)?;
 
     let mut file = File::create(vault_path)?;
     write_header(&mut file, &header)?;
@@ -342,29 +312,7 @@ fn read_stub(
         return Err(VaultError::InvalidFormat);
     }
 
-    let dek = match secret {
-        UnlockSecret::Password(pw) => unwrap_dek(
-            &header.password_slot,
-            pw.as_bytes(),
-            PASSWORD_SLOT_LABEL,
-            header.mode,
-            &header.kdf,
-        )?,
-        UnlockSecret::RecoveryKey(rk) => {
-            let slot = header
-                .recovery_slot
-                .as_ref()
-                .ok_or(VaultError::AuthenticationFailed)?;
-            let raw = parse_recovery_key(rk)?;
-            unwrap_dek(
-                slot,
-                raw.as_slice(),
-                RECOVERY_SLOT_LABEL,
-                header.mode,
-                &header.kdf,
-            )?
-        }
-    };
+    let dek = unlock_header_dek(&header, secret)?;
     let plain = decrypt_bytes(
         &dek,
         &header.meta_nonce,

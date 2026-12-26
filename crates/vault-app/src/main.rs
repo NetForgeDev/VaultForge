@@ -905,8 +905,8 @@ fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
 fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
     let (logical_w, logical_h) = match view {
         "dashboard" => (780.0, 580.0),
-        "lock" => (540.0, 425.0),
-        _ => (500.0, 255.0),
+        "lock" => popup_dimensions(window, "lock"),
+        _ => popup_dimensions(window, view),
     };
     let handle = window.window();
     let scale = handle.scale_factor().max(1.0);
@@ -921,26 +921,34 @@ fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
     }
 }
 
-fn sync_popup_height(window: &MainWindow) {
-    let view = window.get_view_mode();
-    if view == "dashboard" {
-        return;
-    }
-    let logical_w = if view == "lock" { 540.0 } else { 500.0 };
-    let logical_h = match view.as_str() {
+fn popup_dimensions(window: &MainWindow, view: &str) -> (f32, f32) {
+    match view {
+        "dashboard" => (780.0, 580.0),
         "lock" => {
-            425.0
+            let h = 492.0
                 + if window.get_multi_select() { 30.0 } else { 0.0 }
                 + if !window.get_recovery_key_output().is_empty() {
                     86.0
                 } else {
                     0.0
                 }
-                + if window.get_is_busy() { 44.0 } else { 0.0 }
+                + if window.get_is_busy() { 44.0 } else { 0.0 };
+            (540.0, h)
         }
-        "unlock" => 255.0 + if window.get_is_busy() { 44.0 } else { 0.0 },
-        _ => 280.0,
-    };
+        "unlock" => {
+            let h = 276.0 + if window.get_is_busy() { 44.0 } else { 0.0 };
+            (500.0, h)
+        }
+        _ => (500.0, 280.0),
+    }
+}
+
+fn sync_popup_height(window: &MainWindow) {
+    let view = window.get_view_mode();
+    if view == "dashboard" {
+        return;
+    }
+    let (logical_w, logical_h) = popup_dimensions(window, view.as_str());
     let handle = window.window();
     let scale = handle.scale_factor().max(1.0);
     handle.set_size(PhysicalSize::new(

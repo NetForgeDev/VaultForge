@@ -138,3 +138,29 @@ export component VfTabButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+export component VfProgressBar inherits VerticalLayout {
+    in property <float> value: 0.0;
+    in property <string> label: "";
+
+    spacing: 4px;
+    Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.surface-alt;
+        clip: true;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.value;
+            height: parent.height;
+            border-radius: 4px;
+            background: Theme.accent;
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: 11px;
+    }
+}

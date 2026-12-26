@@ -122,17 +122,21 @@ pub fn is_portable_mode() -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.to_ascii_lowercase().contains("portable"));
-    if name_is_portable {
-        return true;
-    }
     #[cfg(target_os = "windows")]
     {
+        if name_is_portable {
+            return true;
+        }
         let is_dev_build = exe.components().any(|c| c.as_os_str() == "target");
         if !is_dev_build && let Some(dir) = exe.parent() {
             return !dir.join("unins000.exe").exists();
         }
+        false
     }
-    false
+    #[cfg(not(target_os = "windows"))]
+    {
+        name_is_portable
+    }
 }
 
 pub fn validate_http_url(url: &str) -> PlatformResult<()> {

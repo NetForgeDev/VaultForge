@@ -4,6 +4,17 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-26
+
+### Fixed
+- **Lock/Unlock popup sizing:** Raised base heights (`492px` Lock / `276px` Unlock) so `Lock Now` is never clipped and bottom spacing stays balanced.
+- **`Items` toolbar & Shield Lock copy:** Applied the unified two-button toolbar (`Lock` with File/Folder chooser + `Unlock`), added the `Switch to Unlock` button when displaying a Recovery Key, and removed third-party product names from the Shield Lock description.
+- **Linux CI Clippy gate:** Fixed `clippy::needless_bool` in `vault-platform::adapter::is_portable_mode` on non-Windows targets.
+
+### Changed
+- Extracted shared `header_ops` module in `vault-core` to unify header sealing, key-slot unwrapping, and metadata decryption across `engine`, `inplace_full`, and `sealed` (100% backwards-compatible with existing `.vfg` containers).
+- Extracted reusable `VfProgressBar` Slint component and unified `popup_dimensions` helper in `vault-app`.
+
 ## [1.2.1] - 2026-12-26
 
 ### Added
