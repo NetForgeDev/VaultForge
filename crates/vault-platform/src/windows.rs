@@ -1,7 +1,10 @@
 use std::io::ErrorKind;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -256,10 +259,12 @@ fn apply_access_denied(path: &Path, denied: bool) -> PlatformResult<()> {
     let status = if denied {
         Command::new("icacls")
             .args([&target, "/deny", "*S-1-1-0:(OI)(CI)(RD,WD,AD,REA,WEA,X,DE)"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()?
     } else {
         Command::new("icacls")
             .args([&target, "/remove:d", "*S-1-1-0"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()?
     };
     if !status.success() {
@@ -315,9 +320,6 @@ fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
 }
 
 fn run_hidden_ps(script: &str) -> Option<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     let output = Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)

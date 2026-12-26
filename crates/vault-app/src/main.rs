@@ -40,7 +40,27 @@ struct UiContext {
     status_timer: Rc<Timer>,
 }
 
+fn install_panic_logger() {
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(paths) = vault_platform::current_platform().app_paths() {
+            let _ = std::fs::create_dir_all(&paths.config_dir);
+            let log_path = paths.config_dir.join("crash.log");
+            let _ = std::fs::write(log_path, format!("{info}\n"));
+        }
+    }));
+}
+
+fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
+    let delay = Duration::from_secs(if is_error { 9 } else { 5 });
+    Timer::single_shot(delay, move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_status_text("".into());
+        }
+    });
+}
+
 fn main() {
+    install_panic_logger();
     let action = parse_args(std::env::args().skip(1));
     if action == LaunchAction::Agent {
         vault_agent::run_agent();
@@ -279,12 +299,28 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                 Ok(()) => {
                     w.set_master_password_input("".into());
                     w.set_view_mode("dashboard".into());
-                    resize_and_center(&w, &st.borrow(), "dashboard");
+                    refresh_ui(&w, &st.borrow());
                     set_status(&w, &timer, "Dashboard unlocked.", false);
+                    let screen = st.borrow().primary_screen_size();
+                    let weak_resize = w.as_weak();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_resize.upgrade() {
+                            let (lw, lh) = popup_dimensions(&win, "dashboard");
+                            let handle = win.window();
+                            let scale = handle.scale_factor().max(1.0);
+                            let ww = (lw * scale) as u32;
+                            let wh = (lh * scale) as u32;
+                            handle.set_size(PhysicalSize::new(ww, wh));
+                            if let Some((sw, sh)) = screen {
+                                let x = sw.saturating_sub(ww) / 2;
+                                let y = sh.saturating_sub(wh) / 2;
+                                handle.set_position(PhysicalPosition::new(x as i32, y as i32));
+                            }
+                        }
+                    });
                 }
                 Err(e) => set_status(&w, &timer, &e, true),
             }
-            refresh_ui(&w, &st.borrow());
         }
     });
 
@@ -674,6 +710,7 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                         w.set_available_update("".into());
                         w.set_is_error(false);
                         w.set_status_text(format!("You are up to date (v{ver}).").into());
+                        auto_clear_toast(weak_cb.clone(), false);
                     }
                     Ok(updater::UpdateCheck::Available(info)) => {
                         let ver = info.version.clone();
@@ -689,6 +726,7 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                     Err(err) => {
                         w.set_is_error(true);
                         w.set_status_text(err.into());
+                        auto_clear_toast(weak_cb.clone(), true);
                     }
                 }
             });
@@ -719,15 +757,28 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                 let platform = vault_platform::current_platform();
                 match result {
                     Ok(path) => {
-                        w.set_is_error(false);
-                        w.set_status_text(
-                            format!("SHA-256 verified! Saved to {}", path.display()).into(),
-                        );
-                        let _ = platform.reveal_in_file_manager(&path);
+                        let is_win_setup = cfg!(target_os = "windows")
+                            && path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.ends_with("-setup.exe"));
+                        if is_win_setup && std::process::Command::new(&path).spawn().is_ok() {
+                            w.set_is_error(false);
+                            w.set_status_text("Verified! Launching installer...".into());
+                            let _ = w.hide();
+                        } else {
+                            w.set_is_error(false);
+                            w.set_status_text(
+                                format!("SHA-256 verified! Saved to {}", path.display()).into(),
+                            );
+                            auto_clear_toast(weak_cb.clone(), false);
+                            let _ = platform.reveal_in_file_manager(&path);
+                        }
                     }
                     Err(err) => {
                         w.set_is_error(true);
                         w.set_status_text(format!("{err} Opening release page.").into());
+                        auto_clear_toast(weak_cb.clone(), true);
                         let _ = platform.open_url(&fallback_url);
                     }
                 }

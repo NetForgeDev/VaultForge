@@ -4,6 +4,17 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-26
+
+### Added
+- **In-app Windows installer auto-launch:** Clicking the header update badge downloads, verifies `SHA-256`, launches `-setup.exe` directly, and closes VaultForge cleanly so updates apply automatically.
+- Lightweight panic logger (`%APPDATA%\VaultForge\crash.log`) for diagnosing any unexpected GUI crashes on Windows builds.
+
+### Fixed
+- **Eliminated `cmd` console flashes during Lock & Unlock:** Added `CREATE_NO_WINDOW` (`0x0800_0000`) to `icacls` calls in `vault-platform/src/windows.rs`.
+- **Dashboard Master Password unlock stability:** Deferred window resizing onto the next event-loop tick inside `on_unlock_master` to avoid re-entrant `winit` resize crashes when switching from `master` to `dashboard`.
+- Auto-dismiss timers added to updater status notifications (`Timer::single_shot`).
+
 ## [1.2.3] - 2026-12-26
 
 ### Added
