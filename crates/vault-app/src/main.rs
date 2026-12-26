@@ -155,6 +155,21 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_switch_to_unlock(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_recovery_key_output("".into());
+            w.set_password_input("".into());
+            w.set_view_mode("unlock".into());
+            sync_popup_height(&w);
+            resize_and_center(&w, &st.borrow(), "unlock");
+            set_status(&w, &timer, "", false);
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_browse_lock_file(move || {
         let Some(w) = weak.upgrade() else {
             return;
@@ -346,10 +361,17 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                     }
                     let msg = done.message.clone();
                     let has_recovery = done.recovery_key.is_some();
+                    let first_vault = done.first_vault_path.clone();
                     st_done.borrow_mut().commit_lock_outcome(done);
+                    if let Some(vp) = first_vault {
+                        st_done.borrow_mut().pending_unlock_path = Some(vp);
+                    }
                     set_status(&win, &timer_done, &msg, false);
                     if win.get_auto_close_after_action() && !has_recovery {
                         let _ = win.hide();
+                    } else if !has_recovery && st_done.borrow().pending_unlock_path.is_some() {
+                        win.set_view_mode("unlock".into());
+                        resize_and_center(&win, &st_done.borrow(), "unlock");
                     }
                 }
                 Err(e) => set_status(&win, &timer_done, &e, true),
@@ -420,10 +442,17 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
             match outcome {
                 Ok(done) => {
                     win.set_password_input("".into());
+                    let restored = done.restored_path.clone();
                     st_done.borrow_mut().commit_unlock_outcome(&done);
                     set_status(&win, &timer_done, &done.message, false);
                     if win.get_auto_close_after_action() {
                         let _ = win.hide();
+                    } else {
+                        st_done.borrow_mut().pending_lock_paths = vec![restored];
+                        st_done.borrow_mut().pending_unlock_path = None;
+                        win.set_recovery_key_output("".into());
+                        win.set_view_mode("lock".into());
+                        resize_and_center(&win, &st_done.borrow(), "lock");
                     }
                 }
                 Err(e) => set_status(&win, &timer_done, &e, true),
@@ -782,11 +811,14 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             format!("{count} items selected")
         };
         window.set_target_summary(summary.into());
-        if let Some((profile_idx, prev_mode)) = ctrl.preferred_lock_defaults() {
-            if let Some(idx) = profile_idx {
+        if let Some(defaults) = ctrl.preferred_lock_defaults() {
+            if let Some(idx) = defaults.profile_index {
                 window.set_selected_profile_index(idx as i32);
             }
-            window.set_lock_mode_index(lock_mode_to_index(prev_mode));
+            window.set_lock_mode_index(lock_mode_to_index(defaults.mode));
+            window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
+            window.set_obfuscate_names(defaults.obfuscate_name);
+            window.set_create_recovery(defaults.create_recovery);
         }
     } else if let Some(path) = &ctrl.pending_unlock_path {
         window.set_target_summary(format!("Container: {}", path.display()).into());
@@ -873,8 +905,8 @@ fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
 fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
     let (logical_w, logical_h) = match view {
         "dashboard" => (780.0, 580.0),
-        "lock" => (540.0, 545.0),
-        _ => (500.0, 340.0),
+        "lock" => (540.0, 425.0),
+        _ => (500.0, 255.0),
     };
     let handle = window.window();
     let scale = handle.scale_factor().max(1.0);
@@ -887,6 +919,34 @@ fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
         let y = screen_h.saturating_sub(win_h) / 2;
         handle.set_position(PhysicalPosition::new(x as i32, y as i32));
     }
+}
+
+fn sync_popup_height(window: &MainWindow) {
+    let view = window.get_view_mode();
+    if view == "dashboard" {
+        return;
+    }
+    let logical_w = if view == "lock" { 540.0 } else { 500.0 };
+    let logical_h = match view.as_str() {
+        "lock" => {
+            425.0
+                + if window.get_multi_select() { 30.0 } else { 0.0 }
+                + if !window.get_recovery_key_output().is_empty() {
+                    86.0
+                } else {
+                    0.0
+                }
+                + if window.get_is_busy() { 44.0 } else { 0.0 }
+        }
+        "unlock" => 255.0 + if window.get_is_busy() { 44.0 } else { 0.0 },
+        _ => 280.0,
+    };
+    let handle = window.window();
+    let scale = handle.scale_factor().max(1.0);
+    handle.set_size(PhysicalSize::new(
+        (logical_w * scale) as u32,
+        (logical_h * scale) as u32,
+    ));
 }
 
 fn spawn_startup_update_check(

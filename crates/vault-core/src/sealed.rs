@@ -263,7 +263,8 @@ pub fn unlock_sealed_path(
     }
 
     fs::create_dir_all(dest_dir)?;
-    let restored_path = dest_dir.join(validate_rel_path(&manifest.meta.original_name)?);
+    let safe_name = validate_rel_path(&manifest.meta.original_name)?;
+    let restored_path = crate::engine::unique_restored_path(dest_dir, &safe_name.to_string_lossy());
     fs::rename(&data_path, &restored_path)?;
     let _ = fs::remove_dir_all(&storage_dir);
     // Clean up `.vaultforge-data` when no sealed containers remain on this folder.

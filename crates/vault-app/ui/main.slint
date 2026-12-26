@@ -21,11 +21,17 @@ export component MainWindow inherits Window {
     title: "VaultForge";
     icon: @image-url("../../../assets/vaultforge-app.svg");
     preferred-width: root.view-mode == "dashboard" ? 780px : root.view-mode == "lock" ? 540px : 500px;
-    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? 545px : 340px;
+    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
     min-width: root.view-mode == "dashboard" ? 640px : root.view-mode == "lock" ? 540px : 500px;
     max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
-    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? 545px : 340px;
-    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 545px : 340px;
+    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
+    private property <length> lock-popup-height: 425px
+        + (root.multi-select ? 30px : 0px)
+        + (root.recovery-key-output != "" ? 86px : 0px)
+        + (root.is-busy ? 44px : 0px);
+    private property <length> unlock-popup-height: 255px
+        + (root.is-busy ? 44px : 0px);
+    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
     background: Theme.bg;
 
     // View router: "master" | "lock" | "unlock" | "dashboard"
@@ -42,7 +48,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-kind: "";
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
-    in-out property <string> app-version: "1.0.1";
+    in-out property <string> app-version: "1.2.1";
     in-out property <string> available-update: "";
 
     // Lock popup state
@@ -109,6 +115,7 @@ export component MainWindow inherits Window {
     callback browse-lock-file();
     callback browse-lock-folder();
     callback browse-unlock-file();
+    callback switch-to-unlock();
 
     public function copy-staged() {
         clip-helper.select-all();

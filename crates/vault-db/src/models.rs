@@ -79,6 +79,12 @@ pub struct VaultRecord {
     pub auto_lock_secs: Option<u64>,
     pub unlocked_at_unix: Option<u64>,
     pub updated_at_unix: u64,
+    #[serde(default)]
+    pub hide_mode: HideMode,
+    #[serde(default)]
+    pub obfuscate_name: bool,
+    #[serde(default = "default_true")]
+    pub create_recovery: bool,
 }
 
 impl VaultRecord {

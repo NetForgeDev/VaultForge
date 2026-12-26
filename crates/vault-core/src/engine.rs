@@ -324,7 +324,7 @@ pub fn unlock_vault_with_options(
     match meta.item_kind {
         ItemKind::File => {
             let safe_name = sanitize_file_name(&meta.original_name)?;
-            let restored_path = dest_dir.join(safe_name);
+            let restored_path = unique_restored_path(dest_dir, safe_name);
             let temp_path = temp_sibling_path(&restored_path);
 
             let res = (|| -> VaultResult<()> {
@@ -481,7 +481,7 @@ fn unlock_quick_in_place(
 
     fs::create_dir_all(dest_dir)?;
     let safe_name = sanitize_file_name(&meta.original_name)?;
-    let restored_path = dest_dir.join(safe_name);
+    let restored_path = unique_restored_path(dest_dir, safe_name);
 
     if remove_vault {
         if head_len > 0 {
@@ -703,6 +703,27 @@ fn file_name_utf8(path: &Path) -> VaultResult<String> {
         .and_then(|n| n.to_str())
         .map(str::to_owned)
         .ok_or_else(|| VaultError::InvalidPath(path.display().to_string()))
+}
+
+pub(crate) fn unique_restored_path(dest_dir: &Path, name: &str) -> PathBuf {
+    let base = dest_dir.join(name);
+    if !base.exists() {
+        return base;
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext = path.extension().and_then(|e| e.to_str());
+    for n in 1..10_000 {
+        let candidate_name = match ext {
+            Some(ext) => format!("{stem} ({n}).{ext}"),
+            None => format!("{stem} ({n})"),
+        };
+        let candidate = dest_dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base
 }
 
 fn sanitize_file_name(name: &str) -> VaultResult<&str> {

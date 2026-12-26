@@ -37,6 +37,9 @@ pub struct NewRecord {
     pub vault_path: PathBuf,
     pub profile_id: Option<String>,
     pub auto_lock_secs: Option<u64>,
+    pub hide_mode: crate::models::HideMode,
+    pub obfuscate_name: bool,
+    pub create_recovery: bool,
 }
 
 struct MasterAuth {
@@ -329,6 +332,9 @@ impl VaultStore {
             auto_lock_secs: req.auto_lock_secs,
             unlocked_at_unix: None,
             updated_at_unix: unix_now(),
+            hide_mode: req.hide_mode,
+            obfuscate_name: req.obfuscate_name,
+            create_recovery: req.create_recovery,
         });
         Ok(id)
     }
@@ -504,6 +510,9 @@ mod tests {
             vault_path: path.with_file_name("secret.vfg"),
             profile_id: None,
             auto_lock_secs: Some(60),
+            hide_mode: crate::models::HideMode::None,
+            obfuscate_name: false,
+            create_recovery: true,
         })?;
         assert!(!store.needs_background_agent());
 

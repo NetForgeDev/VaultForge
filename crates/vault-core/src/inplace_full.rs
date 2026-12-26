@@ -192,7 +192,7 @@ pub fn unlock_file_in_place(
 
     fs::create_dir_all(dest_dir)?;
     let safe_name = sanitize_file_name(&meta.original_name)?;
-    let restored_path = dest_dir.join(safe_name);
+    let restored_path = crate::engine::unique_restored_path(dest_dir, safe_name);
 
     if remove_vault {
         let mut file = fs::OpenOptions::new()
@@ -593,6 +593,26 @@ mod tests {
             unlock_file_in_place(&vault, &dir, UnlockSecret::Password("pw"), true, None).is_err()
         );
         assert!(vault.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn unlock_avoids_overwriting_existing_file() -> VaultResult<()> {
+        let dir = temp_dir("collision")?;
+        let src = dir.join("note.txt");
+        let vault = dir.join("note.txt.vfg");
+        fs::write(&src, b"original-locked")?;
+        lock_file_in_place(&src, &vault, &test_opts("pw"), None)?;
+
+        // Create a conflicting file with the exact same name before unlocking.
+        fs::write(&src, b"keep-existing")?;
+        let unlocked =
+            unlock_file_in_place(&vault, &dir, UnlockSecret::Password("pw"), true, None)?;
+        assert_eq!(fs::read(&src)?, b"keep-existing");
+        assert_eq!(fs::read(&unlocked.restored_path)?, b"original-locked");
+        assert_ne!(unlocked.restored_path, src);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

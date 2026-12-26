@@ -4,6 +4,18 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-26
+
+### Added
+- **Remembered full lock settings per item:** Re-locking now restores the previous profile, lock method, visibility mode, filename obfuscation, and Recovery Key toggle.
+- **Automatic `Lock ↔ Unlock` view toggle:** When Auto-Close is disabled, unlocking switches straight to the Lock view for that item, and locking switches to Unlock (showing a `Switch to Unlock` button when displaying a Recovery Key so it is never lost).
+
+### Fixed
+- **Collision-safe unlocking across all OSes:** Restoring into a folder that already contains a file or folder with the same name now saves as `name (1).ext` instead of overwriting (Linux/macOS) or failing with `AlreadyExists` (Windows).
+- Tightened Lock (`425px`) and Unlock (`255px`) popup heights to eliminate bottom dead space.
+- Simplified the `Items` toolbar to two uniform buttons (`Lock` with File/Folder picker + `Unlock`).
+- Removed third-party product names from the Shield Lock description text.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

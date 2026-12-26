@@ -53,6 +53,7 @@ pub struct LockJobOutcome {
     pub message: String,
     pub recovery_key: Option<Zeroizing<String>>,
     pub new_records: Vec<(NewRecord, Option<Zeroizing<String>>)>,
+    pub first_vault_path: Option<PathBuf>,
 }
 
 pub struct UnlockJob {
@@ -65,6 +66,7 @@ pub struct UnlockJob {
 pub struct UnlockJobOutcome {
     pub message: String,
     pub vault_path: PathBuf,
+    pub restored_path: PathBuf,
 }
 
 pub struct SettingsUpdate<'a> {
@@ -76,6 +78,14 @@ pub struct SettingsUpdate<'a> {
     pub quick_header_mb_text: &'a str,
     pub check_updates: bool,
     pub auto_close: bool,
+}
+
+pub struct LastLockDefaults {
+    pub profile_index: Option<usize>,
+    pub mode: LockMode,
+    pub hide_mode: HideMode,
+    pub obfuscate_name: bool,
+    pub create_recovery: bool,
 }
 
 struct ResolvedLockSecret {
@@ -477,7 +487,7 @@ impl AppController {
         !paths.is_empty() && paths.iter().all(|p| is_vault_file(p))
     }
 
-    pub fn preferred_lock_defaults(&self) -> Option<(Option<usize>, LockMode)> {
+    pub fn preferred_lock_defaults(&self) -> Option<LastLockDefaults> {
         let first = self.pending_lock_paths.first()?;
         let store = self.store.as_ref()?;
         let rec = store
@@ -485,12 +495,18 @@ impl AppController {
             .iter()
             .rev()
             .find(|r| &r.original_path == first)?;
-        let profile_idx = rec
+        let profile_index = rec
             .profile_id
             .as_deref()
             .and_then(|pid| store.profiles().iter().position(|p| p.id == pid))
             .map(|i| i + 1);
-        Some((profile_idx, rec.lock_mode))
+        Some(LastLockDefaults {
+            profile_index,
+            mode: rec.lock_mode,
+            hide_mode: rec.hide_mode,
+            obfuscate_name: rec.obfuscate_name,
+            create_recovery: rec.create_recovery,
+        })
     }
 
     fn resolve_lock_secret(
@@ -597,13 +613,18 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
                 vault_path: res.vault_path,
                 profile_id: job.profile_id,
                 auto_lock_secs: job.auto_lock_secs,
+                hide_mode: job.hide_mode,
+                obfuscate_name: job.obfuscate_name,
+                create_recovery: job.create_recovery,
             },
             item_rk,
         ));
+        let first_vault_path = new_records.first().map(|(r, _)| r.vault_path.clone());
         return Ok(LockJobOutcome {
             message: format!("Locked all selected items into one container{skipped_note}."),
             recovery_key: last_recovery,
             new_records,
+            first_vault_path,
         });
     }
 
@@ -662,15 +683,20 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
                 vault_path: res.vault_path,
                 profile_id: job.profile_id.clone(),
                 auto_lock_secs: job.auto_lock_secs,
+                hide_mode: job.hide_mode,
+                obfuscate_name: job.obfuscate_name,
+                create_recovery: job.create_recovery,
             },
             item_rk,
         ));
     }
 
+    let first_vault_path = new_records.first().map(|(r, _)| r.vault_path.clone());
     Ok(LockJobOutcome {
         message: format!("Locked {count} item(s){skipped_note}."),
         recovery_key: last_recovery,
         new_records,
+        first_vault_path,
     })
 }
 
@@ -714,6 +740,7 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
     Ok(UnlockJobOutcome {
         message: format!("Unlocked to {}", unlocked.restored_path.display()),
         vault_path: job.vault_path,
+        restored_path: unlocked.restored_path,
     })
 }
 
