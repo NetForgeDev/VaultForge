@@ -4,14 +4,18 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.0] - 2026-12-26
+## [1.3.1] - 2026-12-26
 
 ### Added
-- **Whole-drive / external USB vault locking (`Drive\shell\VaultForge`):** Right-click any non-OS drive (e.g. `E:\`) to seal all top-level user files and folders instantaneously using **Quick Vault** or **Shield Lock** into a single `Drive.vfg` container, while automatically preserving Windows system folders (`System Volume Information`, `$RECYCLE.BIN`, `Recovery`, page/hibernation files) and strictly refusing to lock the OS drive (`C:\` / `/`).
+- **Real-time search filtering:** Filter entries character-by-character inside both the `Items` and `Profiles` tabs.
+
+### Changed
+- **Automatic content-driven popup sizing:** Removed hardcoded height constants from Rust and bound popup dimensions directly to Slint layout preferred heights (`layout.preferred-height` / `main-layout.preferred-height`) with symmetrical padding.
+- **Uniform `34px` control heights & inline actions:** Matched `VfButton` and `LineEdit` heights cleanly and placed `Unlock Panel` (`MasterDialog`) and `Unlock Now` (`Unlock` popup) inline beside their password inputs.
+- **Non-blocking Master Password unlock:** Moved `Argon2id` verification onto a background thread (`Unlocking...` state) so the UI never freezes.
 
 ### Fixed
-- **Master Password Dashboard unlock:** Removed conflicting dynamic `min`/`max` window size constraints and centered the Master Password gate inside the standard Dashboard window size so unlocking transitions cleanly with zero window crashes or re-layout glitches.
-- Tightened Unlock popup base height (`236px`) to remove bottom dead space.
+- **Stopped Desktop flicker on Lock/Unlock:** Moved `SHChangeNotify(SHCNE_ASSOCCHANGED)` strictly to shell registration/unregistration instead of running after every lock or unlock.
 
 ## [1.3.0] - 2026-12-26
 

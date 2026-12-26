@@ -6,7 +6,7 @@ mod cli;
 mod ui_helpers;
 mod updater;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,9 +14,9 @@ use std::time::Duration;
 use app_state::AppController;
 use callbacks::wire_callbacks;
 use cli::{LaunchAction, parse_args};
-use slint::{ComponentHandle, Timer};
-use ui::MainWindow;
-use ui_helpers::{UiContext, refresh_ui, resize_and_center};
+use slint::{ComponentHandle, Timer, TimerMode};
+use ui::{MainWindow, MasterDialog};
+use ui_helpers::{UiContext, center_window, refresh_ui, resize_and_center};
 use vault_ipc::{CollectOutcome, EndpointKind, collect_multi_select, endpoint_name};
 
 #[allow(
@@ -87,20 +87,22 @@ fn main() {
                 Err(_) => return,
             }
         }
-        LaunchAction::Dashboard => {
-            if ctrl.needs_master_password() {
-                "master"
-            } else {
-                "dashboard"
-            }
-        }
+        LaunchAction::Dashboard => "dashboard",
     };
+
+    let state = Rc::new(RefCell::new(ctrl));
+    if initial_view == "dashboard"
+        && state.borrow().needs_master_password()
+        && !run_master_gate(Rc::clone(&state))
+    {
+        return;
+    }
 
     let Ok(window) = MainWindow::new() else {
         return;
     };
     let ctx = UiContext {
-        state: Rc::new(RefCell::new(ctrl)),
+        state,
         pending_update: Arc::new(Mutex::new(None)),
         active_progress: Arc::new(Mutex::new(None)),
         status_timer: Rc::new(Timer::default()),
@@ -124,6 +126,72 @@ fn main() {
     }
 
     let _ = window.run();
+}
+
+fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
+    let Ok(dialog) = MasterDialog::new() else {
+        return false;
+    };
+    dialog.set_app_version(env!("CARGO_PKG_VERSION").into());
+
+    let screen = state.borrow().primary_screen_size();
+    let weak_center = dialog.as_weak();
+    Timer::single_shot(Duration::ZERO, move || {
+        if let Some(d) = weak_center.upgrade() {
+            center_window(d.window(), screen);
+        }
+    });
+
+    let unlocked = Rc::new(Cell::new(false));
+    let weak = dialog.as_weak();
+    let st = Rc::clone(&state);
+    let ok_flag = Rc::clone(&unlocked);
+    dialog.on_submit(move |pw| {
+        let Some(d) = weak.upgrade() else {
+            return;
+        };
+        let db_path = st.borrow().db_path.clone();
+        let password = zeroize::Zeroizing::new(pw.to_string());
+        d.set_is_busy(true);
+        d.set_error_text("".into());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = vault_db::VaultStore::open_or_create(&db_path, Some(password.as_str()))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+
+        let poll = Rc::new(Timer::default());
+        let poll_ref = Rc::clone(&poll);
+        let weak_poll = weak.clone();
+        let st_done = Rc::clone(&st);
+        let ok_done = Rc::clone(&ok_flag);
+        poll.start(TimerMode::Repeated, Duration::from_millis(30), move || {
+            let Ok(outcome) = rx.try_recv() else {
+                return;
+            };
+            poll_ref.stop();
+            let Some(d) = weak_poll.upgrade() else {
+                return;
+            };
+            d.set_is_busy(false);
+            match outcome {
+                Ok(store) => {
+                    st_done.borrow_mut().store = Some(store);
+                    ok_done.set(true);
+                    let _ = d.hide();
+                }
+                Err(e) => {
+                    d.set_password_input("".into());
+                    d.set_error_text(e.into());
+                }
+            }
+        });
+    });
+
+    let _ = dialog.run();
+    unlocked.get()
 }
 
 fn spawn_startup_update_check(

@@ -74,7 +74,6 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
     window.set_is_busy(true);
     window.set_progress_value(0.0);
     window.set_progress_label(initial_label.into());
-    sync_popup_height(window);
     set_status(window, &ctx.status_timer, "", false);
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -111,7 +110,6 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
             cb(&win, &st_done, &timer_done, outcome);
         }
         refresh_ui(&win, &st_done.borrow());
-        sync_popup_height(&win);
     });
 }
 
@@ -170,28 +168,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     window.set_check_updates_startup(settings.check_updates_on_startup);
     window.set_auto_close_after_action(settings.auto_close_after_action);
 
-    let mut profile_names = vec![SharedString::from("Custom password")];
-    let profile_rows: Vec<ProfileRow> = store
-        .profiles()
-        .iter()
-        .map(|p| {
-            profile_names.push(SharedString::from(p.name.as_str()));
-            let cache_label = AppController::profile_secret_label(p);
-            let timeout_label = p
-                .auto_lock_secs
-                .map(|s| format!("{s}s"))
-                .unwrap_or_else(|| "default".to_owned());
-            ProfileRow {
-                id: p.id.as_str().into(),
-                name: p.name.as_str().into(),
-                details: format!("secret: {cache_label} | auto-lock: {timeout_label}").into(),
-                has_secret: p.cached_secret.is_some(),
-            }
-        })
-        .collect();
-    // Set ComboBox model before selecting index so Slint does not reset current-index to 0.
-    window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(profile_names))));
-    window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
+    refresh_lists(window, ctrl);
 
     if !ctrl.pending_lock_paths.is_empty() {
         if let Some(defaults) = ctrl.preferred_lock_defaults() {
@@ -208,23 +185,73 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     } else if ctrl.pending_unlock_path.is_some() {
         apply_auto_lock_to_ui(window, ctrl.preferred_unlock_auto_lock());
     }
+}
+
+pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
+    let Some(store) = ctrl.store.as_ref() else {
+        return;
+    };
+
+    let item_q = window.get_items_search_query().trim().to_ascii_lowercase();
+    let profile_q = window
+        .get_profiles_search_query()
+        .trim()
+        .to_ascii_lowercase();
+
+    let mut profile_names = vec![SharedString::from("Custom password")];
+    let mut profile_rows = Vec::new();
+    for p in store.profiles() {
+        profile_names.push(SharedString::from(p.name.as_str()));
+        if !profile_q.is_empty()
+            && !p.name.to_ascii_lowercase().contains(&profile_q)
+            && !p
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.to_ascii_lowercase().contains(&profile_q))
+        {
+            continue;
+        }
+        let cache_label = AppController::profile_secret_label(p);
+        let timeout_label = p
+            .auto_lock_secs
+            .map(|s| format!("{s}s"))
+            .unwrap_or_else(|| "default".to_owned());
+        profile_rows.push(ProfileRow {
+            id: p.id.as_str().into(),
+            name: p.name.as_str().into(),
+            details: format!("secret: {cache_label} | auto-lock: {timeout_label}").into(),
+            has_secret: p.cached_secret.is_some(),
+        });
+    }
+    window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(profile_names))));
+    window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
 
     let record_rows: Vec<RecordRow> = store
         .records()
         .iter()
-        .map(|r| RecordRow {
-            id: r.id.as_str().into(),
-            name: r.display_name.as_str().into(),
-            meta: format!(
+        .filter_map(|r| {
+            let status = AppController::record_status(r);
+            let meta = format!(
                 "{:?} | {:?} | {}",
                 r.item_kind,
                 r.lock_mode,
                 r.vault_path.display()
-            )
-            .into(),
-            status: AppController::record_status(r).into(),
-            is_locked: r.state == ItemState::Locked,
-            has_recovery: AppController::record_has_recovery_key(&r.id),
+            );
+            if !item_q.is_empty()
+                && !r.display_name.to_ascii_lowercase().contains(&item_q)
+                && !meta.to_ascii_lowercase().contains(&item_q)
+                && !status.to_ascii_lowercase().contains(&item_q)
+            {
+                return None;
+            }
+            Some(RecordRow {
+                id: r.id.as_str().into(),
+                name: r.display_name.as_str().into(),
+                meta: meta.into(),
+                status: status.into(),
+                is_locked: r.state == ItemState::Locked,
+                has_recovery: AppController::record_has_recovery_key(&r.id),
+            })
         })
         .collect();
     window.set_records(ModelRc::from(Rc::new(VecModel::from(record_rows))));
@@ -255,52 +282,41 @@ pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
     });
 }
 
-pub(crate) fn popup_dimensions(window: &MainWindow, view: &str) -> (f32, f32) {
-    match view {
-        "dashboard" | "master" => (780.0, 580.0),
-        "lock" => {
-            let h = 536.0
-                + if window.get_multi_select() { 30.0 } else { 0.0 }
-                + if !window.get_recovery_key_output().is_empty() {
-                    86.0
-                } else {
-                    0.0
-                }
-                + if window.get_is_busy() { 44.0 } else { 0.0 };
-            (540.0, h)
-        }
-        "unlock" => (500.0, 280.0 + if window.get_is_busy() { 44.0 } else { 0.0 }),
-        _ => (500.0, 280.0),
-    }
+pub(crate) fn center_window(handle: &slint::Window, screen: Option<(u32, u32)>) {
+    let Some((screen_w, screen_h)) = screen else {
+        return;
+    };
+    let size = handle.size();
+    let x = screen_w.saturating_sub(size.width) / 2;
+    let y = screen_h.saturating_sub(size.height) / 2;
+    handle.set_position(PhysicalPosition::new(x as i32, y as i32));
 }
 
 pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
-    let (logical_w, logical_h) = popup_dimensions(window, view);
-    let handle = window.window();
-    let scale = handle.scale_factor().max(1.0);
-    let win_w = (logical_w * scale) as u32;
-    let win_h = (logical_h * scale) as u32;
-    handle.set_size(PhysicalSize::new(win_w, win_h));
-
-    if let Some((screen_w, screen_h)) = ctrl.primary_screen_size() {
-        let x = screen_w.saturating_sub(win_w) / 2;
-        let y = screen_h.saturating_sub(win_h) / 2;
-        handle.set_position(PhysicalPosition::new(x as i32, y as i32));
-    }
-}
-
-pub(crate) fn sync_popup_height(window: &MainWindow) {
-    let view = window.get_view_mode();
-    if view == "dashboard" || view == "master" {
-        return;
-    }
-    let (logical_w, logical_h) = popup_dimensions(window, view.as_str());
-    let handle = window.window();
-    let scale = handle.scale_factor().max(1.0);
-    handle.set_size(PhysicalSize::new(
-        (logical_w * scale) as u32,
-        (logical_h * scale) as u32,
-    ));
+    let screen = ctrl.primary_screen_size();
+    let is_dashboard = view == "dashboard";
+    let logical_w = match view {
+        "dashboard" => 780.0,
+        "lock" => 540.0,
+        _ => 500.0,
+    };
+    let weak = window.as_weak();
+    Timer::single_shot(Duration::ZERO, move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let handle = w.window();
+        let scale = handle.scale_factor().max(1.0);
+        let target_w = (logical_w * scale) as u32;
+        // Setting height = 1 for popups lets Slint clamp cleanly to main-layout.preferred-height.
+        let target_h = if is_dashboard {
+            (580.0 * scale) as u32
+        } else {
+            1
+        };
+        handle.set_size(PhysicalSize::new(target_w, target_h));
+        center_window(handle, screen);
+    });
 }
 
 pub(crate) fn lock_mode_from_index(idx: i32) -> LockMode {

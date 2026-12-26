@@ -1,0 +1,89 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme, VfButton, VfCard } from "components.slint";
+
+export component MasterDialog inherits Window {
+    title: "VaultForge — Unlock Dashboard";
+    icon: @image-url("../../../assets/vaultforge-app.svg");
+    preferred-width: 460px;
+    preferred-height: layout.preferred-height;
+    min-width: 460px;
+    max-width: 460px;
+    min-height: layout.preferred-height;
+    max-height: layout.preferred-height;
+    background: Theme.bg;
+
+    in-out property <string> password-input: "";
+    in-out property <string> error-text: "";
+    in-out property <bool> is-busy: false;
+    in-out property <string> app-version: "1.3.0";
+
+    callback submit(string);
+
+    layout := VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Image {
+                source: @image-url("../../../assets/vaultforge-app.svg");
+                width: 34px;
+                height: 34px;
+            }
+            VerticalLayout {
+                spacing: 2px;
+                alignment: center;
+                Text {
+                    text: "VaultForge  v" + root.app-version;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                Text {
+                    text: "Protected Management Dashboard";
+                    font-size: 11px;
+                    color: Theme.muted;
+                }
+            }
+        }
+
+        VfCard {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                if root.error-text != "": Text {
+                    text: root.error-text;
+                    color: Theme.danger-text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        height: 34px;
+                        horizontal-stretch: 1;
+                        input-type: InputType.password;
+                        placeholder-text: "Enter Master Password";
+                        text <=> root.password-input;
+                        accepted => {
+                            if !root.is-busy {
+                                root.submit(root.password-input);
+                            }
+                        }
+                    }
+                    VfButton {
+                        text: root.is-busy ? "Unlocking..." : "Unlock Panel";
+                        primary: true;
+                        clicked => {
+                            if !root.is-busy {
+                                root.submit(root.password-input);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

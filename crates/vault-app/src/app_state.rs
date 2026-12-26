@@ -201,7 +201,6 @@ impl AppController {
             }
             let _ = store.save();
         }
-        self.platform.notify_shell_changed();
     }
 
     pub fn prepare_unlock_job(
@@ -239,7 +238,6 @@ impl AppController {
                 let _ = store.save();
             }
         }
-        self.platform.notify_shell_changed();
         self.sync_agent();
     }
 

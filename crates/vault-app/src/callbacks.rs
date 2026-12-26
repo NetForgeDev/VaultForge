@@ -9,7 +9,7 @@ use crate::app_state::{
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
     UiContext, auto_clear_toast, auto_lock_from_ui, hide_mode_from_index, lock_mode_from_index,
-    open_lock_view, open_unlock_view, refresh_ui, resize_and_center, set_status,
+    open_lock_view, open_unlock_view, refresh_lists, refresh_ui, resize_and_center, set_status,
     spawn_job_with_progress,
 };
 use crate::updater;
@@ -231,6 +231,14 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
 }
 
 fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    window.on_filter_changed(move || {
+        if let Some(w) = weak.upgrade() {
+            refresh_lists(&w, &st.borrow());
+        }
+    });
+
     let weak = window.as_weak();
     let timer = Rc::clone(&ctx.status_timer);
     window.on_copy_record_recovery(move |id| {
