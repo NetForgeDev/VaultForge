@@ -811,15 +811,6 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             format!("{count} items selected")
         };
         window.set_target_summary(summary.into());
-        if let Some(defaults) = ctrl.preferred_lock_defaults() {
-            if let Some(idx) = defaults.profile_index {
-                window.set_selected_profile_index(idx as i32);
-            }
-            window.set_lock_mode_index(lock_mode_to_index(defaults.mode));
-            window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
-            window.set_obfuscate_names(defaults.obfuscate_name);
-            window.set_create_recovery(defaults.create_recovery);
-        }
     } else if let Some(path) = &ctrl.pending_unlock_path {
         window.set_target_summary(format!("Container: {}", path.display()).into());
     }
@@ -861,8 +852,22 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             }
         })
         .collect();
+    // Set ComboBox model before selecting index so Slint does not reset current-index to 0.
     window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(profile_names))));
     window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
+
+    // Apply per-item remembered defaults LAST so they override global settings.
+    if !ctrl.pending_lock_paths.is_empty() {
+        if let Some(defaults) = ctrl.preferred_lock_defaults() {
+            window.set_selected_profile_index(defaults.profile_index.unwrap_or(0) as i32);
+            window.set_lock_mode_index(lock_mode_to_index(defaults.mode));
+            window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
+            window.set_obfuscate_names(defaults.obfuscate_name);
+            window.set_create_recovery(defaults.create_recovery);
+        } else {
+            window.set_selected_profile_index(0);
+        }
+    }
 
     let record_rows: Vec<RecordRow> = store
         .records()
@@ -890,12 +895,11 @@ fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
     window.set_status_text(msg.into());
     window.set_is_error(is_error);
 
-    if !is_error && !msg.is_empty() {
+    if !msg.is_empty() {
         let weak = window.as_weak();
-        timer.start(TimerMode::SingleShot, Duration::from_secs(5), move || {
-            if let Some(w) = weak.upgrade()
-                && !w.get_is_error()
-            {
+        let delay = Duration::from_secs(if is_error { 9 } else { 5 });
+        timer.start(TimerMode::SingleShot, delay, move || {
+            if let Some(w) = weak.upgrade() {
                 w.set_status_text("".into());
             }
         });

@@ -4,6 +4,16 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-26
+
+### Added
+- **Lock target picker modal:** Clicking **Lock** in the `Items` tab now opens a clean centered modal with **Lock File**, **Lock Folder**, and **Cancel**.
+
+### Fixed
+- **Remembered per-item lock settings:** Fixed `refresh_ui` ordering so `preferred_lock_defaults()` (profile, lock method, visibility, obfuscation, and Recovery Key toggle) is applied *after* global defaults and ComboBox model updates.
+- **No duplicate rows on re-lock:** Added `VaultStore::upsert_record` to update an existing record matching `original_path` in place (and replace its Recovery Key in the OS keyring) instead of inserting duplicates.
+- **Auto-dismissing error toasts:** Error notifications now auto-dismiss after 9 seconds (success after 5 seconds), while still remaining dismissible immediately with `×`.
+
 ## [1.2.2] - 2026-12-26
 
 ### Fixed

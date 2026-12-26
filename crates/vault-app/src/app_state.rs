@@ -184,10 +184,15 @@ impl AppController {
         self.pending_lock_paths.clear();
         if let Some(store) = self.store.as_mut() {
             for (rec, recovery_key) in outcome.new_records {
-                if let Ok(id) = store.add_record(rec)
-                    && let Some(key) = recovery_key
-                {
-                    let _ = store_recovery_key(&id, key.as_str());
+                if let Ok(id) = store.upsert_record(rec) {
+                    match recovery_key {
+                        Some(key) => {
+                            let _ = store_recovery_key(&id, key.as_str());
+                        }
+                        None => {
+                            let _ = delete_recovery_key(&id);
+                        }
+                    }
                 }
             }
             let _ = store.save();

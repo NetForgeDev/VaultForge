@@ -339,6 +339,30 @@ impl VaultStore {
         Ok(id)
     }
 
+    pub fn upsert_record(&mut self, req: NewRecord) -> DbResult<String> {
+        if let Some(existing) = self
+            .payload
+            .records
+            .iter_mut()
+            .find(|r| r.original_path == req.original_path)
+        {
+            existing.display_name = req.display_name;
+            existing.item_kind = req.item_kind;
+            existing.lock_mode = req.lock_mode;
+            existing.vault_path = req.vault_path;
+            existing.profile_id = req.profile_id;
+            existing.state = ItemState::Locked;
+            existing.auto_lock_secs = req.auto_lock_secs;
+            existing.unlocked_at_unix = None;
+            existing.updated_at_unix = unix_now();
+            existing.hide_mode = req.hide_mode;
+            existing.obfuscate_name = req.obfuscate_name;
+            existing.create_recovery = req.create_recovery;
+            return Ok(existing.id.clone());
+        }
+        self.add_record(req)
+    }
+
     pub fn set_record_state(&mut self, id: &str, state: ItemState) -> DbResult<()> {
         let rec = self.find_record_mut(id)?;
         rec.state = state;
