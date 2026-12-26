@@ -112,6 +112,8 @@ pub struct AppSettings {
     pub obfuscate_vault_names: bool,
     #[serde(default = "default_quick_header_mb")]
     pub quick_header_mb: u64,
+    #[serde(default)]
+    pub auto_close_after_action: bool,
 }
 
 fn default_true() -> bool {
@@ -136,6 +138,7 @@ impl Default for AppSettings {
             check_updates_on_startup: true,
             obfuscate_vault_names: false,
             quick_header_mb: 4,
+            auto_close_after_action: false,
         }
     }
 }

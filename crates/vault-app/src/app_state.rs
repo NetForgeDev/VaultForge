@@ -74,6 +74,7 @@ pub struct SettingsUpdate<'a> {
     pub obfuscate_names: bool,
     pub quick_header_mb_text: &'a str,
     pub check_updates: bool,
+    pub auto_close: bool,
 }
 
 struct ResolvedLockSecret {
@@ -308,6 +309,7 @@ impl AppController {
         s.obfuscate_vault_names = update.obfuscate_names;
         s.quick_header_mb = quick_mb;
         s.check_updates_on_startup = update.check_updates;
+        s.auto_close_after_action = update.auto_close;
         store.save().map_err(|e| e.to_string())?;
 
         if let Ok(exe) = std::env::current_exe() {
@@ -431,6 +433,22 @@ impl AppController {
         !paths.is_empty() && paths.iter().all(|p| is_vault_file(p))
     }
 
+    pub fn preferred_lock_defaults(&self) -> Option<(Option<usize>, LockMode)> {
+        let first = self.pending_lock_paths.first()?;
+        let store = self.store.as_ref()?;
+        let rec = store
+            .records()
+            .iter()
+            .rev()
+            .find(|r| &r.original_path == first)?;
+        let profile_idx = rec
+            .profile_id
+            .as_deref()
+            .and_then(|pid| store.profiles().iter().position(|p| p.id == pid))
+            .map(|i| i + 1);
+        Some((profile_idx, rec.lock_mode))
+    }
+
     fn resolve_lock_secret(
         &self,
         typed_password: &str,
@@ -488,7 +506,9 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         quick_header_bytes: job.quick_header_bytes,
     };
 
-    if job.mode == LockMode::FullStream {
+    if job.mode == LockMode::FullStream
+        && (job.bundle_multi || job.paths.iter().any(|p| p.is_dir()))
+    {
         preflight_disk_space(platform.as_ref(), &job.paths)?;
     }
 
@@ -570,6 +590,14 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             let _ = platform.set_hidden_flags(&sealed.storage_dir, true, true);
             let _ = platform.set_access_denied(&sealed.storage_dir, true);
             sealed.lock_result
+        } else if job.mode == LockMode::FullStream && !is_dir {
+            vault_core::inplace_full::lock_file_in_place(
+                &src,
+                &vault_path,
+                &opts,
+                Some(&job.progress),
+            )
+            .map_err(|e| e.to_string())?
         } else {
             lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?
         };
@@ -617,6 +645,15 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         let _ = platform.set_hidden_flags(&storage_dir, false, false);
         unlock_sealed_path(&job.vault_path, &dest_dir, secret, Some(&job.progress))
             .map_err(|e| e.to_string())?
+    } else if vault_core::inplace_full::is_full_in_place_footer(&job.vault_path) {
+        vault_core::inplace_full::unlock_file_in_place(
+            &job.vault_path,
+            &dest_dir,
+            secret,
+            true,
+            Some(&job.progress),
+        )
+        .map_err(|e| e.to_string())?
     } else {
         unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
             .map_err(|e| e.to_string())?

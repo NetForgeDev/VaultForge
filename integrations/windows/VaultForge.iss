@@ -24,6 +24,9 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\..\LICENSE
+CloseApplications=yes
+CloseApplicationsFilter=VaultForge.exe
+RestartApplications=yes
 
 [Tasks]
 Name: "contextmenu"; Description: "Add VaultForge to the right-click context menu and register .vfg files"; GroupDescription: "Windows Integration:"
@@ -45,3 +48,13 @@ Filename: "{app}\VaultForge.exe"; Description: "Launch VaultForge"; Flags: nowai
 
 [UninstallRun]
 Filename: "{app}\VaultForge.exe"; Parameters: "--unregister"; RunOnceId: "UnregisterShell"; Flags: runhidden waituntilterminated
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM VaultForge.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(300);
+  Result := '';
+end;

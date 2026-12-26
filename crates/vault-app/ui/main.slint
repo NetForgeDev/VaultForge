@@ -65,6 +65,7 @@ export component MainWindow inherits Window {
     in-out property <int> default-lock-mode-index: 0;
     in-out property <bool> has-master-password: false;
     in-out property <bool> check-updates-startup: true;
+    in-out property <bool> auto-close-after-action: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <string> quick-header-mb-text: "4";
@@ -711,6 +712,10 @@ export component MainWindow inherits Window {
                         CheckBox {
                             text: "Check for updates quietly on startup";
                             checked <=> root.check-updates-startup;
+                        }
+                        CheckBox {
+                            text: "Auto-close Lock/Unlock popup when finished (stays open to show Recovery Key)";
+                            checked <=> root.auto-close-after-action;
                         }
                         HorizontalLayout {
                             spacing: 10px;

@@ -270,8 +270,12 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                         win.set_recovery_key_output(key.as_str().into());
                     }
                     let msg = done.message.clone();
+                    let has_recovery = done.recovery_key.is_some();
                     st_done.borrow_mut().commit_lock_outcome(done);
                     set_status(&win, &timer_done, &msg, false);
+                    if win.get_auto_close_after_action() && !has_recovery {
+                        let _ = win.hide();
+                    }
                 }
                 Err(e) => set_status(&win, &timer_done, &e, true),
             }
@@ -343,6 +347,9 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                     win.set_password_input("".into());
                     st_done.borrow_mut().commit_unlock_outcome(&done);
                     set_status(&win, &timer_done, &done.message, false);
+                    if win.get_auto_close_after_action() {
+                        let _ = win.hide();
+                    }
                 }
                 Err(e) => set_status(&win, &timer_done, &e, true),
             }
@@ -461,6 +468,7 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
                 obfuscate_names: w.get_obfuscate_names(),
                 quick_header_mb_text: quick_mb_text.as_str(),
                 check_updates: w.get_check_updates_startup(),
+                auto_close: w.get_auto_close_after_action(),
             };
             match st.borrow_mut().save_settings(&update) {
                 Ok(()) => set_status(&w, &timer, "Settings saved.", false),
@@ -667,12 +675,25 @@ fn wire_callbacks(window: &MainWindow, ctx: &UiContext) {
 }
 
 fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker) {
-    let total = tracker.files_total.load(Ordering::Relaxed);
-    let done = tracker.files_done.load(Ordering::Relaxed);
-    if total > 0 {
-        let ratio = (done as f32 / total as f32).clamp(0.0, 1.0);
+    let files_total = tracker.files_total.load(Ordering::Relaxed);
+    let files_done = tracker.files_done.load(Ordering::Relaxed);
+    let bytes_total = tracker.bytes_total.load(Ordering::Relaxed);
+    let bytes_done = tracker.bytes_done.load(Ordering::Relaxed);
+
+    if files_total <= 1 && bytes_total > 0 {
+        let ratio = (bytes_done as f64 / bytes_total as f64).clamp(0.0, 1.0) as f32;
         window.set_progress_value(ratio);
-        window.set_progress_label(format!("{done} / {total} files ({:.0}%)", ratio * 100.0).into());
+        let done_mb = bytes_done as f64 / (1024.0 * 1024.0);
+        let total_mb = bytes_total as f64 / (1024.0 * 1024.0);
+        window.set_progress_label(
+            format!("{done_mb:.1} / {total_mb:.1} MB ({:.0}%)", ratio * 100.0).into(),
+        );
+    } else if files_total > 0 {
+        let ratio = (files_done as f32 / files_total as f32).clamp(0.0, 1.0);
+        window.set_progress_value(ratio);
+        window.set_progress_label(
+            format!("{files_done} / {files_total} files ({:.0}%)", ratio * 100.0).into(),
+        );
     }
 }
 
@@ -686,6 +707,12 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             format!("{count} items selected")
         };
         window.set_target_summary(summary.into());
+        if let Some((profile_idx, prev_mode)) = ctrl.preferred_lock_defaults() {
+            if let Some(idx) = profile_idx {
+                window.set_selected_profile_index(idx as i32);
+            }
+            window.set_lock_mode_index(lock_mode_to_index(prev_mode));
+        }
     } else if let Some(path) = &ctrl.pending_unlock_path {
         window.set_target_summary(format!("Container: {}", path.display()).into());
     }
@@ -706,6 +733,7 @@ fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     window.set_obfuscate_names(settings.obfuscate_vault_names);
     window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
     window.set_check_updates_startup(settings.check_updates_on_startup);
+    window.set_auto_close_after_action(settings.auto_close_after_action);
 
     let mut profile_names = vec![SharedString::from("Custom password")];
     let profile_rows: Vec<ProfileRow> = store

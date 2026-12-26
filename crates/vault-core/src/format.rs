@@ -11,6 +11,8 @@ pub const VAULT_EXTENSION: &str = "vfg";
 pub const FORMAT_VERSION: u16 = 1;
 pub const QUICK_FOOTER_MAGIC: [u8; 8] = *b"VFGFTR2\0";
 pub const QUICK_FOOTER_TRAILER_LEN: usize = 4 + 8;
+pub const FULL_FOOTER_MAGIC: [u8; 8] = *b"VFGFUL2\0";
+pub const FULL_FOOTER_TRAILER_LEN: usize = 4 + 8;
 pub const MAX_HEADER_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
 pub const DEFAULT_QUICK_HEADER_BYTES: u64 = 4 * 1024 * 1024;
@@ -85,6 +87,11 @@ pub fn has_magic(prefix: &[u8]) -> bool {
 pub fn has_quick_footer_magic(suffix: &[u8]) -> bool {
     suffix.len() >= QUICK_FOOTER_MAGIC.len()
         && suffix[suffix.len() - QUICK_FOOTER_MAGIC.len()..] == QUICK_FOOTER_MAGIC
+}
+
+pub fn has_full_footer_magic(suffix: &[u8]) -> bool {
+    suffix.len() >= FULL_FOOTER_MAGIC.len()
+        && suffix[suffix.len() - FULL_FOOTER_MAGIC.len()..] == FULL_FOOTER_MAGIC
 }
 
 pub fn slot_aad(label: &[u8], mode: LockMode, kdf: &KdfParams, salt: &[u8; SALT_LEN]) -> Vec<u8> {

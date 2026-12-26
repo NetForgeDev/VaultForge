@@ -4,6 +4,20 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-26
+
+### Added
+- **In-place `Full AES` (`VFGFUL2\0`):** Single-file `Full AES-256-GCM` encryption now operates in-place with a compact chunk-tag footer (~1.6 MB per 100 GB instead of requiring 2× temporary disk space), live MB progress reporting, and clean **Cancel** rollback (backwards-compatible with v1 containers).
+- **Auto-close popup setting:** Optional setting to close the Lock/Unlock popup immediately after completion (stays open when displaying a newly generated Recovery Key).
+- **Remembered lock defaults:** Re-locking a previously locked file or folder automatically pre-selects its last used password profile and lock method.
+- **Dynamic popup height:** Lock and Unlock popups automatically adjust height for multi-select options, Recovery Key display, and progress bars with zero clipping or dead space.
+- **Auto-dismissing toasts everywhere:** Success notifications auto-dismiss after 5 seconds and error notifications after 9 seconds (including update checks).
+
+### Fixed
+- **Linux CI & Release builds:** Installed missing `libdbus-1-dev` dependency required by `libdbus-sys` (`keyring` on Linux).
+- **Windows installer updates:** Configured Inno Setup (`CloseApplications=yes` and `taskkill` in `PrepareToInstall`) so updating while `VaultForge.exe` or `--agent` is running succeeds cleanly without locked-file crashes.
+- **Atomic directory staging in `Full AES`:** Single directories are renamed to a temporary sibling before packing so files cannot be added or removed mid-lock.
+
 ## [1.1.1] - 2026-12-26
 
 ### Added

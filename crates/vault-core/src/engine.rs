@@ -67,6 +67,9 @@ pub fn is_vault_file(path: &Path) -> bool {
     if file.read_exact(&mut magic).is_ok() && has_magic(&magic) {
         return true;
     }
+    if crate::inplace_full::is_full_in_place_footer(path) {
+        return true;
+    }
     let Ok(meta) = file.metadata() else {
         return false;
     };
@@ -104,6 +107,10 @@ pub fn lock_path(
     let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
     let (header, recovery_key) =
         build_header(&dek, original_name, ItemKind::File, payload_size, opts)?;
+
+    if opts.mode == LockMode::FullStream && opts.remove_source {
+        return crate::inplace_full::lock_file_in_place(source, vault_path, opts, None);
+    }
 
     // In-place QuickHeader: encrypt only the leading chunk and append a tiny footer (zero body copy).
     if opts.mode == LockMode::QuickHeader && opts.remove_source {
@@ -198,6 +205,30 @@ pub fn lock_bundle(
     let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
     let (header, recovery_key) = build_header(&dek, display_name, kind, 0, &effective_opts)?;
 
+    // Stage a single directory via atomic rename before packing so no file can be added/deleted mid-lock.
+    let staged_dir = if effective_opts.remove_source
+        && kind == ItemKind::Directory
+        && let [single] = sources
+    {
+        let mut name = single.file_name().unwrap_or_default().to_os_string();
+        let id = random_bytes::<4>()?;
+        name.push(format!(
+            ".{:02x}{:02x}{:02x}{:02x}.vfglock",
+            id[0], id[1], id[2], id[3]
+        ));
+        let staged = single.with_file_name(name);
+        fs::rename(single, &staged)?;
+        Some(((*single).to_path_buf(), staged))
+    } else {
+        None
+    };
+
+    let pack_sources: Vec<PathBuf> = match &staged_dir {
+        Some((_, staged)) => vec![staged.clone()],
+        None => sources.iter().map(|p| (*p).to_path_buf()).collect(),
+    };
+    let pack_refs: Vec<&Path> = pack_sources.iter().map(PathBuf::as_path).collect();
+
     let temp_path = temp_sibling_path(vault_path);
     let result = (|| -> VaultResult<()> {
         let mut out = BufWriter::new(File::create(&temp_path)?);
@@ -209,7 +240,7 @@ pub fn lock_bundle(
             header.stream_nonce_prefix,
             effective_opts.chunk_size,
         );
-        archive::pack_paths(sources, &mut enc)?;
+        archive::pack_paths(&pack_refs, &mut enc)?;
         let mut out = enc.finish()?;
         out.flush()?;
         out.get_ref().sync_all()?;
@@ -218,16 +249,23 @@ pub fn lock_bundle(
 
     if let Err(err) = result {
         let _ = fs::remove_file(&temp_path);
+        if let Some((orig, staged)) = staged_dir {
+            let _ = fs::rename(staged, orig);
+        }
         return Err(err);
     }
 
     fs::rename(&temp_path, vault_path)?;
     if effective_opts.remove_source {
-        for src in sources {
-            if src.is_dir() {
-                fs::remove_dir_all(src)?;
-            } else {
-                fs::remove_file(src)?;
+        if let Some((_, staged)) = staged_dir {
+            fs::remove_dir_all(staged)?;
+        } else {
+            for src in sources {
+                if src.is_dir() {
+                    fs::remove_dir_all(src)?;
+                } else {
+                    fs::remove_file(src)?;
+                }
             }
         }
     }
@@ -266,6 +304,15 @@ pub fn unlock_vault_with_options(
     }
     if crate::sealed::is_sealed_stub(vault_path) {
         return crate::sealed::unlock_sealed_path(vault_path, dest_dir, secret, None);
+    }
+    if crate::inplace_full::is_full_in_place_footer(vault_path) {
+        return crate::inplace_full::unlock_file_in_place(
+            vault_path,
+            dest_dir,
+            secret,
+            remove_vault,
+            None,
+        );
     }
 
     let mut reader = BufReader::new(File::open(vault_path)?);
@@ -514,6 +561,10 @@ fn read_quick_footer(path: &Path) -> VaultResult<(PublicHeader, [u8; TAG_LEN], u
 fn read_any_header(path: &Path) -> VaultResult<(PublicHeader, Vec<u8>)> {
     if is_quick_v2_footer(path)? {
         let (header, _, _) = read_quick_footer(path)?;
+        return Ok((header, Vec::new()));
+    }
+    if crate::inplace_full::is_full_in_place_footer(path) {
+        let (header, _, _) = crate::inplace_full::read_full_footer(path)?;
         return Ok((header, Vec::new()));
     }
     let mut reader = BufReader::new(File::open(path)?);
