@@ -4,6 +4,28 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Whole-drive / external USB vault locking (`Drive\shell\VaultForge`):** Right-click any non-OS drive (e.g. `E:\`) to seal all top-level user files and folders instantaneously using **Quick Vault** or **Shield Lock** into a single `Drive.vfg` container, while automatically preserving Windows system folders (`System Volume Information`, `$RECYCLE.BIN`, `Recovery`, page/hibernation files) and strictly refusing to lock the OS drive (`C:\` / `/`).
+
+### Fixed
+- **Master Password Dashboard unlock:** Removed conflicting dynamic `min`/`max` window size constraints and centered the Master Password gate inside the standard Dashboard window size so unlocking transitions cleanly with zero window crashes or re-layout glitches.
+- Tightened Unlock popup base height (`236px`) to remove bottom dead space.
+
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Whole-drive / external USB vault locking (`Drive\shell\VaultForge`):** Right-click any non-OS drive (e.g. `E:\`) to seal all top-level user files and folders instantaneously using **Quick Vault** or **Shield Lock** into a single `Drive.vfg` container, while automatically preserving Windows system folders (`System Volume Information`, `$RECYCLE.BIN`, `Recovery`, page/hibernation files) and strictly refusing to lock the OS drive (`C:\` / `/`).
+- **Per-item Auto-Lock selector in Lock & Unlock popups:** Override the idle timeout per item (`Use default / profile`, `Never (off)`, `1m`, `5m`, `15m`, or `Custom`) right when locking or unlocking; remembered automatically on future locks.
+
+### Changed
+- Decomposed `vault-app` cleanly into `main.rs`, `ui_helpers.rs` (shared `spawn_job_with_progress`, `open_lock_view`, `open_unlock_view`), `callbacks.rs`, and `app_state.rs` (`protect_sealed_output`), and added reusable `VfAutoLockRow` in `components.slint`.
+
+### Fixed
+- **Master Password Dashboard unlock:** Removed conflicting dynamic `min`/`max` window size constraints and centered the Master Password gate inside the standard Dashboard window frame so unlocking transitions cleanly with zero window glitches.
+- Tightened Unlock popup base height to eliminate bottom dead space.
+
 ## [1.2.4] - 2026-12-26
 
 ### Added

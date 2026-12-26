@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfProgressBar, VfSectionTitle, VfTabButton } from "components.slint";
+import { Theme, VfAutoLockRow, VfBadge, VfButton, VfCard, VfDivider, VfProgressBar, VfSectionTitle, VfTabButton } from "components.slint";
 
 export struct RecordRow {
     id: string,
@@ -20,18 +20,16 @@ export struct ProfileRow {
 export component MainWindow inherits Window {
     title: "VaultForge";
     icon: @image-url("../../../assets/vaultforge-app.svg");
-    preferred-width: root.view-mode == "dashboard" ? 780px : root.view-mode == "lock" ? 540px : 500px;
-    preferred-height: root.view-mode == "dashboard" ? 580px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
-    min-width: root.view-mode == "dashboard" ? 640px : root.view-mode == "lock" ? 540px : 500px;
-    max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
-    min-height: root.view-mode == "dashboard" ? 460px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
-    private property <length> lock-popup-height: 492px
+    private property <length> lock-popup-height: 536px
         + (root.multi-select ? 30px : 0px)
         + (root.recovery-key-output != "" ? 86px : 0px)
         + (root.is-busy ? 44px : 0px);
-    private property <length> unlock-popup-height: 276px
+    private property <length> unlock-popup-height: 280px
         + (root.is-busy ? 44px : 0px);
-    max-height: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? root.lock-popup-height : root.view-mode == "unlock" ? root.unlock-popup-height : 280px;
+    preferred-width: root.view-mode == "dashboard" || root.view-mode == "master" ? 780px : root.view-mode == "lock" ? 540px : 500px;
+    preferred-height: root.view-mode == "dashboard" || root.view-mode == "master" ? 580px : root.view-mode == "lock" ? root.lock-popup-height : root.unlock-popup-height;
+    min-width: 480px;
+    min-height: 230px;
     background: Theme.bg;
 
     // View router: "master" | "lock" | "unlock" | "dashboard"
@@ -64,6 +62,8 @@ export component MainWindow inherits Window {
 
     // Unlock popup state
     in-out property <bool> unlock-with-recovery: false;
+    in-out property <int> item-auto-lock-index: 0;
+    in-out property <string> item-auto-lock-custom: "120";
 
     // Dashboard state
     in-out property <[RecordRow]> records: [];
@@ -193,31 +193,39 @@ export component MainWindow inherits Window {
         }
 
 
-        // MASTER PASSWORD GATE
-        if root.view-mode == "master": VfCard {
-            vertical-stretch: 0;
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text {
-                    text: "Enter your Master Password to unlock the management database.";
-                    color: Theme.text;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                LineEdit {
-                    height: 36px;
-                    input-type: InputType.password;
-                    placeholder-text: "Master Password";
-                    text <=> root.master-password-input;
-                    accepted => { root.unlock-master(root.master-password-input); }
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    VfButton {
-                        text: "Unlock Panel";
-                        primary: true;
-                        clicked => { root.unlock-master(root.master-password-input); }
+        // MASTER PASSWORD GATE (centered inside the dashboard frame so unlock needs zero window resize)
+        if root.view-mode == "master": VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                VfCard {
+                    width: 440px;
+                    vertical-stretch: 0;
+                    VerticalLayout {
+                        padding: 22px;
+                        spacing: 12px;
+                        Text {
+                            text: "Enter your Master Password to unlock the management database.";
+                            color: Theme.text;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        LineEdit {
+                            height: 36px;
+                            input-type: InputType.password;
+                            placeholder-text: "Master Password";
+                            text <=> root.master-password-input;
+                            accepted => { root.unlock-master(root.master-password-input); }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            VfButton {
+                                text: "Unlock Panel";
+                                primary: true;
+                                clicked => { root.unlock-master(root.master-password-input); }
+                            }
+                        }
                     }
                 }
             }
@@ -318,6 +326,10 @@ export component MainWindow inherits Window {
                     text: "Obfuscate .vfg filename with random hex ID";
                     checked <=> root.obfuscate-names;
                 }
+                VfAutoLockRow {
+                    selected-index <=> root.item-auto-lock-index;
+                    custom-secs <=> root.item-auto-lock-custom;
+                }
                 if root.recovery-key-output != "": Rectangle {
                     background: Theme.surface-alt;
                     border-color: Theme.warning;
@@ -409,6 +421,10 @@ export component MainWindow inherits Window {
                             root.submit-unlock();
                         }
                     }
+                }
+                VfAutoLockRow {
+                    selected-index <=> root.item-auto-lock-index;
+                    custom-secs <=> root.item-auto-lock-custom;
                 }
                 if root.is-busy: VfProgressBar {
                     value: root.progress-value;

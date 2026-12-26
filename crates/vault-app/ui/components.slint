@@ -1,3 +1,5 @@
+import { ComboBox, LineEdit } from "std-widgets.slint";
+
 export global Theme {
     out property <color> bg: #0b1120;
     out property <color> surface: #131c2e;
@@ -162,5 +164,37 @@ export component VfProgressBar inherits VerticalLayout {
         text: root.label;
         color: Theme.muted;
         font-size: 11px;
+    }
+}
+
+export component VfAutoLockRow inherits HorizontalLayout {
+    in-out property <int> selected-index: 0;
+    in-out property <string> custom-secs: "120";
+
+    spacing: 8px;
+    Text {
+        text: "Auto-lock:";
+        color: Theme.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    ComboBox {
+        height: 34px;
+        horizontal-stretch: 1;
+        model: [
+            "Use default / profile",
+            "Never (off)",
+            "1 minute (60s)",
+            "5 minutes (300s)",
+            "15 minutes (900s)",
+            "Custom (seconds)",
+        ];
+        current-index <=> root.selected-index;
+    }
+    if root.selected-index == 5: LineEdit {
+        height: 34px;
+        width: 82px;
+        placeholder-text: "Secs";
+        text <=> root.custom-secs;
     }
 }

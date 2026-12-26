@@ -6,9 +6,9 @@ use vault_core::crypto::random_bytes;
 use vault_core::engine::unlock_vault_with_options;
 use vault_core::format::VAULT_EXTENSION;
 use vault_core::{
-    ItemKind, KdfParams, LockMode, LockOptions, ProgressTracker, UnlockSecret, is_sealed_stub,
-    is_vault_file, lock_bundle, lock_path, lock_sealed_path, peek_sealed_storage_dir,
-    unlock_sealed_path,
+    ItemKind, KdfParams, LockMode, LockOptions, ProgressTracker, SealedLockOutput, UnlockSecret,
+    is_drive_root, is_sealed_stub, is_vault_file, lock_bundle, lock_drive_root, lock_path,
+    lock_sealed_path, peek_sealed_storage_dir, unlock_sealed_path,
 };
 use vault_db::{
     HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, PasswordProfile, VaultRecord,
@@ -32,6 +32,7 @@ pub struct LockRequest<'a> {
     pub bundle_multi: bool,
     pub hide_mode: HideMode,
     pub obfuscate_name: bool,
+    pub auto_lock_secs: Option<u64>,
 }
 
 pub struct LockJob {
@@ -61,12 +62,14 @@ pub struct UnlockJob {
     pub secret: Zeroizing<String>,
     pub use_recovery: bool,
     pub progress: Arc<ProgressTracker>,
+    pub auto_lock_secs: Option<u64>,
 }
 
 pub struct UnlockJobOutcome {
     pub message: String,
     pub vault_path: PathBuf,
     pub restored_path: PathBuf,
+    pub auto_lock_secs: Option<u64>,
 }
 
 pub struct SettingsUpdate<'a> {
@@ -86,6 +89,7 @@ pub struct LastLockDefaults {
     pub hide_mode: HideMode,
     pub obfuscate_name: bool,
     pub create_recovery: bool,
+    pub auto_lock_secs: Option<u64>,
 }
 
 struct ResolvedLockSecret {
@@ -169,7 +173,7 @@ impl AppController {
             skipped_already_locked: skipped,
             secret,
             profile_id,
-            auto_lock_secs,
+            auto_lock_secs: req.auto_lock_secs.or(auto_lock_secs),
             mode: req.mode,
             create_recovery: req.create_recovery,
             bundle_multi: req.bundle_multi,
@@ -204,6 +208,7 @@ impl AppController {
         &self,
         secret_text: &str,
         use_recovery: bool,
+        auto_lock_secs: Option<u64>,
     ) -> Result<UnlockJob, String> {
         let vault_path = self
             .pending_unlock_path
@@ -217,6 +222,7 @@ impl AppController {
             secret: Zeroizing::new(secret_text.to_owned()),
             use_recovery,
             progress: ProgressTracker::new(),
+            auto_lock_secs,
         })
     }
 
@@ -228,6 +234,7 @@ impl AppController {
                 .find(|r| r.vault_path == outcome.vault_path)
                 .map(|r| r.id.clone());
             if let Some(id) = matching_id {
+                let _ = store.set_record_auto_lock(&id, outcome.auto_lock_secs);
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
             }
@@ -492,6 +499,17 @@ impl AppController {
         !paths.is_empty() && paths.iter().all(|p| is_vault_file(p))
     }
 
+    pub fn preferred_unlock_auto_lock(&self) -> Option<u64> {
+        let path = self.pending_unlock_path.as_ref()?;
+        let store = self.store.as_ref()?;
+        store
+            .records()
+            .iter()
+            .rev()
+            .find(|r| &r.vault_path == path)
+            .and_then(|r| r.auto_lock_secs)
+    }
+
     pub fn preferred_lock_defaults(&self) -> Option<LastLockDefaults> {
         let first = self.pending_lock_paths.first()?;
         let store = self.store.as_ref()?;
@@ -511,6 +529,7 @@ impl AppController {
             hide_mode: rec.hide_mode,
             obfuscate_name: rec.obfuscate_name,
             create_recovery: rec.create_recovery,
+            auto_lock_secs: rec.auto_lock_secs,
         })
     }
 
@@ -571,6 +590,9 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         quick_header_bytes: job.quick_header_bytes,
     };
 
+    if job.paths.iter().any(|p| is_drive_root(p)) && job.mode == LockMode::FullStream {
+        return Err("Whole-drive locking requires Quick Vault or Shield Lock (Full AES needs 2x drive space).".to_owned());
+    }
     if job.mode == LockMode::FullStream
         && (job.bundle_multi || job.paths.iter().any(|p| p.is_dir()))
     {
@@ -635,14 +657,29 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
 
     let count = job.paths.len();
     for src in job.paths {
-        let parent = src.parent().unwrap_or_else(|| Path::new("."));
-        let stem = src
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("locked_item")
-            .to_owned();
+        let drive_mode = is_drive_root(&src);
+        let parent = if drive_mode {
+            src.as_path()
+        } else {
+            src.parent().unwrap_or_else(|| Path::new("."))
+        };
+        let stem = if drive_mode {
+            "Drive".to_owned()
+        } else {
+            src.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("locked_item")
+                .to_owned()
+        };
+        let display_name = if drive_mode {
+            format!("Drive ({})", src.display())
+        } else {
+            stem.clone()
+        };
         let is_dir = src.is_dir();
-        let kind = if is_dir {
+        let kind = if drive_mode {
+            ItemKind::Bundle
+        } else if is_dir {
             ItemKind::Directory
         } else {
             ItemKind::File
@@ -655,15 +692,14 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             job.obfuscate_name,
         )?;
 
-        let use_sealed =
-            job.mode == LockMode::ShieldAcl || (job.mode == LockMode::QuickHeader && is_dir);
-        let res = if use_sealed {
+        let res = if drive_mode {
+            let sealed = lock_drive_root(&src, &vault_path, &opts, Some(&job.progress))
+                .map_err(|e| e.to_string())?;
+            protect_sealed_output(platform.as_ref(), sealed)
+        } else if job.mode == LockMode::ShieldAcl || (job.mode == LockMode::QuickHeader && is_dir) {
             let sealed = lock_sealed_path(&src, &vault_path, &opts, Some(&job.progress))
                 .map_err(|e| e.to_string())?;
-            let _ = platform.set_hidden_flags(&sealed.stealth_root, true, true);
-            let _ = platform.set_hidden_flags(&sealed.storage_dir, true, true);
-            let _ = platform.set_access_denied(&sealed.storage_dir, true);
-            sealed.lock_result
+            protect_sealed_output(platform.as_ref(), sealed)
         } else if job.mode == LockMode::FullStream && !is_dir {
             vault_core::inplace_full::lock_file_in_place(
                 &src,
@@ -681,7 +717,7 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         last_recovery = res.recovery_key.or(last_recovery);
         new_records.push((
             NewRecord {
-                display_name: stem,
+                display_name,
                 item_kind: kind,
                 lock_mode: job.mode,
                 original_path: src,
@@ -746,6 +782,7 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         message: format!("Unlocked to {}", unlocked.restored_path.display()),
         vault_path: job.vault_path,
         restored_path: unlocked.restored_path,
+        auto_lock_secs: job.auto_lock_secs,
     })
 }
 
@@ -808,6 +845,16 @@ fn target_vault_path(
         stem.to_owned()
     };
     Ok(unique_vault_path(&dir, &chosen_stem))
+}
+
+fn protect_sealed_output(
+    platform: &dyn PlatformAdapter,
+    sealed: SealedLockOutput,
+) -> vault_core::LockResult {
+    let _ = platform.set_hidden_flags(&sealed.stealth_root, true, true);
+    let _ = platform.set_hidden_flags(&sealed.storage_dir, true, true);
+    let _ = platform.set_access_denied(&sealed.storage_dir, true);
+    sealed.lock_result
 }
 
 fn apply_hide_mode(platform: &dyn PlatformAdapter, path: &Path, hide_mode: HideMode) {

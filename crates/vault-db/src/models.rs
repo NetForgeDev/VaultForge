@@ -151,10 +151,65 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn effective_auto_lock_secs(&self, record: &VaultRecord) -> Option<u64> {
-        if !self.auto_lock_enabled {
-            return None;
+        match record.auto_lock_secs {
+            Some(0) => None,
+            Some(secs) => Some(secs),
+            None if self.auto_lock_enabled && self.default_auto_lock_secs > 0 => {
+                Some(self.default_auto_lock_secs)
+            }
+            None => None,
         }
-        record.auto_lock_secs.or(Some(self.default_auto_lock_secs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_record(auto_lock_secs: Option<u64>) -> VaultRecord {
+        VaultRecord {
+            id: "1".to_owned(),
+            display_name: "a".to_owned(),
+            item_kind: ItemKind::File,
+            lock_mode: LockMode::FullStream,
+            original_path: PathBuf::from("a"),
+            vault_path: PathBuf::from("a.vfg"),
+            profile_id: None,
+            state: ItemState::Unlocked,
+            auto_lock_secs,
+            unlocked_at_unix: None,
+            updated_at_unix: 0,
+            hide_mode: HideMode::None,
+            obfuscate_name: false,
+            create_recovery: true,
+        }
+    }
+
+    #[test]
+    fn effective_auto_lock_respects_per_item_overrides() {
+        let mut settings = AppSettings::default();
+        assert_eq!(
+            settings.effective_auto_lock_secs(&sample_record(None)),
+            None
+        );
+        assert_eq!(
+            settings.effective_auto_lock_secs(&sample_record(Some(45))),
+            Some(45)
+        );
+
+        settings.auto_lock_enabled = true;
+        assert_eq!(
+            settings.effective_auto_lock_secs(&sample_record(None)),
+            Some(DEFAULT_AUTO_LOCK_SECS)
+        );
+        assert_eq!(
+            settings.effective_auto_lock_secs(&sample_record(Some(0))),
+            None
+        );
+        assert_eq!(
+            settings.effective_auto_lock_secs(&sample_record(Some(90))),
+            Some(90)
+        );
     }
 }
 

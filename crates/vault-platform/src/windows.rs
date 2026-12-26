@@ -19,6 +19,7 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE_NAME: &str = "VaultForgeAgent";
 const FILE_MENU_KEY: &str = r"Software\Classes\*\shell\VaultForge";
 const DIR_MENU_KEY: &str = r"Software\Classes\Directory\shell\VaultForge";
+const DRIVE_MENU_KEY: &str = r"Software\Classes\Drive\shell\VaultForge";
 
 pub struct WindowsAdapter;
 
@@ -62,6 +63,7 @@ impl PlatformAdapter for WindowsAdapter {
 
         register_context_menu(&hkcu, FILE_MENU_KEY, &exe, &app_icon)?;
         register_context_menu(&hkcu, DIR_MENU_KEY, &exe, &app_icon)?;
+        register_context_menu(&hkcu, DRIVE_MENU_KEY, &exe, &app_icon)?;
 
         self.notify_shell_changed();
         Ok(())
@@ -74,6 +76,7 @@ impl PlatformAdapter for WindowsAdapter {
         delete_tree_if_exists(&hkcu, &format!(r"Software\Classes\{PROG_ID}"))?;
         delete_tree_if_exists(&hkcu, FILE_MENU_KEY)?;
         delete_tree_if_exists(&hkcu, DIR_MENU_KEY)?;
+        delete_tree_if_exists(&hkcu, DRIVE_MENU_KEY)?;
         self.notify_shell_changed();
         Ok(())
     }

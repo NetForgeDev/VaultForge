@@ -1,0 +1,375 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use slint::{
+    ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, TimerMode,
+    VecModel,
+};
+use vault_core::{LockMode, ProgressTracker};
+use vault_db::{HideMode, ItemState};
+
+use crate::app_state::AppController;
+use crate::ui::{MainWindow, ProfileRow, RecordRow};
+use crate::updater;
+
+#[derive(Clone)]
+pub(crate) struct UiContext {
+    pub state: Rc<RefCell<AppController>>,
+    pub pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>>,
+    pub active_progress: Arc<Mutex<Option<Arc<ProgressTracker>>>>,
+    pub status_timer: Rc<Timer>,
+}
+
+pub(crate) fn open_lock_view(
+    window: &MainWindow,
+    state: &Rc<RefCell<AppController>>,
+    timer: &Timer,
+    paths: Vec<PathBuf>,
+) {
+    state.borrow_mut().pending_lock_paths = paths;
+    state.borrow_mut().pending_unlock_path = None;
+    window.set_recovery_key_output("".into());
+    window.set_password_input("".into());
+    window.set_view_mode("lock".into());
+    set_status(window, timer, "", false);
+    refresh_ui(window, &state.borrow());
+    resize_and_center(window, &state.borrow(), "lock");
+}
+
+pub(crate) fn open_unlock_view(
+    window: &MainWindow,
+    state: &Rc<RefCell<AppController>>,
+    timer: &Timer,
+    path: PathBuf,
+) {
+    state.borrow_mut().pending_unlock_path = Some(path);
+    window.set_recovery_key_output("".into());
+    window.set_password_input("".into());
+    window.set_view_mode("unlock".into());
+    set_status(window, timer, "", false);
+    refresh_ui(window, &state.borrow());
+    resize_and_center(window, &state.borrow(), "unlock");
+}
+
+pub(crate) fn spawn_job_with_progress<T, W, C>(
+    window: &MainWindow,
+    ctx: &UiContext,
+    tracker: Arc<ProgressTracker>,
+    initial_label: &str,
+    worker: W,
+    on_done: C,
+) where
+    T: Send + 'static,
+    W: FnOnce() -> Result<T, String> + Send + 'static,
+    C: FnOnce(&MainWindow, &Rc<RefCell<AppController>>, &Timer, Result<T, String>) + 'static,
+{
+    if let Ok(mut slot) = ctx.active_progress.lock() {
+        *slot = Some(Arc::clone(&tracker));
+    }
+
+    window.set_is_busy(true);
+    window.set_progress_value(0.0);
+    window.set_progress_label(initial_label.into());
+    sync_popup_height(window);
+    set_status(window, &ctx.status_timer, "", false);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(worker());
+    });
+
+    let poll_timer = Rc::new(Timer::default());
+    let poll_ref = Rc::clone(&poll_timer);
+    let weak_poll = window.as_weak();
+    let st_done = Rc::clone(&ctx.state);
+    let timer_done = Rc::clone(&ctx.status_timer);
+    let prog_done = Arc::clone(&ctx.active_progress);
+    let mut on_done = Some(on_done);
+
+    poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+        if let Some(win) = weak_poll.upgrade() {
+            update_progress_ui(&win, &tracker);
+        }
+        let Ok(outcome) = rx.try_recv() else {
+            return;
+        };
+        poll_ref.stop();
+        if let Ok(mut slot) = prog_done.lock() {
+            *slot = None;
+        }
+        let Some(win) = weak_poll.upgrade() else {
+            return;
+        };
+        win.set_is_busy(false);
+        win.set_progress_value(0.0);
+        win.set_progress_label("".into());
+        if let Some(cb) = on_done.take() {
+            cb(&win, &st_done, &timer_done, outcome);
+        }
+        refresh_ui(&win, &st_done.borrow());
+        sync_popup_height(&win);
+    });
+}
+
+pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker) {
+    let files_total = tracker.files_total.load(Ordering::Relaxed);
+    let files_done = tracker.files_done.load(Ordering::Relaxed);
+    let bytes_total = tracker.bytes_total.load(Ordering::Relaxed);
+    let bytes_done = tracker.bytes_done.load(Ordering::Relaxed);
+
+    if files_total <= 1 && bytes_total > 0 {
+        let ratio = (bytes_done as f64 / bytes_total as f64).clamp(0.0, 1.0) as f32;
+        window.set_progress_value(ratio);
+        let done_mb = bytes_done as f64 / (1024.0 * 1024.0);
+        let total_mb = bytes_total as f64 / (1024.0 * 1024.0);
+        window.set_progress_label(
+            format!("{done_mb:.1} / {total_mb:.1} MB ({:.0}%)", ratio * 100.0).into(),
+        );
+    } else if files_total > 0 {
+        let ratio = (files_done as f32 / files_total as f32).clamp(0.0, 1.0);
+        window.set_progress_value(ratio);
+        window.set_progress_label(
+            format!("{files_done} / {files_total} files ({:.0}%)", ratio * 100.0).into(),
+        );
+    }
+}
+
+pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
+    if !ctrl.pending_lock_paths.is_empty() {
+        let count = ctrl.pending_lock_paths.len();
+        window.set_multi_select(count > 1);
+        let summary = if count == 1 {
+            format!("Target: {}", ctrl.pending_lock_paths[0].display())
+        } else {
+            format!("{count} items selected")
+        };
+        window.set_target_summary(summary.into());
+    } else if let Some(path) = &ctrl.pending_unlock_path {
+        window.set_target_summary(format!("Container: {}", path.display()).into());
+    }
+
+    let Some(store) = ctrl.store.as_ref() else {
+        return;
+    };
+
+    let settings = store.settings();
+    let mode_idx = lock_mode_to_index(settings.default_lock_mode);
+    window.set_auto_lock_enabled(settings.auto_lock_enabled);
+    window.set_default_timeout_text(settings.default_auto_lock_secs.to_string().into());
+    window.set_default_lock_mode_index(mode_idx);
+    window.set_lock_mode_index(mode_idx);
+    window.set_create_recovery(settings.default_create_recovery_key);
+    window.set_has_master_password(store.has_master_password());
+    window.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
+    window.set_obfuscate_names(settings.obfuscate_vault_names);
+    window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
+    window.set_check_updates_startup(settings.check_updates_on_startup);
+    window.set_auto_close_after_action(settings.auto_close_after_action);
+
+    let mut profile_names = vec![SharedString::from("Custom password")];
+    let profile_rows: Vec<ProfileRow> = store
+        .profiles()
+        .iter()
+        .map(|p| {
+            profile_names.push(SharedString::from(p.name.as_str()));
+            let cache_label = AppController::profile_secret_label(p);
+            let timeout_label = p
+                .auto_lock_secs
+                .map(|s| format!("{s}s"))
+                .unwrap_or_else(|| "default".to_owned());
+            ProfileRow {
+                id: p.id.as_str().into(),
+                name: p.name.as_str().into(),
+                details: format!("secret: {cache_label} | auto-lock: {timeout_label}").into(),
+                has_secret: p.cached_secret.is_some(),
+            }
+        })
+        .collect();
+    // Set ComboBox model before selecting index so Slint does not reset current-index to 0.
+    window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(profile_names))));
+    window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
+
+    if !ctrl.pending_lock_paths.is_empty() {
+        if let Some(defaults) = ctrl.preferred_lock_defaults() {
+            window.set_selected_profile_index(defaults.profile_index.unwrap_or(0) as i32);
+            window.set_lock_mode_index(lock_mode_to_index(defaults.mode));
+            window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
+            window.set_obfuscate_names(defaults.obfuscate_name);
+            window.set_create_recovery(defaults.create_recovery);
+            apply_auto_lock_to_ui(window, defaults.auto_lock_secs);
+        } else {
+            window.set_selected_profile_index(0);
+            apply_auto_lock_to_ui(window, None);
+        }
+    } else if ctrl.pending_unlock_path.is_some() {
+        apply_auto_lock_to_ui(window, ctrl.preferred_unlock_auto_lock());
+    }
+
+    let record_rows: Vec<RecordRow> = store
+        .records()
+        .iter()
+        .map(|r| RecordRow {
+            id: r.id.as_str().into(),
+            name: r.display_name.as_str().into(),
+            meta: format!(
+                "{:?} | {:?} | {}",
+                r.item_kind,
+                r.lock_mode,
+                r.vault_path.display()
+            )
+            .into(),
+            status: AppController::record_status(r).into(),
+            is_locked: r.state == ItemState::Locked,
+            has_recovery: AppController::record_has_recovery_key(&r.id),
+        })
+        .collect();
+    window.set_records(ModelRc::from(Rc::new(VecModel::from(record_rows))));
+}
+
+pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
+    timer.stop();
+    window.set_status_text(msg.into());
+    window.set_is_error(is_error);
+
+    if !msg.is_empty() {
+        let weak = window.as_weak();
+        let delay = Duration::from_secs(if is_error { 9 } else { 5 });
+        timer.start(TimerMode::SingleShot, delay, move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_status_text("".into());
+            }
+        });
+    }
+}
+
+pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
+    let delay = Duration::from_secs(if is_error { 9 } else { 5 });
+    Timer::single_shot(delay, move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_status_text("".into());
+        }
+    });
+}
+
+pub(crate) fn popup_dimensions(window: &MainWindow, view: &str) -> (f32, f32) {
+    match view {
+        "dashboard" | "master" => (780.0, 580.0),
+        "lock" => {
+            let h = 536.0
+                + if window.get_multi_select() { 30.0 } else { 0.0 }
+                + if !window.get_recovery_key_output().is_empty() {
+                    86.0
+                } else {
+                    0.0
+                }
+                + if window.get_is_busy() { 44.0 } else { 0.0 };
+            (540.0, h)
+        }
+        "unlock" => (500.0, 280.0 + if window.get_is_busy() { 44.0 } else { 0.0 }),
+        _ => (500.0, 280.0),
+    }
+}
+
+pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
+    let (logical_w, logical_h) = popup_dimensions(window, view);
+    let handle = window.window();
+    let scale = handle.scale_factor().max(1.0);
+    let win_w = (logical_w * scale) as u32;
+    let win_h = (logical_h * scale) as u32;
+    handle.set_size(PhysicalSize::new(win_w, win_h));
+
+    if let Some((screen_w, screen_h)) = ctrl.primary_screen_size() {
+        let x = screen_w.saturating_sub(win_w) / 2;
+        let y = screen_h.saturating_sub(win_h) / 2;
+        handle.set_position(PhysicalPosition::new(x as i32, y as i32));
+    }
+}
+
+pub(crate) fn sync_popup_height(window: &MainWindow) {
+    let view = window.get_view_mode();
+    if view == "dashboard" || view == "master" {
+        return;
+    }
+    let (logical_w, logical_h) = popup_dimensions(window, view.as_str());
+    let handle = window.window();
+    let scale = handle.scale_factor().max(1.0);
+    handle.set_size(PhysicalSize::new(
+        (logical_w * scale) as u32,
+        (logical_h * scale) as u32,
+    ));
+}
+
+pub(crate) fn lock_mode_from_index(idx: i32) -> LockMode {
+    match idx {
+        1 => LockMode::QuickHeader,
+        2 => LockMode::ShieldAcl,
+        _ => LockMode::FullStream,
+    }
+}
+
+pub(crate) fn lock_mode_to_index(mode: LockMode) -> i32 {
+    match mode {
+        LockMode::FullStream => 0,
+        LockMode::QuickHeader => 1,
+        LockMode::ShieldAcl => 2,
+    }
+}
+
+pub(crate) fn hide_mode_from_index(idx: i32) -> HideMode {
+    match idx {
+        1 => HideMode::Hidden,
+        2 => HideMode::SuperHidden,
+        3 => HideMode::Stealth,
+        _ => HideMode::None,
+    }
+}
+
+pub(crate) fn hide_mode_to_index(mode: HideMode) -> i32 {
+    match mode {
+        HideMode::None => 0,
+        HideMode::Hidden => 1,
+        HideMode::SuperHidden => 2,
+        HideMode::Stealth => 3,
+    }
+}
+
+pub(crate) fn auto_lock_from_ui(window: &MainWindow) -> Result<Option<u64>, String> {
+    match window.get_item_auto_lock_index() {
+        0 => Ok(None),
+        1 => Ok(Some(0)),
+        2 => Ok(Some(60)),
+        3 => Ok(Some(300)),
+        4 => Ok(Some(900)),
+        _ => {
+            let secs = window
+                .get_item_auto_lock_custom()
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "Custom auto-lock must be a positive number of seconds.".to_owned())?;
+            if secs == 0 {
+                return Err(
+                    "Use 'Never (off)' to disable auto-lock, or enter >= 1 second.".to_owned(),
+                );
+            }
+            Ok(Some(secs))
+        }
+    }
+}
+
+pub(crate) fn apply_auto_lock_to_ui(window: &MainWindow, secs: Option<u64>) {
+    match secs {
+        None => window.set_item_auto_lock_index(0),
+        Some(0) => window.set_item_auto_lock_index(1),
+        Some(60) => window.set_item_auto_lock_index(2),
+        Some(300) => window.set_item_auto_lock_index(3),
+        Some(900) => window.set_item_auto_lock_index(4),
+        Some(custom) => {
+            window.set_item_auto_lock_index(5);
+            window.set_item_auto_lock_custom(custom.to_string().into());
+        }
+    }
+}

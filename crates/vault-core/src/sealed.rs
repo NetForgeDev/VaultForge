@@ -56,6 +56,8 @@ struct SealedManifest {
     meta: SecretMetadata,
     store_id: String,
     files: Vec<SealedFileEntry>,
+    #[serde(default)]
+    drive_root: bool,
 }
 
 pub struct SealedLockOutput {
@@ -104,57 +106,24 @@ pub fn lock_sealed_path(
 
     let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
     let stream_nonce_prefix = random_bytes::<8>()?;
-    let mut sealed_files = Vec::new();
-
-    if opts.mode == LockMode::QuickHeader {
-        let targets = collect_files(&data_path)?;
-        if let Some(p) = progress {
-            p.files_total.store(targets.len() as u64, Ordering::Relaxed);
-            let total_head: u64 = targets
-                .iter()
-                .map(|(_, len)| (*len).min(opts.quick_header_bytes))
-                .sum();
-            p.bytes_total.store(total_head, Ordering::Relaxed);
-        }
-
-        for (idx, (rel_path, file_len)) in targets.into_iter().enumerate() {
-            if progress.is_some_and(ProgressTracker::is_cancelled) {
-                rollback_headers(&data_path, &dek, &stream_nonce_prefix, &sealed_files);
+    let sealed_files = if opts.mode == LockMode::QuickHeader {
+        match seal_headers_in_dir(
+            &data_path,
+            &dek,
+            &stream_nonce_prefix,
+            opts.quick_header_bytes,
+            progress,
+        ) {
+            Ok(files) => files,
+            Err(err) => {
                 let _ = fs::rename(&data_path, source);
                 let _ = fs::remove_dir_all(&storage_dir);
-                return Err(VaultError::Cancelled);
-            }
-
-            let file_index = u32::try_from(idx).map_err(|_| VaultError::ChunkCounterOverflow)?;
-            let full_path = data_path.join(&rel_path);
-            let head_len = file_len.min(opts.quick_header_bytes) as usize;
-            let tag = match seal_file_header(
-                &full_path,
-                head_len,
-                &dek,
-                &stream_nonce_prefix,
-                file_index,
-            ) {
-                Ok(t) => t,
-                Err(err) => {
-                    rollback_headers(&data_path, &dek, &stream_nonce_prefix, &sealed_files);
-                    let _ = fs::rename(&data_path, source);
-                    let _ = fs::remove_dir_all(&storage_dir);
-                    return Err(err);
-                }
-            };
-            sealed_files.push(SealedFileEntry {
-                rel_path,
-                head_len,
-                tag,
-                file_index,
-            });
-            if let Some(p) = progress {
-                p.files_done.fetch_add(1, Ordering::Relaxed);
-                p.bytes_done.fetch_add(head_len as u64, Ordering::Relaxed);
+                return Err(err);
             }
         }
-    }
+    } else {
+        Vec::new()
+    };
 
     let created_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -174,6 +143,7 @@ pub fn lock_sealed_path(
         },
         store_id,
         files: sealed_files,
+        drive_root: false,
     };
 
     let write_res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -260,9 +230,24 @@ pub fn unlock_sealed_path(
     }
 
     fs::create_dir_all(dest_dir)?;
-    let safe_name = validate_rel_path(&manifest.meta.original_name)?;
-    let restored_path = crate::engine::unique_restored_path(dest_dir, &safe_name.to_string_lossy());
-    fs::rename(&data_path, &restored_path)?;
+    let restored_path = if manifest.drive_root {
+        for entry in fs::read_dir(&data_path)? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| VaultError::InvalidFormat)?;
+            let target = crate::engine::unique_restored_path(dest_dir, &name);
+            fs::rename(entry.path(), target)?;
+        }
+        let _ = fs::remove_dir_all(&data_path);
+        dest_dir.to_path_buf()
+    } else {
+        let safe_name = validate_rel_path(&manifest.meta.original_name)?;
+        let target = crate::engine::unique_restored_path(dest_dir, &safe_name.to_string_lossy());
+        fs::rename(&data_path, &target)?;
+        target
+    };
     let _ = fs::remove_dir_all(&storage_dir);
     // Clean up `.vaultforge-data` when no sealed containers remain on this folder.
     let _ = fs::remove_dir(&stealth_root);
@@ -272,6 +257,230 @@ pub fn unlock_sealed_path(
         restored_path,
         metadata: manifest.meta,
     })
+}
+
+pub fn is_drive_root(path: &Path) -> bool {
+    path.is_dir() && path.parent().is_none()
+}
+
+pub fn is_os_drive(path: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let norm = |p: &Path| -> Option<String> {
+            let s = p.to_string_lossy();
+            let trimmed = s.trim_start_matches(r"\\?\");
+            let bytes = trimmed.as_bytes();
+            if bytes.len() >= 2 && bytes[1] == b':' {
+                Some(trimmed[..2].to_ascii_uppercase())
+            } else {
+                None
+            }
+        };
+        let Some(target_drive) = norm(path) else {
+            return false;
+        };
+        let sys_drive = std::env::var_os("SystemDrive").and_then(|v| norm(Path::new(&v)));
+        let win_drive = std::env::var_os("WINDIR").and_then(|v| norm(Path::new(&v)));
+        sys_drive.as_ref() == Some(&target_drive) || win_drive.as_ref() == Some(&target_drive)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path == Path::new("/")
+    }
+}
+
+pub fn lock_drive_root(
+    drive_root: &Path,
+    vault_path: &Path,
+    opts: &LockOptions<'_>,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<SealedLockOutput> {
+    if is_os_drive(drive_root) {
+        return Err(VaultError::InvalidPath(
+            "refusing to lock the operating system drive".to_owned(),
+        ));
+    }
+    lock_drive_contents(drive_root, vault_path, opts, progress)
+}
+
+fn lock_drive_contents(
+    drive_root: &Path,
+    vault_path: &Path,
+    opts: &LockOptions<'_>,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<SealedLockOutput> {
+    if !matches!(opts.mode, LockMode::QuickHeader | LockMode::ShieldAcl) {
+        return Err(VaultError::InvalidFormat);
+    }
+
+    let stealth_root = drive_root.join(SEALED_STORAGE_DIR);
+    let store_id = random_id()?;
+    let storage_dir = stealth_root.join(&store_id);
+    let data_path = storage_dir.join(DATA_SUBDIR);
+    fs::create_dir_all(&data_path)?;
+
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(drive_root)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if is_reserved_drive_entry(&src_path, &name) {
+            continue;
+        }
+        let dest = data_path.join(&name);
+        if let Err(err) = fs::rename(&src_path, &dest) {
+            for (orig, moved_path) in moved.into_iter().rev() {
+                let _ = fs::rename(moved_path, orig);
+            }
+            let _ = fs::remove_dir_all(&storage_dir);
+            return Err(VaultError::Io(err));
+        }
+        moved.push((src_path, dest));
+    }
+
+    if moved.is_empty() {
+        let _ = fs::remove_dir_all(&storage_dir);
+        return Err(VaultError::InvalidPath(
+            "no lockable files or folders found on this drive".to_owned(),
+        ));
+    }
+
+    let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+    let stream_nonce_prefix = random_bytes::<8>()?;
+    let sealed_files = if opts.mode == LockMode::QuickHeader {
+        match seal_headers_in_dir(
+            &data_path,
+            &dek,
+            &stream_nonce_prefix,
+            opts.quick_header_bytes,
+            progress,
+        ) {
+            Ok(files) => files,
+            Err(err) => {
+                for (orig, moved_path) in moved.into_iter().rev() {
+                    let _ = fs::rename(moved_path, orig);
+                }
+                let _ = fs::remove_dir_all(&storage_dir);
+                return Err(err);
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let created_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let manifest = SealedManifest {
+        meta: SecretMetadata {
+            original_name: "Drive".to_owned(),
+            item_kind: ItemKind::Bundle,
+            payload_size: 0,
+            created_at_unix,
+            vault_store_id: Some(store_id.clone()),
+        },
+        store_id,
+        files: sealed_files,
+        drive_root: true,
+    };
+
+    let write_res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
+    let Ok(recovery_key) = write_res else {
+        rollback_headers(&data_path, &dek, &stream_nonce_prefix, &manifest.files);
+        for (orig, moved_path) in moved.into_iter().rev() {
+            let _ = fs::rename(moved_path, orig);
+        }
+        let _ = fs::remove_dir_all(&storage_dir);
+        return Err(write_res.err().unwrap_or(VaultError::InvalidFormat));
+    };
+
+    Ok(SealedLockOutput {
+        lock_result: LockResult {
+            vault_path: vault_path.to_path_buf(),
+            recovery_key,
+        },
+        storage_dir,
+        stealth_root,
+    })
+}
+
+fn seal_headers_in_dir(
+    data_path: &Path,
+    dek: &[u8; KEY_LEN],
+    stream_nonce_prefix: &[u8; 8],
+    quick_header_bytes: u64,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<Vec<SealedFileEntry>> {
+    let targets = collect_files(data_path)?;
+    if let Some(p) = progress {
+        p.files_total.store(targets.len() as u64, Ordering::Relaxed);
+        let total_head: u64 = targets
+            .iter()
+            .map(|(_, len)| (*len).min(quick_header_bytes))
+            .sum();
+        p.bytes_total.store(total_head, Ordering::Relaxed);
+    }
+
+    let mut sealed_files = Vec::with_capacity(targets.len());
+    for (idx, (rel_path, file_len)) in targets.into_iter().enumerate() {
+        if progress.is_some_and(ProgressTracker::is_cancelled) {
+            rollback_headers(data_path, dek, stream_nonce_prefix, &sealed_files);
+            return Err(VaultError::Cancelled);
+        }
+        let file_index = u32::try_from(idx).map_err(|_| VaultError::ChunkCounterOverflow)?;
+        let full_path = data_path.join(&rel_path);
+        let head_len = file_len.min(quick_header_bytes) as usize;
+        let tag = match seal_file_header(&full_path, head_len, dek, stream_nonce_prefix, file_index)
+        {
+            Ok(t) => t,
+            Err(err) => {
+                rollback_headers(data_path, dek, stream_nonce_prefix, &sealed_files);
+                return Err(err);
+            }
+        };
+        sealed_files.push(SealedFileEntry {
+            rel_path,
+            head_len,
+            tag,
+            file_index,
+        });
+        if let Some(p) = progress {
+            p.files_done.fetch_add(1, Ordering::Relaxed);
+            p.bytes_done.fetch_add(head_len as u64, Ordering::Relaxed);
+        }
+    }
+    Ok(sealed_files)
+}
+
+fn is_reserved_drive_entry(path: &Path, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "system volume information"
+            | "$recycle.bin"
+            | "recovery"
+            | "config.msi"
+            | "pagefile.sys"
+            | "hiberfil.sys"
+            | "swapfile.sys"
+            | "dumpstack.log.tmp"
+            | "bootmgr"
+            | "bootnxt"
+            | ".vaultforge-data"
+    ) {
+        return true;
+    }
+    if lower.starts_with("vaultforge") && lower.ends_with(".exe") {
+        return true;
+    }
+    path.is_file() && crate::engine::is_vault_file(path)
 }
 
 fn write_stub_file(
@@ -547,6 +756,30 @@ mod tests {
             fs::read(unlocked.restored_path.join("doc.txt"))?,
             b"zero-copy shield"
         );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn drive_contents_skips_system_entries_and_restores_cleanly() -> VaultResult<()> {
+        let dir = temp_dir("drive")?;
+        fs::create_dir_all(dir.join("System Volume Information"))?;
+        fs::create_dir_all(dir.join("$RECYCLE.BIN"))?;
+        fs::create_dir_all(dir.join("Work"))?;
+        fs::write(dir.join("Work/notes.txt"), b"drive secret")?;
+        fs::write(dir.join("photo.jpg"), vec![9u8; 64])?;
+
+        let stub = dir.join("Drive.vfg");
+        lock_drive_contents(&dir, &stub, &opts(LockMode::QuickHeader), None)?;
+        assert!(dir.join("System Volume Information").exists());
+        assert!(dir.join("$RECYCLE.BIN").exists());
+        assert!(!dir.join("Work").exists());
+        assert!(!dir.join("photo.jpg").exists());
+        assert!(stub.exists());
+
+        unlock_sealed_path(&stub, &dir, UnlockSecret::Password("pw"), None)?;
+        assert_eq!(fs::read(dir.join("Work/notes.txt"))?, b"drive secret");
+        assert_eq!(fs::read(dir.join("photo.jpg"))?, vec![9u8; 64]);
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
