@@ -1,20 +1,16 @@
 pub mod monitor;
 
-use std::io::ErrorKind;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use monitor::{AgentState, PendingItem};
-use vault_ipc::{
-    EndpointKind, IpcError, IpcRequest, IpcResponse, IpcServer, endpoint_name, send_request,
-};
-use vault_platform::{PlatformAdapter, current_platform};
+use vault_ipc::{EndpointKind, IpcServer, endpoint_name};
+use vault_platform::current_platform;
 
-const IPC_POLL_INTERVAL: Duration = Duration::from_millis(200);
-const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
-const ACTIVITY_RESET_THRESHOLD: Duration = Duration::from_secs(5);
+const CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 const RELOCK_QUEUE_FILE: &str = "relock-queue.json";
 
 #[derive(serde::Deserialize)]
@@ -23,103 +19,57 @@ struct QueueEntry {
     timeout_secs: u64,
 }
 
-pub fn run_agent() {
+/// Runs the single-instance headless Auto-Lock loop, invoking `relock_fn` directly in-process.
+/// Exits automatically the moment `relock-queue.json` becomes empty (0 MB RAM when idle).
+pub fn run_agent_with<F>(relock_fn: F)
+where
+    F: Fn(&str) -> Result<(), String>,
+{
     let platform = current_platform();
     let Ok(paths) = platform.app_paths() else {
         return;
     };
 
+    // Bind only as a single-instance lock; if another agent is already alive, it polls the queue itself.
     let endpoint = endpoint_name(EndpointKind::Agent);
-    let server = match IpcServer::bind(&endpoint) {
-        Ok(server) => server,
-        Err(IpcError::Io(err))
-            if matches!(
-                err.kind(),
-                ErrorKind::AddrInUse | ErrorKind::PermissionDenied
-            ) =>
-        {
-            // Ask the existing agent instance to reload state, then exit quietly.
-            let _ = send_request(&endpoint, &IpcRequest::AgentReload);
-            return;
-        }
-        Err(_) => return,
+    let Ok(_single_instance_lock) = IpcServer::bind(&endpoint) else {
+        return;
     };
 
     let mut state = AgentState::new(load_pending_items(&paths.db_path));
     if state.is_empty() {
-        // Zero-RAM idle policy: exit immediately when nothing awaits auto-lock.
         return;
     }
 
-    run_loop(&server, platform.as_ref(), &paths.db_path, &mut state);
-}
-
-fn run_loop(
-    server: &IpcServer,
-    platform: &dyn PlatformAdapter,
-    db_path: &Path,
-    state: &mut AgentState,
-) {
-    let mut last_idle_check = Instant::now();
-
+    let log_path = paths.config_dir.join("agent.log");
     loop {
-        while let Ok(Some(stream)) = server.try_accept() {
-            let mut should_reload = false;
-            let mut should_exit = false;
-            let _ = IpcServer::handle_connection(stream, |req| match req {
-                IpcRequest::AgentPing => IpcResponse::Pong {
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                },
-                IpcRequest::AgentReload => {
-                    should_reload = true;
-                    IpcResponse::Ok
-                }
-                IpcRequest::AgentShutdown => {
-                    should_exit = true;
-                    IpcResponse::Ok
-                }
-                IpcRequest::EnqueuePaths { .. } => IpcResponse::Error {
-                    message: "agent does not accept collector paths".to_owned(),
-                },
-            });
-
-            if should_exit {
-                return;
-            }
-            if should_reload {
-                state.update_pending(load_pending_items(db_path));
-                if state.is_empty() {
-                    return;
+        if let Ok(idle) = platform.idle_duration() {
+            for record_id in state.collect_due(idle, Instant::now(), RETRY_COOLDOWN) {
+                match relock_fn(&record_id) {
+                    Ok(()) => append_log(
+                        &log_path,
+                        &format!("auto-relocked {record_id} (idle={}s)", idle.as_secs()),
+                    ),
+                    Err(err) => {
+                        append_log(&log_path, &format!("relock failed for {record_id}: {err}"))
+                    }
                 }
             }
         }
 
-        if last_idle_check.elapsed() >= IDLE_CHECK_INTERVAL {
-            last_idle_check = Instant::now();
-            // Self-heal if an IPC shutdown message was missed: exit immediately when queue is empty.
-            state.update_pending(load_pending_items(db_path));
-            if state.is_empty() {
-                return;
-            }
-            if let Ok(idle) = platform.idle_duration() {
-                for record_id in state.collect_due(idle, ACTIVITY_RESET_THRESHOLD) {
-                    spawn_relock(&record_id);
-                }
-            }
+        thread::sleep(CHECK_INTERVAL);
+        state.update_pending(load_pending_items(&paths.db_path));
+        if state.is_empty() {
+            return;
         }
-
-        thread::sleep(IPC_POLL_INTERVAL);
     }
 }
 
 fn load_pending_items(db_path: &Path) -> Vec<PendingItem> {
-    // Single source of truth: only items with an active entry in relock-queue.json
-    // have an ephemeral OS-keyring relock spec and can actually be auto-relocked.
     let Some(dir) = db_path.parent() else {
         return Vec::new();
     };
-    let queue_path = dir.join(RELOCK_QUEUE_FILE);
-    let Ok(bytes) = std::fs::read(&queue_path) else {
+    let Ok(bytes) = std::fs::read(dir.join(RELOCK_QUEUE_FILE)) else {
         return Vec::new();
     };
     let Ok(entries) = serde_json::from_slice::<Vec<QueueEntry>>(&bytes) else {
@@ -135,8 +85,21 @@ fn load_pending_items(db_path: &Path) -> Vec<PendingItem> {
         .collect()
 }
 
-fn spawn_relock(record_id: &str) {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).args(["--auto-relock", record_id]).spawn();
+fn append_log(path: &Path, message: &str) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Keep the diagnostic log bounded so it never grows indefinitely.
+    let truncate = std::fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut file) = opts.open(path) {
+        let _ = writeln!(file, "[{ts}] {message}");
     }
 }

@@ -51,10 +51,14 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
     window.on_switch_to_unlock(move || {
-        if let Some(w) = weak.upgrade()
-            && let Some(path) = st.borrow().pending_unlock_path.clone()
-        {
-            open_unlock_view(&w, &st, &timer, path);
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        // Drop the immutable RefCell borrow before open_unlock_view takes borrow_mut().
+        let path = st.borrow().pending_unlock_path.clone();
+        match path {
+            Some(p) => open_unlock_view(&w, &st, &timer, p),
+            None => set_status(&w, &timer, "No container path available to unlock.", true),
         }
     });
 
@@ -62,9 +66,11 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
     window.on_browse_lock_file(move || {
-        if let Some(w) = weak.upgrade()
-            && let Some(path) = st.borrow().pick_file("Select a file to lock", false)
-        {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let picked = st.borrow().pick_file("Select a file to lock", false);
+        if let Some(path) = picked {
             open_lock_view(&w, &st, &timer, vec![path]);
         }
     });
@@ -73,9 +79,11 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
     window.on_browse_lock_folder(move || {
-        if let Some(w) = weak.upgrade()
-            && let Some(path) = st.borrow().pick_folder("Select a folder to lock")
-        {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let picked = st.borrow().pick_folder("Select a folder to lock");
+        if let Some(path) = picked {
             open_lock_view(&w, &st, &timer, vec![path]);
         }
     });
@@ -84,11 +92,13 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
     window.on_browse_unlock_file(move || {
-        if let Some(w) = weak.upgrade()
-            && let Some(path) = st
-                .borrow()
-                .pick_file("Select a .vfg container to unlock", true)
-        {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let picked = st
+            .borrow()
+            .pick_file("Select a .vfg container to unlock", true);
+        if let Some(path) = picked {
             open_unlock_view(&w, &st, &timer, path);
         }
     });

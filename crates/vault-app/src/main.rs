@@ -47,7 +47,7 @@ fn main() {
     install_panic_logger();
     let action = parse_args(std::env::args().skip(1));
     if action == LaunchAction::Agent {
-        vault_agent::run_agent();
+        vault_agent::run_agent_with(relock::perform_auto_relock);
         return;
     }
 
@@ -70,7 +70,7 @@ fn main() {
             return;
         }
         LaunchAction::AutoRelock { record_id } => {
-            relock::perform_auto_relock(&record_id);
+            let _ = relock::perform_auto_relock(&record_id);
             return;
         }
         LaunchAction::Unlock { path } => {
@@ -125,6 +125,12 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
     window.set_is_portable(ctx.state.borrow().is_portable());
     refresh_ui(&window, &ctx.state.borrow());
+    // Position synchronously before run() so Windows never flashes the frame at top-left.
+    position_centered_estimate(
+        window.window(),
+        ctx.state.borrow().primary_screen_size(),
+        initial_view,
+    );
     resize_and_center(&window, &ctx.state.borrow(), initial_view);
     wire_callbacks(&window, &ctx);
     let weak_init = window.as_weak();
@@ -170,6 +176,11 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
         return false;
     };
     dialog.set_app_version(env!("CARGO_PKG_VERSION").into());
+    position_centered_estimate(
+        dialog.window(),
+        state.borrow().primary_screen_size(),
+        "master",
+    );
 
     let screen = state.borrow().primary_screen_size();
     let weak_center = dialog.as_weak();
@@ -234,6 +245,24 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
 
     let _ = dialog.run();
     unlocked.get()
+}
+
+fn position_centered_estimate(handle: &slint::Window, screen: Option<(u32, u32)>, view: &str) {
+    let Some((sw, sh)) = screen else {
+        return;
+    };
+    let (lw, lh) = match view {
+        "dashboard" => (780.0, 580.0),
+        "lock" => (540.0, 510.0),
+        "master" => (460.0, 195.0),
+        _ => (500.0, 265.0),
+    };
+    let scale = handle.scale_factor().max(1.0);
+    let ww = (lw * scale).round() as u32;
+    let wh = (lh * scale).round() as u32;
+    let x = sw.saturating_sub(ww) / 2;
+    let y = sh.saturating_sub(wh) / 2;
+    handle.set_position(slint::PhysicalPosition::new(x as i32, y as i32));
 }
 
 fn spawn_startup_update_check(

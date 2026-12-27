@@ -49,6 +49,7 @@ pub(crate) fn open_unlock_view(
     path: PathBuf,
 ) {
     state.borrow_mut().pending_unlock_path = Some(path);
+    state.borrow_mut().pending_lock_paths.clear();
     window.set_recovery_key_output("".into());
     window.set_password_input("".into());
     window.set_view_mode("unlock".into());

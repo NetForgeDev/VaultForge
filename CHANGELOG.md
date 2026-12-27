@@ -4,6 +4,16 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-27
+
+### Changed
+- **Radically simplified Auto-Lock agent (`vault-agent`):** Replaced the 3-process IPC reload/shutdown architecture with a single self-contained loop (`run_agent_with`) that polls `relock-queue.json` every 2 seconds, invokes `perform_auto_relock` directly in-process, retries failed relocks (e.g. open files) every 30 seconds instead of stalling forever, logs errors to `%APPDATA%\VaultForge\agent.log`, and exits automatically once the queue is empty (0 MB RAM).
+
+### Fixed
+- **`Switch to Unlock` and Dashboard file/folder pickers:** Fixed a `RefCell` `BorrowMutError` caused by holding `st.borrow()` across `if let` chains while calling `open_unlock_view` / `open_lock_view`.
+- **Top-left startup window flash:** Positioned windows synchronously at estimated screen center before `run()` so popups never flash at the top-left corner before centering.
+- Cleared `pending_lock_paths` inside `open_unlock_view` so the Unlock summary always shows the target container.
+
 ## [1.4.3] - 2026-12-27
 
 ### Fixed

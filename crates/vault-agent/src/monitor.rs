@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingItem {
@@ -10,20 +10,21 @@ pub struct PendingItem {
 #[derive(Debug, Default)]
 pub struct AgentState {
     pending: Vec<PendingItem>,
-    triggered: HashSet<String>,
+    last_attempt: HashMap<String, Instant>,
 }
 
 impl AgentState {
     pub fn new(items: Vec<PendingItem>) -> Self {
         Self {
             pending: items,
-            triggered: HashSet::new(),
+            last_attempt: HashMap::new(),
         }
     }
 
     pub fn update_pending(&mut self, items: Vec<PendingItem>) {
         let active: HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
-        self.triggered.retain(|id| active.contains(id.as_str()));
+        self.last_attempt
+            .retain(|id, _| active.contains(id.as_str()));
         self.pending = items;
     }
 
@@ -34,19 +35,20 @@ impl AgentState {
     pub fn collect_due(
         &mut self,
         idle: Duration,
-        activity_reset_threshold: Duration,
+        now: Instant,
+        retry_cooldown: Duration,
     ) -> Vec<String> {
-        if idle < activity_reset_threshold {
-            // User returned; allow retrying items that stayed unlocked (e.g. file in use).
-            self.triggered.clear();
-            return Vec::new();
-        }
-
         let mut due = Vec::new();
         for item in &self.pending {
-            if idle >= Duration::from_secs(item.timeout_secs)
-                && self.triggered.insert(item.id.clone())
-            {
+            if idle < Duration::from_secs(item.timeout_secs) {
+                continue;
+            }
+            let can_retry = self
+                .last_attempt
+                .get(&item.id)
+                .is_none_or(|prev| now.duration_since(*prev) >= retry_cooldown);
+            if can_retry {
+                self.last_attempt.insert(item.id.clone(), now);
                 due.push(item.id.clone());
             }
         }
@@ -59,7 +61,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn triggers_only_elapsed_items_once_until_activity() {
+    fn retries_after_cooldown_until_removed() {
         let mut state = AgentState::new(vec![
             PendingItem {
                 id: "short".to_owned(),
@@ -70,44 +72,43 @@ mod tests {
                 timeout_secs: 300,
             },
         ]);
-        let threshold = Duration::from_secs(5);
+        let t0 = Instant::now();
+        let cooldown = Duration::from_secs(30);
 
         assert!(
             state
-                .collect_due(Duration::from_secs(30), threshold)
+                .collect_due(Duration::from_secs(30), t0, cooldown)
                 .is_empty()
         );
         assert_eq!(
-            state.collect_due(Duration::from_secs(60), threshold),
+            state.collect_due(Duration::from_secs(60), t0, cooldown),
             vec!["short"]
         );
         assert!(
             state
-                .collect_due(Duration::from_secs(90), threshold)
+                .collect_due(
+                    Duration::from_secs(65),
+                    t0 + Duration::from_secs(10),
+                    cooldown
+                )
                 .is_empty()
         );
-
-        // User moves mouse: retry becomes eligible on the next idle cycle.
-        assert!(
-            state
-                .collect_due(Duration::from_secs(1), threshold)
-                .is_empty()
+        // After cooldown expires, still-pending item is retried automatically.
+        assert_eq!(
+            state.collect_due(
+                Duration::from_secs(90),
+                t0 + Duration::from_secs(31),
+                cooldown
+            ),
+            vec!["short"]
         );
         assert_eq!(
-            state.collect_due(Duration::from_secs(300), threshold),
-            vec!["short", "long"]
-        );
-    }
-
-    #[test]
-    fn update_pending_drops_removed_ids() {
-        let mut state = AgentState::new(vec![PendingItem {
-            id: "a".to_owned(),
-            timeout_secs: 10,
-        }]);
-        assert_eq!(
-            state.collect_due(Duration::from_secs(15), Duration::from_secs(2)),
-            vec!["a"]
+            state.collect_due(
+                Duration::from_secs(300),
+                t0 + Duration::from_secs(35),
+                cooldown
+            ),
+            vec!["long"]
         );
         state.update_pending(Vec::new());
         assert!(state.is_empty());

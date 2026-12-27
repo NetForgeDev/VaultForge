@@ -5,7 +5,6 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use vault_core::LockMode;
 use vault_db::{HideMode, ItemState, VaultStore};
-use vault_ipc::{EndpointKind, IpcRequest, endpoint_name, send_request};
 use vault_platform::{delete_relock_spec, load_relock_spec, store_relock_spec};
 use zeroize::Zeroizing;
 
@@ -68,12 +67,11 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
         cancel_relock(db_path, &spec.id);
         return;
     }
-    if let Ok(json) = serde_json::to_string(spec) {
-        let zero_json = Zeroizing::new(json);
-        if store_relock_spec(&spec.id, zero_json.as_str()).is_err() {
-            return;
-        }
-    } else {
+    let Ok(json) = serde_json::to_string(spec) else {
+        return;
+    };
+    let zero_json = Zeroizing::new(json);
+    if store_relock_spec(&spec.id, zero_json.as_str()).is_err() {
         return;
     }
 
@@ -96,48 +94,44 @@ pub fn cancel_relock(db_path: &Path, record_id: &str) {
     entries.retain(|e| e.id != record_id);
     if entries.len() != before {
         save_queue(db_path, &entries);
-        notify_agent_state(!entries.is_empty());
     }
 }
 
 pub fn clear_all_relocks(db_path: &Path) {
-    let entries = load_queue(db_path);
-    for entry in entries {
+    for entry in load_queue(db_path) {
         let _ = delete_relock_spec(&entry.id);
     }
     save_queue(db_path, &[]);
-    notify_agent_state(false);
 }
 
+/// Ensures the headless agent is running when items await auto-lock; when the queue is empty
+/// the agent exits automatically within 2 seconds without needing IPC shutdown messages.
 pub fn notify_agent_state(needs_running: bool) {
-    let ep = endpoint_name(EndpointKind::Agent);
-    if needs_running {
-        if send_request(&ep, &IpcRequest::AgentReload).is_err()
-            && let Ok(exe) = std::env::current_exe()
-        {
-            let _ = Command::new(exe).arg("--agent").spawn();
-        }
-    } else {
-        let _ = send_request(&ep, &IpcRequest::AgentShutdown);
+    if needs_running && let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).arg("--agent").spawn();
     }
 }
 
-pub fn perform_auto_relock(record_id: &str) {
+pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     let platform = vault_platform::current_platform();
-    let Ok(paths) = platform.app_paths() else {
-        return;
-    };
-    let Ok(Some(raw)) = load_relock_spec(record_id) else {
+    let paths = platform.app_paths().map_err(|e| e.to_string())?;
+    let Some(raw) = load_relock_spec(record_id).map_err(|e| e.to_string())? else {
         cancel_relock(&paths.db_path, record_id);
-        return;
+        return Err("missing relock spec in OS keyring (removed stale queue entry)".to_owned());
     };
-    let Ok(spec) = serde_json::from_str::<RelockSpec>(raw.as_str()) else {
-        cancel_relock(&paths.db_path, record_id);
-        return;
+    let spec: RelockSpec = match serde_json::from_str(raw.as_str()) {
+        Ok(s) => s,
+        Err(err) => {
+            cancel_relock(&paths.db_path, record_id);
+            return Err(format!("invalid relock spec JSON: {err}"));
+        }
     };
     if !spec.restored_path.exists() {
         cancel_relock(&paths.db_path, record_id);
-        return;
+        return Err(format!(
+            "unlocked path no longer exists: {}",
+            spec.restored_path.display()
+        ));
     }
 
     let job = LockJob {
@@ -155,12 +149,10 @@ pub fn perform_auto_relock(record_id: &str) {
         progress: vault_core::ProgressTracker::new(),
     };
 
-    // On failure (e.g. file currently open in Word/VLC), keep the relock spec so the agent retries later.
-    let Ok(outcome) = execute_lock_job(job) else {
-        return;
-    };
+    // On failure (e.g. file open in Word/VLC), keep the spec so the agent retries after cooldown.
+    let outcome = execute_lock_job(job)?;
 
-    // Persist locked state and presets BEFORE clearing the queue and shutting down the agent.
+    // Persist locked state and presets BEFORE clearing the queue.
     let dir = presets_dir_from_db(&paths.db_path);
     let mut presets = PublicPresets::load(&dir);
     for (rec, _) in &outcome.new_records {
@@ -188,8 +180,8 @@ pub fn perform_auto_relock(record_id: &str) {
         let _ = store.save();
     }
 
-    // Wipe the ephemeral secret from OS keyring and stop the agent when no items remain.
     cancel_relock(&paths.db_path, record_id);
+    Ok(())
 }
 
 fn upsert_entry(entries: &mut Vec<QueueEntry>, entry: QueueEntry) {
