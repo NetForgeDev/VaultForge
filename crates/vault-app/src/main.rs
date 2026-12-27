@@ -129,7 +129,6 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
     let weak_init = window.as_weak();
     Timer::single_shot(Duration::from_millis(40), move || {
         if let Some(w) = weak_init.upgrade() {
-            vault_platform::current_platform().apply_dark_titlebar("VaultForge");
             w.invoke_focus_password();
         }
     });
@@ -159,7 +158,6 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
     let weak_center = dialog.as_weak();
     Timer::single_shot(Duration::from_millis(30), move || {
         if let Some(d) = weak_center.upgrade() {
-            vault_platform::current_platform().apply_dark_titlebar("VaultForge — Unlock Dashboard");
             center_window(d.window(), screen);
             d.invoke_focus_password();
         }

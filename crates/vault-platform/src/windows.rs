@@ -157,10 +157,6 @@ impl PlatformAdapter for WindowsAdapter {
     fn pick_folder(&self, title: &str) -> Option<PathBuf> {
         pick_folder_dialog(title)
     }
-
-    fn apply_dark_titlebar(&self, window_title: &str) {
-        set_dwm_dark_titlebar(window_title);
-    }
 }
 
 fn register_context_menu(
@@ -350,55 +346,6 @@ fn run_hidden_ps(script: &str) -> Option<PathBuf> {
     }
     let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (!path_str.is_empty()).then(|| PathBuf::from(path_str))
-}
-
-#[allow(unsafe_code)]
-fn set_dwm_dark_titlebar(window_title: &str) {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr::null;
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
-
-    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-    const DWMWA_CAPTION_COLOR: u32 = 35;
-    const DWMWA_TEXT_COLOR: u32 = 36;
-    // Win32 COLORREF is 0x00BBGGRR: #0b1120 -> 0x0020_110b, #f8fafc -> 0x00fc_faf8.
-    let caption_color: u32 = 0x0020_110b;
-    let text_color: u32 = 0x00fc_faf8;
-    let dark_mode: i32 = 1;
-
-    let wide: Vec<u16> = std::ffi::OsStr::new(window_title)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: `wide` is a valid null-terminated UTF-16 string living for the call.
-    let hwnd = unsafe { FindWindowW(null(), wide.as_ptr()) };
-    if hwnd.is_null() {
-        return;
-    }
-
-    // SAFETY: Attribute pointers match the exact size of i32 / u32 expected by DWM.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark_mode as *const i32).cast::<c_void>(),
-            size_of::<i32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR,
-            (&caption_color as *const u32).cast::<c_void>(),
-            size_of::<u32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TEXT_COLOR,
-            (&text_color as *const u32).cast::<c_void>(),
-            size_of::<u32>() as u32,
-        );
-    }
 }
 
 #[cfg(test)]

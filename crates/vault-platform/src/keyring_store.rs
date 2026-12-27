@@ -1,11 +1,41 @@
-use keyring::{Entry, Error as KeyringError};
+use std::sync::OnceLock;
+
+use keyring_core::{Entry, Error as KeyringError};
 use zeroize::Zeroizing;
 
 use crate::adapter::{PlatformError, PlatformResult};
 
 const SERVICE_NAME: &str = "VaultForge";
 
+fn ensure_store() -> PlatformResult<()> {
+    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    let res = INIT.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            let store = windows_native_keyring_store::Store::new().map_err(|e| e.to_string())?;
+            keyring_core::set_default_store(store);
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let store =
+                apple_native_keyring_store::keychain::Store::new().map_err(|e| e.to_string())?;
+            keyring_core::set_default_store(store);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let store =
+                zbus_secret_service_keyring_store::Store::new().map_err(|e| e.to_string())?;
+            keyring_core::set_default_store(store);
+            Ok(())
+        }
+    });
+    res.clone().map_err(PlatformError::Os)
+}
+
 pub fn store_profile_secret(profile_id: &str, secret: &str) -> PlatformResult<()> {
+    ensure_store()?;
     let entry =
         Entry::new(SERVICE_NAME, profile_id).map_err(|e| PlatformError::Os(e.to_string()))?;
     entry.set_password(secret).map_err(|e| {
@@ -16,6 +46,7 @@ pub fn store_profile_secret(profile_id: &str, secret: &str) -> PlatformResult<()
 }
 
 pub fn load_profile_secret(profile_id: &str) -> PlatformResult<Option<Zeroizing<String>>> {
+    ensure_store()?;
     let entry =
         Entry::new(SERVICE_NAME, profile_id).map_err(|e| PlatformError::Os(e.to_string()))?;
     match entry.get_password() {
@@ -28,6 +59,7 @@ pub fn load_profile_secret(profile_id: &str) -> PlatformResult<Option<Zeroizing<
 }
 
 pub fn delete_profile_secret(profile_id: &str) -> PlatformResult<()> {
+    ensure_store()?;
     let entry =
         Entry::new(SERVICE_NAME, profile_id).map_err(|e| PlatformError::Os(e.to_string()))?;
     match entry.delete_credential() {

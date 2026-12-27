@@ -113,6 +113,26 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
             cb(&win, &st_done, &timer_done, outcome);
         }
         refresh_ui(&win, &st_done.borrow());
+        // Collapse popup height back down after VfProgressBar unmounts (e.g. wrong password).
+        let view = win.get_view_mode();
+        if view != "dashboard" {
+            let screen = st_done.borrow().primary_screen_size();
+            let logical_w = if view == "lock" { 540.0 } else { 500.0 };
+            let weak_fit = win.as_weak();
+            Timer::single_shot(Duration::from_millis(20), move || {
+                if let Some(w) = weak_fit.upgrade() {
+                    let handle = w.window();
+                    let scale = handle.scale_factor().max(1.0);
+                    handle.set_size(PhysicalSize::new((logical_w * scale) as u32, 1));
+                    let weak_c = w.as_weak();
+                    Timer::single_shot(Duration::from_millis(25), move || {
+                        if let Some(wc) = weak_c.upgrade() {
+                            center_window(wc.window(), screen);
+                        }
+                    });
+                }
+            });
+        }
     });
 }
 

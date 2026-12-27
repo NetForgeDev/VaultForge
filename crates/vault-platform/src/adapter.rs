@@ -97,8 +97,6 @@ pub trait PlatformAdapter {
     fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
         None
     }
-
-    fn apply_dark_titlebar(&self, _window_title: &str) {}
 }
 
 pub fn xml_escape(input: &str) -> String {

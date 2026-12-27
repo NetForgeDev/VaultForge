@@ -4,6 +4,15 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-27
+
+### Changed
+- **Upgraded `argon2` (`0.5` → `0.6`) and migrated to `keyring-core` `1.0`:** Uses `windows-native-keyring-store`, `apple-native-keyring-store`, and pure-Rust `zbus-secret-service-keyring-store` (`crypto-rust`), completely removing the C `libdbus-1-dev` build dependency on Linux.
+- Removed unused custom DWM titlebar (`EnumWindows` / `Win32_Graphics_Dwm`) code in favor of the clean native Windows titlebar.
+
+### Fixed
+- **Unlock/Lock popup height after failed attempt:** Automatically shrinks popups back down to `main-layout.preferred-height` and re-centers once `VfProgressBar` unmounts (e.g. after a wrong password).
+
 ## [1.4.0] - 2026-12-27
 
 ### Added
