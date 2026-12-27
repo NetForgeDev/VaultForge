@@ -3,6 +3,7 @@
 mod app_state;
 mod callbacks;
 mod cli;
+mod pending_sync;
 mod presets;
 mod relock;
 mod ui_helpers;
@@ -18,7 +19,7 @@ use callbacks::wire_callbacks;
 use cli::{LaunchAction, parse_args};
 use slint::{ComponentHandle, Timer, TimerMode};
 use ui::{MainWindow, MasterDialog};
-use ui_helpers::{UiContext, center_window, refresh_ui, resize_and_center};
+use ui_helpers::{UiContext, center_window, refresh_lists, refresh_ui, resize_and_center};
 use vault_ipc::{CollectOutcome, EndpointKind, collect_multi_select, endpoint_name};
 
 #[allow(
@@ -144,6 +145,22 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
         spawn_startup_update_check(window.as_weak(), Arc::clone(&ctx.pending_update));
     }
 
+    // Poll disk changes every 2s while Dashboard is open so external lock/unlock/auto-relock appear live.
+    let watch_timer = Timer::default();
+    let weak_watch = window.as_weak();
+    let st_watch = Rc::clone(&ctx.state);
+    let mut last_mtime = st_watch.borrow().db_modified_time();
+    watch_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
+        if let Some(w) = weak_watch.upgrade()
+            && w.get_view_mode() == "dashboard"
+            && st_watch
+                .borrow_mut()
+                .reload_if_externally_changed(&mut last_mtime)
+        {
+            refresh_lists(&w, &st_watch.borrow());
+        }
+    });
+
     let _ = window.run();
     ctx.reopen_as_dashboard.get()
 }
@@ -199,7 +216,11 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
             d.set_is_busy(false);
             match outcome {
                 Ok(store) => {
-                    st_done.borrow_mut().store = Some(store);
+                    {
+                        let mut ctrl = st_done.borrow_mut();
+                        ctrl.store = Some(store);
+                        ctrl.flush_pending_sync();
+                    }
                     ok_done.set(true);
                     let _ = d.hide();
                 }

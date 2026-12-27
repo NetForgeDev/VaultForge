@@ -101,3 +101,19 @@ pub fn load_relock_spec(record_id: &str) -> PlatformResult<Option<Zeroizing<Stri
 pub fn delete_relock_spec(record_id: &str) -> PlatformResult<()> {
     delete_profile_secret(&relock_account(record_id))
 }
+
+fn pending_sync_account(event_id: &str) -> String {
+    format!("pending:{event_id}")
+}
+
+pub fn store_pending_sync(event_id: &str, json: &str) -> PlatformResult<()> {
+    store_profile_secret(&pending_sync_account(event_id), json)
+}
+
+pub fn load_pending_sync(event_id: &str) -> PlatformResult<Option<Zeroizing<String>>> {
+    load_profile_secret(&pending_sync_account(event_id))
+}
+
+pub fn delete_pending_sync(event_id: &str) -> PlatformResult<()> {
+    delete_profile_secret(&pending_sync_account(event_id))
+}

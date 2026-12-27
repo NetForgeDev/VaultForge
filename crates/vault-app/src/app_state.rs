@@ -20,6 +20,7 @@ use vault_platform::{
 };
 use zeroize::Zeroizing;
 
+use crate::pending_sync::{PendingRecordData, PendingSyncEvent, drain_events, enqueue_event};
 use crate::presets::{ItemLockPreset, PublicPresets, presets_dir_from_db};
 
 const STEALTH_DIR_NAME: &str = ".vaultforge-data";
@@ -71,6 +72,9 @@ pub struct UnlockJobOutcome {
     pub restored_path: PathBuf,
     pub auto_lock_secs: Option<u64>,
     pub relock_password: Option<Zeroizing<String>>,
+    pub display_name: String,
+    pub item_kind: ItemKind,
+    pub lock_mode: LockMode,
 }
 
 pub struct SettingsUpdate<'a> {
@@ -123,14 +127,16 @@ impl AppController {
             presets.sync_from_store(s, &paths.config_dir);
         }
 
-        Ok(Self {
+        let mut ctrl = Self {
             platform,
             db_path: paths.db_path,
             store,
             pending_lock_paths: Vec::new(),
             pending_unlock_path: None,
             presets,
-        })
+        };
+        ctrl.flush_pending_sync();
+        Ok(ctrl)
     }
 
     pub fn needs_master_password(&self) -> bool {
@@ -142,6 +148,7 @@ impl AppController {
             VaultStore::open_or_create(&self.db_path, Some(password)).map_err(|e| e.to_string())?;
         self.store = Some(store);
         self.sync_presets();
+        self.flush_pending_sync();
         Ok(())
     }
 
@@ -150,6 +157,107 @@ impl AppController {
             self.presets
                 .sync_from_store(store, &presets_dir_from_db(&self.db_path));
         }
+    }
+
+    pub fn db_modified_time(&self) -> Option<std::time::SystemTime> {
+        std::fs::metadata(&self.db_path).ok()?.modified().ok()
+    }
+
+    pub fn reload_if_externally_changed(
+        &mut self,
+        last_mtime: &mut Option<std::time::SystemTime>,
+    ) -> bool {
+        if self.store.is_none() {
+            return false;
+        }
+        if crate::pending_sync::has_pending_events(&self.db_path) {
+            self.flush_pending_sync();
+            *last_mtime = self.db_modified_time();
+            return true;
+        }
+        let current = self.db_modified_time();
+        if current == *last_mtime {
+            return false;
+        }
+        *last_mtime = current;
+        if self
+            .store
+            .as_ref()
+            .is_some_and(VaultStore::has_master_password)
+        {
+            return false;
+        }
+        if let Ok(reloaded) = VaultStore::open_or_create(&self.db_path, None) {
+            self.store = Some(reloaded);
+            self.sync_presets();
+            return true;
+        }
+        false
+    }
+
+    pub fn flush_pending_sync(&mut self) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        let events = drain_events(&self.db_path);
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                PendingSyncEvent::Locked(data) => {
+                    let (rec, recovery_key) = data.into_parts();
+                    if let Ok(id) = store.upsert_record(rec) {
+                        match recovery_key {
+                            Some(key) => {
+                                let _ = store_recovery_key(&id, key.as_str());
+                            }
+                            None => {
+                                let _ = delete_recovery_key(&id);
+                            }
+                        }
+                    }
+                }
+                PendingSyncEvent::Unlocked {
+                    vault_path,
+                    restored_path,
+                    display_name,
+                    item_kind,
+                    lock_mode,
+                    auto_lock_secs,
+                } => {
+                    let found_id = store
+                        .records()
+                        .iter()
+                        .find(|r| r.vault_path == vault_path || r.original_path == restored_path)
+                        .map(|r| r.id.clone());
+                    let target_id = if let Some(id) = found_id {
+                        Some(id)
+                    } else {
+                        store
+                            .upsert_record(NewRecord {
+                                display_name,
+                                item_kind,
+                                lock_mode,
+                                original_path: restored_path,
+                                vault_path,
+                                profile_id: None,
+                                auto_lock_secs,
+                                hide_mode: HideMode::None,
+                                obfuscate_name: false,
+                                create_recovery: true,
+                            })
+                            .ok()
+                    };
+                    if let Some(id) = target_id {
+                        let _ = store.set_record_auto_lock(&id, auto_lock_secs);
+                        let _ = store.set_record_state(&id, ItemState::Unlocked);
+                    }
+                }
+            }
+        }
+        let _ = store.save();
+        self.sync_presets();
     }
 
     pub fn prepare_lock_job(&self, req: &LockRequest<'_>) -> Result<LockJob, String> {
@@ -213,18 +321,23 @@ impl AppController {
             };
             self.presets
                 .record_item_preset(&rec.original_path, &rec.vault_path, preset, &dir);
-            if let Some(store) = self.store.as_mut()
-                && let Ok(id) = store.upsert_record(rec)
-            {
-                crate::relock::cancel_relock(&self.db_path, &id);
-                match recovery_key {
-                    Some(key) => {
-                        let _ = store_recovery_key(&id, key.as_str());
-                    }
-                    None => {
-                        let _ = delete_recovery_key(&id);
+            if let Some(store) = self.store.as_mut() {
+                if let Ok(id) = store.upsert_record(rec) {
+                    crate::relock::cancel_relock(&self.db_path, &id);
+                    match recovery_key {
+                        Some(key) => {
+                            let _ = store_recovery_key(&id, key.as_str());
+                        }
+                        None => {
+                            let _ = delete_recovery_key(&id);
+                        }
                     }
                 }
+            } else {
+                // Queue inside the OS keyring so items locked while Master Password is active
+                // appear cleanly once the Dashboard is unlocked.
+                let data = PendingRecordData::from_new_record(&rec, recovery_key.as_ref());
+                enqueue_event(&self.db_path, &PendingSyncEvent::Locked(data));
             }
         }
         if let Some(store) = self.store.as_ref() {
@@ -275,16 +388,45 @@ impl AppController {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
                 relock_info = Some((id, mode, hide_mode, obfuscate_name, create_recovery));
+            } else if let Ok(id) = store.upsert_record(NewRecord {
+                display_name: outcome.display_name.clone(),
+                item_kind: outcome.item_kind,
+                lock_mode: outcome.lock_mode,
+                original_path: outcome.restored_path.clone(),
+                vault_path: outcome.vault_path.clone(),
+                profile_id: None,
+                auto_lock_secs: outcome.auto_lock_secs,
+                hide_mode: HideMode::None,
+                obfuscate_name: false,
+                create_recovery: true,
+            }) {
+                let _ = store.set_record_state(&id, ItemState::Unlocked);
+                let _ = store.save();
+                relock_info = Some((id, outcome.lock_mode, HideMode::None, false, true));
             }
-        } else if let Some(preset) = self.presets.find_for_path(&outcome.vault_path) {
-            let fallback_id = format!("preset-{:016x}", simple_path_hash(&outcome.restored_path));
-            relock_info = Some((
-                fallback_id,
-                preset.mode,
-                preset.hide_mode,
-                preset.obfuscate_name,
-                preset.create_recovery,
-            ));
+        } else {
+            enqueue_event(
+                &self.db_path,
+                &PendingSyncEvent::Unlocked {
+                    vault_path: outcome.vault_path.clone(),
+                    restored_path: outcome.restored_path.clone(),
+                    display_name: outcome.display_name.clone(),
+                    item_kind: outcome.item_kind,
+                    lock_mode: outcome.lock_mode,
+                    auto_lock_secs: outcome.auto_lock_secs,
+                },
+            );
+            if let Some(preset) = self.presets.find_for_path(&outcome.vault_path) {
+                let fallback_id =
+                    format!("preset-{:016x}", simple_path_hash(&outcome.restored_path));
+                relock_info = Some((
+                    fallback_id,
+                    preset.mode,
+                    preset.hide_mode,
+                    preset.obfuscate_name,
+                    preset.create_recovery,
+                ));
+            }
         }
 
         let settings = self
@@ -895,7 +1037,7 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         UnlockSecret::Password(&job.secret)
     };
 
-    let unlocked = if is_sealed_stub(&job.vault_path) {
+    let (unlocked, lock_mode) = if is_sealed_stub(&job.vault_path) {
         let storage_dir = peek_sealed_storage_dir(
             &job.vault_path,
             match secret {
@@ -906,20 +1048,23 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         .map_err(|e| e.to_string())?;
         let _ = platform.set_access_denied(&storage_dir, false);
         let _ = platform.set_hidden_flags(&storage_dir, false, false);
-        unlock_sealed_path(&job.vault_path, &dest_dir, secret, Some(&job.progress))
-            .map_err(|e| e.to_string())?
+        let res = unlock_sealed_path(&job.vault_path, &dest_dir, secret, Some(&job.progress))
+            .map_err(|e| e.to_string())?;
+        (res, LockMode::QuickHeader)
     } else if vault_core::inplace_full::is_full_in_place_footer(&job.vault_path) {
-        vault_core::inplace_full::unlock_file_in_place(
+        let res = vault_core::inplace_full::unlock_file_in_place(
             &job.vault_path,
             &dest_dir,
             secret,
             true,
             Some(&job.progress),
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        (res, LockMode::FullStream)
     } else {
-        unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
-            .map_err(|e| e.to_string())?
+        let res = unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
+            .map_err(|e| e.to_string())?;
+        (res, LockMode::FullStream)
     };
 
     let relock_password = (!job.use_recovery).then(|| job.secret.clone());
@@ -929,6 +1074,9 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         restored_path: unlocked.restored_path,
         auto_lock_secs: job.auto_lock_secs,
         relock_password,
+        display_name: unlocked.metadata.original_name,
+        item_kind: unlocked.metadata.item_kind,
+        lock_mode,
     })
 }
 

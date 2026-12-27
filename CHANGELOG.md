@@ -4,6 +4,13 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-12-27
+
+### Fixed
+- **Items list syncing while Master Password is enabled:** Added an OS-keyring-backed `pending_sync` queue (`pending-sync.json` stores random hex IDs only — zero names, paths, or secrets on disk). Items locked or unlocked via right-click/double-click while the Dashboard is locked now sync automatically (along with their Recovery Keys) the moment the Dashboard opens.
+- **Untracked `.vfg` unlocks:** Unlocking a `.vfg` file not yet listed in the Dashboard now automatically adds it to the `Items` tab as `Unlocked`.
+- **Live Dashboard auto-refresh:** An open Dashboard polls every 2 seconds for external `vault-db.vdb` changes or queued `pending-sync` events so right-click locks, unlocks, and background Auto-Lock updates appear automatically in `Items`.
+
 ## [1.4.2] - 2026-12-27
 
 ### Fixed
