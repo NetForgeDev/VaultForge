@@ -13,8 +13,9 @@ pub use adapter::{
     PlatformResult,
 };
 pub use keyring_store::{
-    delete_profile_secret, delete_recovery_key, load_profile_secret, load_recovery_key,
-    store_profile_secret, store_recovery_key,
+    delete_profile_secret, delete_recovery_key, delete_relock_spec, load_profile_secret,
+    load_recovery_key, load_relock_spec, store_profile_secret, store_recovery_key,
+    store_relock_spec,
 };
 
 pub fn current_platform() -> Box<dyn PlatformAdapter> {

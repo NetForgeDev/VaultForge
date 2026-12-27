@@ -3,6 +3,8 @@
 mod app_state;
 mod callbacks;
 mod cli;
+mod presets;
+mod relock;
 mod ui_helpers;
 mod updater;
 
@@ -66,7 +68,10 @@ fn main() {
             let _ = ctrl.unregister_shell();
             return;
         }
-        LaunchAction::AutoRelock { .. } => return,
+        LaunchAction::AutoRelock { record_id } => {
+            relock::perform_auto_relock(&record_id);
+            return;
+        }
         LaunchAction::Unlock { path } => {
             ctrl.pending_unlock_path = Some(path);
             "unlock"
@@ -98,14 +103,21 @@ fn main() {
         return;
     }
 
+    if launch_main_window(Rc::clone(&state), initial_view) && run_master_gate(Rc::clone(&state)) {
+        let _ = launch_main_window(state, "dashboard");
+    }
+}
+
+fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> bool {
     let Ok(window) = MainWindow::new() else {
-        return;
+        return false;
     };
     let ctx = UiContext {
         state,
         pending_update: Arc::new(Mutex::new(None)),
         active_progress: Arc::new(Mutex::new(None)),
         status_timer: Rc::new(Timer::default()),
+        reopen_as_dashboard: Rc::new(Cell::new(false)),
     };
 
     window.set_view_mode(initial_view.into());
@@ -114,18 +126,27 @@ fn main() {
     refresh_ui(&window, &ctx.state.borrow());
     resize_and_center(&window, &ctx.state.borrow(), initial_view);
     wire_callbacks(&window, &ctx);
+    let weak_init = window.as_weak();
+    Timer::single_shot(Duration::from_millis(40), move || {
+        if let Some(w) = weak_init.upgrade() {
+            vault_platform::current_platform().apply_dark_titlebar("VaultForge");
+            w.invoke_focus_password();
+        }
+    });
 
     let check_on_startup = ctx
         .state
         .borrow()
         .store
         .as_ref()
-        .is_some_and(|s| s.settings().check_updates_on_startup);
+        .map(|s| s.settings().check_updates_on_startup)
+        .unwrap_or(ctx.state.borrow().presets.settings.check_updates_on_startup);
     if check_on_startup {
         spawn_startup_update_check(window.as_weak(), Arc::clone(&ctx.pending_update));
     }
 
     let _ = window.run();
+    ctx.reopen_as_dashboard.get()
 }
 
 fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
@@ -136,9 +157,11 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
 
     let screen = state.borrow().primary_screen_size();
     let weak_center = dialog.as_weak();
-    Timer::single_shot(Duration::ZERO, move || {
+    Timer::single_shot(Duration::from_millis(30), move || {
         if let Some(d) = weak_center.upgrade() {
+            vault_platform::current_platform().apply_dark_titlebar("VaultForge — Unlock Dashboard");
             center_window(d.window(), screen);
+            d.invoke_focus_password();
         }
     });
 

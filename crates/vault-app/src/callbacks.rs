@@ -96,17 +96,18 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    let reopen = Rc::clone(&ctx.reopen_as_dashboard);
     window.on_open_dashboard(move || {
         if let Some(w) = weak.upgrade() {
-            let next = if st.borrow().needs_master_password() {
-                "master"
+            if st.borrow().needs_master_password() {
+                reopen.set(true);
+                let _ = w.hide();
             } else {
-                "dashboard"
-            };
-            w.set_view_mode(next.into());
-            resize_and_center(&w, &st.borrow(), next);
-            set_status(&w, &timer, "", false);
-            refresh_ui(&w, &st.borrow());
+                w.set_view_mode("dashboard".into());
+                resize_and_center(&w, &st.borrow(), "dashboard");
+                set_status(&w, &timer, "", false);
+                refresh_ui(&w, &st.borrow());
+            }
         }
     });
 
@@ -324,6 +325,23 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_lock_record(move |id| {
+        if let Some(w) = weak.upgrade() {
+            let path = st
+                .borrow()
+                .store
+                .as_ref()
+                .and_then(|s| s.records().iter().find(|r| r.id == id.as_str()))
+                .map(|r| r.original_path.clone());
+            if let Some(p) = path {
+                open_lock_view(&w, &st, &timer, vec![p]);
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_reveal_record(move |id| {
         if let Some(w) = weak.upgrade()
             && let Err(e) = st.borrow().reveal_record(id.as_str())
@@ -396,11 +414,13 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 check_updates: w.get_check_updates_startup(),
                 auto_close: w.get_auto_close_after_action(),
             };
-            match st.borrow_mut().save_settings(&update) {
-                Ok(()) => set_status(&w, &timer, "Settings saved.", false),
-                Err(e) => set_status(&w, &timer, &e, true),
+            // Auto-save runs on every edit/toggle; ignore incomplete numeric text while typing.
+            if let Err(e) = st.borrow_mut().save_settings(&update)
+                && !timeout_text.trim().is_empty()
+                && !quick_mb_text.trim().is_empty()
+            {
+                set_status(&w, &timer, &e, true);
             }
-            refresh_ui(&w, &st.borrow());
         }
     });
 

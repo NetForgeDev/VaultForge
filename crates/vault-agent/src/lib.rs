@@ -16,6 +16,13 @@ use vault_platform::{PlatformAdapter, current_platform};
 const IPC_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const ACTIVITY_RESET_THRESHOLD: Duration = Duration::from_secs(5);
+const RELOCK_QUEUE_FILE: &str = "relock-queue.json";
+
+#[derive(serde::Deserialize)]
+struct QueueEntry {
+    id: String,
+    timeout_secs: u64,
+}
 
 pub fn run_agent() {
     let platform = current_platform();
@@ -102,7 +109,24 @@ fn run_loop(
 }
 
 fn load_pending_items(db_path: &Path) -> Vec<PendingItem> {
-    // Never store or read Master Passwords on disk; encrypted DBs await explicit UI session.
+    // Prefer the non-sensitive relock queue (IDs + timeouts only, works even when Master Password is on).
+    if let Some(dir) = db_path.parent() {
+        let queue_path = dir.join(RELOCK_QUEUE_FILE);
+        if queue_path.exists()
+            && let Ok(bytes) = std::fs::read(&queue_path)
+            && let Ok(entries) = serde_json::from_slice::<Vec<QueueEntry>>(&bytes)
+        {
+            return entries
+                .into_iter()
+                .filter(|e| e.timeout_secs > 0)
+                .map(|e| PendingItem {
+                    id: e.id,
+                    timeout_secs: e.timeout_secs,
+                })
+                .collect();
+        }
+    }
+
     if VaultStore::is_encrypted(db_path).unwrap_or(true) {
         return Vec::new();
     }

@@ -4,6 +4,25 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-27
+
+### Added
+- **Working end-to-end Auto-Lock (`relock.rs` + `relock-queue.json`):** Implemented `--auto-relock` using ephemeral OS-keyring entries (`relock:<id>`) that are wiped immediately after relock. Works for custom passwords, deleted profiles, per-item timeouts even when global Auto-Lock is off, untracked `.vfg` files, and Master-Password-protected dashboards (with zero filenames/paths/passwords written to disk).
+- **Windows DWM dark titlebar:** Blended native Windows 10/11 titlebars directly into `#0b1120` via `DwmSetWindowAttribute` while preserving Snap, shadows, and rounded corners.
+- **Custom `VfLineEdit` component:** Replaced harsh black focused `LineEdit` boxes with a cohesive dark-slate input control (`#0f172a` / `#3b82f6` focus border) with proper cursor placement and selection.
+- **Smart `[Lock]` / `[Unlock]` context menu labels:** Normal files display `[Lock] VaultForge` (via `AppliesTo`) and `.vfg` files display `[Unlock] VaultForge`.
+- **Auto-focus & Enter submit:** Opening `Lock`, `Unlock`, or `MasterDialog` automatically focuses the password input.
+- **Backup `Copy` & `Paste` buttons** right beside the `VFBAK1:` text box.
+- **Public presets cache (`vault-presets.json`):** SHA-256-keyed non-sensitive cache lets right-click Lock popups display profile names and remembered item defaults even when Master Password is enabled.
+- **`Lock` button on unlocked Dashboard rows** for 1-click re-locking from the `Items` tab.
+
+### Changed
+- **Auto-saving Settings:** Removed redundant `Save Settings` and duplicate `Check for Updates` buttons from `Settings` (updates remain in `About`). Settings now save automatically on change.
+- Clicking `Dashboard` from `Lock`/`Unlock` while Master Password is enabled closes the popup cleanly, opens `MasterDialog`, and launches the Dashboard upon unlock.
+
+### Fixed
+- **Popup centering:** Eliminated the `height = 1` startup centering race that anchored Lock popups near the bottom edge of the monitor.
+
 ## [1.3.1] - 2026-12-26
 
 ### Added

@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, VfAutoLockRow, VfBadge, VfButton, VfCard, VfDivider, VfProgressBar, VfSectionTitle, VfTabButton } from "components.slint";
+import { Theme, VfAutoLockRow, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfProgressBar, VfSectionTitle, VfTabButton } from "components.slint";
 export { MasterDialog } from "master.slint";
 
 export struct RecordRow {
@@ -41,6 +41,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-kind: "";
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
+    in-out property <int> focus-nonce: 0;
     in-out property <string> app-version: "1.2.1";
     in-out property <string> available-update: "";
 
@@ -91,6 +92,7 @@ export component MainWindow inherits Window {
     callback submit-unlock();
     callback open-dashboard();
     callback unlock-record(string);
+    callback lock-record(string);
     callback reveal-record(string);
     callback remove-record(string);
     callback add-profile();
@@ -119,6 +121,10 @@ export component MainWindow inherits Window {
     public function copy-staged() {
         clip-helper.select-all();
         clip-helper.copy();
+    }
+
+    public function focus-password() {
+        root.focus-nonce += 1;
     }
 
     main-layout := VerticalLayout {
@@ -252,9 +258,10 @@ export component MainWindow inherits Window {
                         current-index <=> root.selected-profile-index;
                     }
                 }
-                LineEdit {
-                    height: 34px;
-                    input-type: InputType.password;
+                lock-pw-input := VfLineEdit {
+                    is-password: true;
+                    focus-trigger: root.focus-nonce;
+                    init => { self.focus-input(); }
                     placeholder-text: root.selected-profile-index == 0
                         ? "Enter lock password"
                         : "Enter profile password (optional if cached)";
@@ -411,10 +418,11 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    LineEdit {
-                        height: 34px;
+                    unlock-pw-input := VfLineEdit {
                         horizontal-stretch: 1;
-                        input-type: root.unlock-with-recovery ? InputType.text : InputType.password;
+                        focus-trigger: root.focus-nonce;
+                        init => { self.focus-input(); }
+                        is-password: !root.unlock-with-recovery;
                         placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-..." : "Enter password";
                         text <=> root.password-input;
                         accepted => {
@@ -480,7 +488,7 @@ export component MainWindow inherits Window {
                                 root.browse-unlock-file();
                             }
                         }
-                        LineEdit {
+                        VfLineEdit {
                             height: 30px;
                             horizontal-stretch: 1;
                             placeholder-text: "Search items...";
@@ -584,6 +592,12 @@ export component MainWindow inherits Window {
                                             compact: true;
                                             clicked => { root.unlock-record(row.id); }
                                         }
+                                        if !row.is-locked && row.status != "Missing": VfButton {
+                                            text: "Lock";
+                                            primary: true;
+                                            compact: true;
+                                            clicked => { root.lock-record(row.id); }
+                                        }
                                         if row.has-recovery: VfButton {
                                             text: "Copy Key";
                                             compact: true;
@@ -651,7 +665,7 @@ export component MainWindow inherits Window {
                         spacing: 10px;
                         alignment: space-between;
                         VfSectionTitle { text: "SAVED PROFILES"; vertical-alignment: center; }
-                        LineEdit {
+                        VfLineEdit {
                             height: 30px;
                             width: 220px;
                             placeholder-text: "Search profiles...";
@@ -702,6 +716,7 @@ export component MainWindow inherits Window {
                         CheckBox {
                             text: "Enable On-Demand Auto-Lock agent (0 MB RAM when idle)";
                             checked <=> root.auto-lock-enabled;
+                            toggled => { root.save-settings(); }
                         }
                         HorizontalLayout {
                             spacing: 12px;
@@ -711,12 +726,12 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
                                 Text { text: "Default idle timeout (seconds)"; color: Theme.text; font-size: 13px; }
-                                Text { text: "Applies to unlocked items unless overridden per profile"; color: Theme.subtle; font-size: 11px; }
+                                Text { text: "Applies to unlocked items unless overridden per item"; color: Theme.subtle; font-size: 11px; }
                             }
-                            LineEdit {
-                                height: 34px;
+                            VfLineEdit {
                                 width: 120px;
                                 text <=> root.default-timeout-text;
+                                edited => { root.save-settings(); }
                             }
                         }
 
@@ -737,6 +752,7 @@ export component MainWindow inherits Window {
                                 width: 250px;
                                 model: ["Full AES-256-GCM", "Quick Vault (Header + Sealed)", "Shield Lock (Zero-Copy ACL)"];
                                 current-index <=> root.default-lock-mode-index;
+                                selected => { root.save-settings(); }
                             }
                         }
                         HorizontalLayout {
@@ -749,10 +765,10 @@ export component MainWindow inherits Window {
                                 Text { text: "Quick Lock header size (MB)"; color: Theme.text; font-size: 13px; }
                                 Text { text: "Leading chunk encrypted in-place (1-64 MB)"; color: Theme.subtle; font-size: 11px; }
                             }
-                            LineEdit {
-                                height: 34px;
+                            VfLineEdit {
                                 width: 120px;
                                 text <=> root.quick-header-mb-text;
+                                edited => { root.save-settings(); }
                             }
                         }
                         HorizontalLayout {
@@ -770,24 +786,23 @@ export component MainWindow inherits Window {
                                 width: 250px;
                                 model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
                                 current-index <=> root.hide-mode-index;
+                                selected => { root.save-settings(); }
                             }
                         }
                         CheckBox {
                             text: "Obfuscate .vfg filenames with random hex IDs by default";
                             checked <=> root.obfuscate-names;
+                            toggled => { root.save-settings(); }
                         }
                         CheckBox {
                             text: "Check for updates quietly on startup";
                             checked <=> root.check-updates-startup;
+                            toggled => { root.save-settings(); }
                         }
                         CheckBox {
                             text: "Auto-close Lock/Unlock popup when finished (stays open to show Recovery Key)";
                             checked <=> root.auto-close-after-action;
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            VfButton { horizontal-stretch: 1; text: "Save Settings"; primary: true; clicked => { root.save-settings(); } }
-                            VfButton { horizontal-stretch: 1; text: "Check for Updates"; clicked => { root.check-updates(); } }
+                            toggled => { root.save-settings(); }
                         }
 
                         VfDivider {}
@@ -803,11 +818,12 @@ export component MainWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            LineEdit {
-                                height: 34px;
-                                input-type: InputType.password;
+                            VfLineEdit {
+                                horizontal-stretch: 1;
+                                is-password: true;
                                 placeholder-text: "New Master Password";
                                 text <=> root.master-password-input;
+                                accepted => { root.set-master-password(root.master-password-input); }
                             }
                             VfButton {
                                 text: root.has-master-password ? "Change" : "Enable";
@@ -831,20 +847,30 @@ export component MainWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            LineEdit {
-                                height: 34px;
+                            VfLineEdit {
                                 horizontal-stretch: 1;
-                                input-type: InputType.password;
+                                is-password: true;
                                 placeholder-text: "Backup password";
                                 text <=> root.backup-password-input;
                             }
                             VfButton { text: "Export Text"; clicked => { root.export-backup(); } }
                             VfButton { text: "Restore"; clicked => { root.import-backup(); } }
                         }
-                        LineEdit {
-                            height: 34px;
-                            placeholder-text: "VFBAK1:... (copy generated text or paste here to restore)";
-                            text <=> root.backup-text-input;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            backup-field := VfLineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "VFBAK1:... (copy generated text or paste here to restore)";
+                                text <=> root.backup-text-input;
+                            }
+                            VfButton {
+                                text: "Copy";
+                                clicked => { backup-field.copy-all(); }
+                            }
+                            VfButton {
+                                text: "Paste";
+                                clicked => { backup-field.paste-all(); }
+                            }
                         }
 
                         VfDivider {}

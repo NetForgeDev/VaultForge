@@ -53,3 +53,19 @@ pub fn load_recovery_key(record_id: &str) -> PlatformResult<Option<Zeroizing<Str
 pub fn delete_recovery_key(record_id: &str) -> PlatformResult<()> {
     delete_profile_secret(&recovery_account(record_id))
 }
+
+fn relock_account(record_id: &str) -> String {
+    format!("relock:{record_id}")
+}
+
+pub fn store_relock_spec(record_id: &str, json: &str) -> PlatformResult<()> {
+    store_profile_secret(&relock_account(record_id), json)
+}
+
+pub fn load_relock_spec(record_id: &str) -> PlatformResult<Option<Zeroizing<String>>> {
+    load_profile_secret(&relock_account(record_id))
+}
+
+pub fn delete_relock_spec(record_id: &str) -> PlatformResult<()> {
+    delete_profile_secret(&relock_account(record_id))
+}

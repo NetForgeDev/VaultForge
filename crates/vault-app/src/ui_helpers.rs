@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -22,6 +22,7 @@ pub(crate) struct UiContext {
     pub pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>>,
     pub active_progress: Arc<Mutex<Option<Arc<ProgressTracker>>>>,
     pub status_timer: Rc<Timer>,
+    pub reopen_as_dashboard: Rc<Cell<bool>>,
 }
 
 pub(crate) fn open_lock_view(
@@ -38,6 +39,7 @@ pub(crate) fn open_lock_view(
     set_status(window, timer, "", false);
     refresh_ui(window, &state.borrow());
     resize_and_center(window, &state.borrow(), "lock");
+    focus_password_soon(window);
 }
 
 pub(crate) fn open_unlock_view(
@@ -53,6 +55,7 @@ pub(crate) fn open_unlock_view(
     set_status(window, timer, "", false);
     refresh_ui(window, &state.borrow());
     resize_and_center(window, &state.borrow(), "unlock");
+    focus_password_soon(window);
 }
 
 pub(crate) fn spawn_job_with_progress<T, W, C>(
@@ -150,18 +153,22 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
         window.set_target_summary(format!("Container: {}", path.display()).into());
     }
 
-    let Some(store) = ctrl.store.as_ref() else {
-        return;
-    };
-
-    let settings = store.settings();
+    let settings = ctrl
+        .store
+        .as_ref()
+        .map(|s| s.settings())
+        .unwrap_or(&ctrl.presets.settings);
     let mode_idx = lock_mode_to_index(settings.default_lock_mode);
     window.set_auto_lock_enabled(settings.auto_lock_enabled);
     window.set_default_timeout_text(settings.default_auto_lock_secs.to_string().into());
     window.set_default_lock_mode_index(mode_idx);
     window.set_lock_mode_index(mode_idx);
     window.set_create_recovery(settings.default_create_recovery_key);
-    window.set_has_master_password(store.has_master_password());
+    window.set_has_master_password(
+        ctrl.store
+            .as_ref()
+            .is_some_and(vault_db::VaultStore::has_master_password),
+    );
     window.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
     window.set_obfuscate_names(settings.obfuscate_vault_names);
     window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
@@ -189,6 +196,11 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
 
 pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
     let Some(store) = ctrl.store.as_ref() else {
+        let mut names = vec![SharedString::from("Custom password")];
+        for p in &ctrl.presets.profiles {
+            names.push(SharedString::from(p.name.as_str()));
+        }
+        window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(names))));
         return;
     };
 
@@ -282,6 +294,15 @@ pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
     });
 }
 
+pub(crate) fn focus_password_soon(window: &MainWindow) {
+    let weak = window.as_weak();
+    Timer::single_shot(Duration::from_millis(40), move || {
+        if let Some(w) = weak.upgrade() {
+            w.invoke_focus_password();
+        }
+    });
+}
+
 pub(crate) fn center_window(handle: &slint::Window, screen: Option<(u32, u32)>) {
     let Some((screen_w, screen_h)) = screen else {
         return;
@@ -301,21 +322,32 @@ pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view:
         _ => 500.0,
     };
     let weak = window.as_weak();
-    Timer::single_shot(Duration::ZERO, move || {
+    Timer::single_shot(Duration::from_millis(20), move || {
         let Some(w) = weak.upgrade() else {
             return;
         };
         let handle = w.window();
         let scale = handle.scale_factor().max(1.0);
         let target_w = (logical_w * scale) as u32;
-        // Setting height = 1 for popups lets Slint clamp cleanly to main-layout.preferred-height.
-        let target_h = if is_dashboard {
-            (580.0 * scale) as u32
+        if is_dashboard {
+            handle.set_size(PhysicalSize::new(target_w, (580.0 * scale) as u32));
+            center_window(handle, screen);
+            return;
+        }
+        // Only clamp down when shrinking from a larger window (e.g. dashboard -> lock/unlock),
+        // then wait one tick so handle.size() reflects the true clamped layout height before centering.
+        let current = handle.size();
+        if current.width != target_w || current.height > (620.0 * scale) as u32 {
+            handle.set_size(PhysicalSize::new(target_w, 1));
+            let weak_center = w.as_weak();
+            Timer::single_shot(Duration::from_millis(25), move || {
+                if let Some(win) = weak_center.upgrade() {
+                    center_window(win.window(), screen);
+                }
+            });
         } else {
-            1
-        };
-        handle.set_size(PhysicalSize::new(target_w, target_h));
-        center_window(handle, screen);
+            center_window(handle, screen);
+        }
     });
 }
 

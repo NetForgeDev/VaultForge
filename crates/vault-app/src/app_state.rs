@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use vault_core::crypto::random_bytes;
@@ -14,13 +13,14 @@ use vault_db::{
     HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, PasswordProfile, VaultRecord,
     VaultStore, export_backup_text, import_backup_text,
 };
-use vault_ipc::{EndpointKind, IpcRequest, endpoint_name, send_request};
 use vault_platform::{
     IntegrationConfig, PlatformAdapter, current_platform, delete_profile_secret,
     delete_recovery_key, load_profile_secret, load_recovery_key, store_profile_secret,
     store_recovery_key,
 };
 use zeroize::Zeroizing;
+
+use crate::presets::{ItemLockPreset, PublicPresets, presets_dir_from_db};
 
 const STEALTH_DIR_NAME: &str = ".vaultforge-data";
 
@@ -70,6 +70,7 @@ pub struct UnlockJobOutcome {
     pub vault_path: PathBuf,
     pub restored_path: PathBuf,
     pub auto_lock_secs: Option<u64>,
+    pub relock_password: Option<Zeroizing<String>>,
 }
 
 pub struct SettingsUpdate<'a> {
@@ -104,6 +105,7 @@ pub struct AppController {
     pub store: Option<VaultStore>,
     pub pending_lock_paths: Vec<PathBuf>,
     pub pending_unlock_path: Option<PathBuf>,
+    pub presets: PublicPresets,
 }
 
 impl AppController {
@@ -116,6 +118,10 @@ impl AppController {
         } else {
             Some(VaultStore::open_or_create(&paths.db_path, None).map_err(|e| e.to_string())?)
         };
+        let mut presets = PublicPresets::load(&paths.config_dir);
+        if let Some(s) = &store {
+            presets.sync_from_store(s, &paths.config_dir);
+        }
 
         Ok(Self {
             platform,
@@ -123,6 +129,7 @@ impl AppController {
             store,
             pending_lock_paths: Vec::new(),
             pending_unlock_path: None,
+            presets,
         })
     }
 
@@ -134,7 +141,15 @@ impl AppController {
         let store =
             VaultStore::open_or_create(&self.db_path, Some(password)).map_err(|e| e.to_string())?;
         self.store = Some(store);
+        self.sync_presets();
         Ok(())
+    }
+
+    pub fn sync_presets(&mut self) {
+        if let Some(store) = &self.store {
+            self.presets
+                .sync_from_store(store, &presets_dir_from_db(&self.db_path));
+        }
     }
 
     pub fn prepare_lock_job(&self, req: &LockRequest<'_>) -> Result<LockJob, String> {
@@ -165,7 +180,7 @@ impl AppController {
             .store
             .as_ref()
             .map(|s| s.settings().quick_header_mb)
-            .unwrap_or(4)
+            .unwrap_or(self.presets.settings.quick_header_mb)
             .clamp(1, 64);
 
         Ok(LockJob {
@@ -186,19 +201,33 @@ impl AppController {
 
     pub fn commit_lock_outcome(&mut self, outcome: LockJobOutcome) {
         self.pending_lock_paths.clear();
-        if let Some(store) = self.store.as_mut() {
-            for (rec, recovery_key) in outcome.new_records {
-                if let Ok(id) = store.upsert_record(rec) {
-                    match recovery_key {
-                        Some(key) => {
-                            let _ = store_recovery_key(&id, key.as_str());
-                        }
-                        None => {
-                            let _ = delete_recovery_key(&id);
-                        }
+        let dir = presets_dir_from_db(&self.db_path);
+        for (rec, recovery_key) in outcome.new_records {
+            let preset = ItemLockPreset {
+                profile_id: rec.profile_id.clone(),
+                mode: rec.lock_mode,
+                hide_mode: rec.hide_mode,
+                obfuscate_name: rec.obfuscate_name,
+                create_recovery: rec.create_recovery,
+                auto_lock_secs: rec.auto_lock_secs,
+            };
+            self.presets
+                .record_item_preset(&rec.original_path, &rec.vault_path, preset, &dir);
+            if let Some(store) = self.store.as_mut()
+                && let Ok(id) = store.upsert_record(rec)
+            {
+                crate::relock::cancel_relock(&self.db_path, &id);
+                match recovery_key {
+                    Some(key) => {
+                        let _ = store_recovery_key(&id, key.as_str());
+                    }
+                    None => {
+                        let _ = delete_recovery_key(&id);
                     }
                 }
             }
+        }
+        if let Some(store) = self.store.as_ref() {
             let _ = store.save();
         }
     }
@@ -226,18 +255,94 @@ impl AppController {
     }
 
     pub fn commit_unlock_outcome(&mut self, outcome: &UnlockJobOutcome) {
+        let mut relock_info: Option<(String, LockMode, HideMode, bool, bool)> = None;
         if let Some(store) = self.store.as_mut() {
-            let matching_id = store
+            let found = store
                 .records()
                 .iter()
                 .find(|r| r.vault_path == outcome.vault_path)
-                .map(|r| r.id.clone());
-            if let Some(id) = matching_id {
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        r.lock_mode,
+                        r.hide_mode,
+                        r.obfuscate_name,
+                        r.create_recovery,
+                    )
+                });
+            if let Some((id, mode, hide_mode, obfuscate_name, create_recovery)) = found {
                 let _ = store.set_record_auto_lock(&id, outcome.auto_lock_secs);
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
+                relock_info = Some((id, mode, hide_mode, obfuscate_name, create_recovery));
             }
+        } else if let Some(preset) = self.presets.find_for_path(&outcome.vault_path) {
+            let fallback_id = format!("preset-{:016x}", simple_path_hash(&outcome.restored_path));
+            relock_info = Some((
+                fallback_id,
+                preset.mode,
+                preset.hide_mode,
+                preset.obfuscate_name,
+                preset.create_recovery,
+            ));
         }
+
+        let settings = self
+            .store
+            .as_ref()
+            .map(|s| s.settings())
+            .unwrap_or(&self.presets.settings);
+        let effective_timeout = match outcome.auto_lock_secs {
+            Some(0) => None,
+            Some(secs) => Some(secs),
+            None if settings.auto_lock_enabled && settings.default_auto_lock_secs > 0 => {
+                Some(settings.default_auto_lock_secs)
+            }
+            None => None,
+        };
+
+        if let Some((id, mode, hide_mode, obfuscate_name, create_recovery)) = relock_info {
+            if let Some(timeout_secs) = effective_timeout
+                && let Some(pw) = &outcome.relock_password
+            {
+                let quick_mb = settings.quick_header_mb.clamp(1, 64);
+                let spec = crate::relock::RelockSpec {
+                    id,
+                    restored_path: outcome.restored_path.clone(),
+                    vault_path: outcome.vault_path.clone(),
+                    mode,
+                    hide_mode,
+                    obfuscate_name,
+                    create_recovery,
+                    quick_header_bytes: quick_mb * 1024 * 1024,
+                    password: pw.to_string(),
+                    timeout_secs,
+                };
+                crate::relock::schedule_relock(&self.db_path, &spec);
+            } else {
+                crate::relock::cancel_relock(&self.db_path, &id);
+            }
+        } else if let Some(timeout_secs) = effective_timeout
+            && let Some(pw) = &outcome.relock_password
+        {
+            // Support per-item Auto-Lock even for untracked .vfg files unlocked via double-click.
+            let id = format!("ad-hoc-{:016x}", simple_path_hash(&outcome.restored_path));
+            let quick_mb = settings.quick_header_mb.clamp(1, 64);
+            let spec = crate::relock::RelockSpec {
+                id,
+                restored_path: outcome.restored_path.clone(),
+                vault_path: outcome.vault_path.clone(),
+                mode: settings.default_lock_mode,
+                hide_mode: settings.default_hide_mode,
+                obfuscate_name: settings.obfuscate_vault_names,
+                create_recovery: settings.default_create_recovery_key,
+                quick_header_bytes: quick_mb * 1024 * 1024,
+                password: pw.to_string(),
+                timeout_secs,
+            };
+            crate::relock::schedule_relock(&self.db_path, &spec);
+        }
+
         self.sync_agent();
     }
 
@@ -278,14 +383,18 @@ impl AppController {
             let _ = store.remove_profile(&id);
             return Err(err.to_string());
         }
-        store.save().map_err(|e| e.to_string())
+        store.save().map_err(|e| e.to_string())?;
+        self.sync_presets();
+        Ok(())
     }
 
     pub fn remove_profile(&mut self, id: &str) -> Result<(), String> {
         let store = self.store_mut()?;
         store.remove_profile(id).map_err(|e| e.to_string())?;
         let _ = delete_profile_secret(id);
-        store.save().map_err(|e| e.to_string())
+        store.save().map_err(|e| e.to_string())?;
+        self.sync_presets();
+        Ok(())
     }
 
     pub fn remove_record(&mut self, id: &str) -> Result<(), String> {
@@ -293,7 +402,9 @@ impl AppController {
         store.remove_record(id).map_err(|e| e.to_string())?;
         let _ = delete_recovery_key(id);
         store.save().map_err(|e| e.to_string())?;
+        crate::relock::cancel_relock(&self.db_path, id);
         self.sync_agent();
+        self.sync_presets();
         Ok(())
     }
 
@@ -306,7 +417,9 @@ impl AppController {
             let _ = delete_recovery_key(&id);
         }
         store.save().map_err(|e| e.to_string())?;
+        crate::relock::clear_all_relocks(&self.db_path);
         self.sync_agent();
+        self.sync_presets();
         Ok(count)
     }
 
@@ -365,6 +478,7 @@ impl AppController {
             let _ = self.platform.set_autostart_agent(&exe, update.auto_lock);
         }
         self.sync_agent();
+        self.sync_presets();
         Ok(())
     }
 
@@ -399,7 +513,9 @@ impl AppController {
         }
         self.store_mut()?
             .replace_payload(payload)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.sync_presets();
+        Ok(())
     }
 
     pub fn set_master_password(&mut self, password: &str) -> Result<(), String> {
@@ -457,20 +573,12 @@ impl AppController {
     }
 
     pub fn sync_agent(&self) {
-        let needs = self
+        let queue_has_items = !crate::relock::load_queue(&self.db_path).is_empty();
+        let store_needs = self
             .store
             .as_ref()
             .is_some_and(VaultStore::needs_background_agent);
-        let ep = endpoint_name(EndpointKind::Agent);
-        if needs {
-            if send_request(&ep, &IpcRequest::AgentReload).is_err()
-                && let Ok(exe) = std::env::current_exe()
-            {
-                let _ = Command::new(exe).arg("--agent").spawn();
-            }
-        } else {
-            let _ = send_request(&ep, &IpcRequest::AgentShutdown);
-        }
+        crate::relock::notify_agent_state(queue_has_items || store_needs);
     }
 
     pub fn profile_secret_label(profile: &PasswordProfile) -> &'static str {
@@ -499,35 +607,53 @@ impl AppController {
 
     pub fn preferred_unlock_auto_lock(&self) -> Option<u64> {
         let path = self.pending_unlock_path.as_ref()?;
-        let store = self.store.as_ref()?;
-        store
-            .records()
-            .iter()
-            .rev()
-            .find(|r| &r.vault_path == path)
-            .and_then(|r| r.auto_lock_secs)
+        if let Some(store) = self.store.as_ref()
+            && let Some(rec) = store.records().iter().rev().find(|r| &r.vault_path == path)
+        {
+            return rec.auto_lock_secs;
+        }
+        self.presets
+            .find_for_path(path)
+            .and_then(|p| p.auto_lock_secs)
     }
 
     pub fn preferred_lock_defaults(&self) -> Option<LastLockDefaults> {
         let first = self.pending_lock_paths.first()?;
-        let store = self.store.as_ref()?;
-        let rec = store
-            .records()
-            .iter()
-            .rev()
-            .find(|r| &r.original_path == first)?;
-        let profile_index = rec
+        if let Some(store) = self.store.as_ref()
+            && let Some(rec) = store
+                .records()
+                .iter()
+                .rev()
+                .find(|r| &r.original_path == first)
+        {
+            let profile_index = rec
+                .profile_id
+                .as_deref()
+                .and_then(|pid| store.profiles().iter().position(|p| p.id == pid))
+                .map(|i| i + 1);
+            return Some(LastLockDefaults {
+                profile_index,
+                mode: rec.lock_mode,
+                hide_mode: rec.hide_mode,
+                obfuscate_name: rec.obfuscate_name,
+                create_recovery: rec.create_recovery,
+                auto_lock_secs: rec.auto_lock_secs,
+            });
+        }
+
+        let preset = self.presets.find_for_path(first)?;
+        let profile_index = preset
             .profile_id
             .as_deref()
-            .and_then(|pid| store.profiles().iter().position(|p| p.id == pid))
+            .and_then(|pid| self.presets.profiles.iter().position(|p| p.id == pid))
             .map(|i| i + 1);
         Some(LastLockDefaults {
             profile_index,
-            mode: rec.lock_mode,
-            hide_mode: rec.hide_mode,
-            obfuscate_name: rec.obfuscate_name,
-            create_recovery: rec.create_recovery,
-            auto_lock_secs: rec.auto_lock_secs,
+            mode: preset.mode,
+            hide_mode: preset.hide_mode,
+            obfuscate_name: preset.obfuscate_name,
+            create_recovery: preset.create_recovery,
+            auto_lock_secs: preset.auto_lock_secs,
         })
     }
 
@@ -536,27 +662,47 @@ impl AppController {
         typed_password: &str,
         profile_index: usize,
     ) -> Result<ResolvedLockSecret, String> {
-        if profile_index > 0
-            && let Some(store) = self.store.as_ref()
-            && let Some(profile) = store.profiles().get(profile_index - 1)
-        {
-            let secret = if !typed_password.is_empty() {
-                Zeroizing::new(typed_password.to_owned())
-            } else if let Ok(Some(saved)) = load_profile_secret(&profile.id) {
-                saved
-            } else if let Some(cached) = &profile.cached_secret {
-                cached.clone()
-            } else {
-                return Err(format!(
-                    "Profile '{}' has no saved password. Type it below or recreate the profile.",
-                    profile.name
-                ));
-            };
-            return Ok(ResolvedLockSecret {
-                secret,
-                profile_id: Some(profile.id.clone()),
-                auto_lock_secs: profile.auto_lock_secs,
-            });
+        if profile_index > 0 {
+            if let Some(store) = self.store.as_ref()
+                && let Some(profile) = store.profiles().get(profile_index - 1)
+            {
+                let secret = if !typed_password.is_empty() {
+                    Zeroizing::new(typed_password.to_owned())
+                } else if let Ok(Some(saved)) = load_profile_secret(&profile.id) {
+                    saved
+                } else if let Some(cached) = &profile.cached_secret {
+                    cached.clone()
+                } else {
+                    return Err(format!(
+                        "Profile '{}' has no saved password. Type it below or recreate the profile.",
+                        profile.name
+                    ));
+                };
+                return Ok(ResolvedLockSecret {
+                    secret,
+                    profile_id: Some(profile.id.clone()),
+                    auto_lock_secs: profile.auto_lock_secs,
+                });
+            }
+
+            // When Master Password locks the DB, resolve profile names/keys via public presets + OS keyring.
+            if let Some(preset) = self.presets.profiles.get(profile_index - 1) {
+                let secret = if !typed_password.is_empty() {
+                    Zeroizing::new(typed_password.to_owned())
+                } else if let Ok(Some(saved)) = load_profile_secret(&preset.id) {
+                    saved
+                } else {
+                    return Err(format!(
+                        "Profile '{}' has no saved password in OS keyring. Type it below.",
+                        preset.name
+                    ));
+                };
+                return Ok(ResolvedLockSecret {
+                    secret,
+                    profile_id: Some(preset.id.clone()),
+                    auto_lock_secs: preset.auto_lock_secs,
+                });
+            }
         }
 
         if typed_password.is_empty() {
@@ -776,11 +922,13 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
             .map_err(|e| e.to_string())?
     };
 
+    let relock_password = (!job.use_recovery).then(|| job.secret.clone());
     Ok(UnlockJobOutcome {
         message: format!("Unlocked to {}", unlocked.restored_path.display()),
         vault_path: job.vault_path,
         restored_path: unlocked.restored_path,
         auto_lock_secs: job.auto_lock_secs,
+        relock_password,
     })
 }
 
@@ -873,6 +1021,15 @@ fn unlock_destination(vault_path: &Path) -> PathBuf {
         return parent.parent().unwrap_or(parent).to_path_buf();
     }
     parent.to_path_buf()
+}
+
+fn simple_path_hash(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 fn random_stem() -> vault_core::VaultResult<String> {

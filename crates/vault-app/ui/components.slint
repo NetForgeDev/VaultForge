@@ -167,6 +167,72 @@ export component VfProgressBar inherits VerticalLayout {
     }
 }
 
+export component VfLineEdit inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "";
+    in property <bool> is-password: false;
+    in property <bool> read-only: false;
+    in property <int> focus-trigger: 0;
+    changed focus-trigger => { input.focus(); }
+    callback accepted();
+    callback edited(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    public function copy-all() {
+        input.select-all();
+        input.copy();
+    }
+
+    public function paste-all() {
+        input.select-all();
+        input.paste();
+        root.edited(root.text);
+    }
+
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    background: input.has-focus ? #111c33 : Theme.surface-alt;
+    clip: true;
+
+    animate border-color, background { duration: 120ms; }
+
+    if root.text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder-text;
+        color: Theme.subtle;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        read-only: root.read-only;
+        input-type: root.is-password ? InputType.password : InputType.text;
+        accepted => { root.accepted(); }
+        edited => { root.edited(root.text); }
+    }
+}
+
 export component VfAutoLockRow inherits HorizontalLayout {
     in-out property <int> selected-index: 0;
     in-out property <string> custom-secs: "120";

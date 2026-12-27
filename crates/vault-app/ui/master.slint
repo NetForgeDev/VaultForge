@@ -1,5 +1,5 @@
-import { LineEdit } from "std-widgets.slint";
-import { Theme, VfButton, VfCard } from "components.slint";
+
+import { Theme, VfButton, VfCard, VfLineEdit } from "components.slint";
 
 export component MasterDialog inherits Window {
     title: "VaultForge — Unlock Dashboard";
@@ -18,6 +18,10 @@ export component MasterDialog inherits Window {
     in-out property <string> app-version: "1.3.0";
 
     callback submit(string);
+
+    public function focus-password() {
+        master-pw-input.focus-input();
+    }
 
     layout := VerticalLayout {
         padding: 18px;
@@ -61,10 +65,9 @@ export component MasterDialog inherits Window {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    LineEdit {
-                        height: 34px;
+                    master-pw-input := VfLineEdit {
                         horizontal-stretch: 1;
-                        input-type: InputType.password;
+                        is-password: true;
                         placeholder-text: "Enter Master Password";
                         text <=> root.password-input;
                         accepted => {
