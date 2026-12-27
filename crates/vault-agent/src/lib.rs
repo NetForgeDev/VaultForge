@@ -7,7 +7,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use monitor::{AgentState, PendingItem};
-use vault_db::VaultStore;
 use vault_ipc::{
     EndpointKind, IpcError, IpcRequest, IpcResponse, IpcServer, endpoint_name, send_request,
 };
@@ -97,6 +96,11 @@ fn run_loop(
 
         if last_idle_check.elapsed() >= IDLE_CHECK_INTERVAL {
             last_idle_check = Instant::now();
+            // Self-heal if an IPC shutdown message was missed: exit immediately when queue is empty.
+            state.update_pending(load_pending_items(db_path));
+            if state.is_empty() {
+                return;
+            }
             if let Ok(idle) = platform.idle_duration() {
                 for record_id in state.collect_due(idle, ACTIVITY_RESET_THRESHOLD) {
                     spawn_relock(&record_id);
@@ -109,36 +113,24 @@ fn run_loop(
 }
 
 fn load_pending_items(db_path: &Path) -> Vec<PendingItem> {
-    // Prefer the non-sensitive relock queue (IDs + timeouts only, works even when Master Password is on).
-    if let Some(dir) = db_path.parent() {
-        let queue_path = dir.join(RELOCK_QUEUE_FILE);
-        if queue_path.exists()
-            && let Ok(bytes) = std::fs::read(&queue_path)
-            && let Ok(entries) = serde_json::from_slice::<Vec<QueueEntry>>(&bytes)
-        {
-            return entries
-                .into_iter()
-                .filter(|e| e.timeout_secs > 0)
-                .map(|e| PendingItem {
-                    id: e.id,
-                    timeout_secs: e.timeout_secs,
-                })
-                .collect();
-        }
-    }
-
-    if VaultStore::is_encrypted(db_path).unwrap_or(true) {
-        return Vec::new();
-    }
-    let Ok(store) = VaultStore::open_or_create(db_path, None) else {
+    // Single source of truth: only items with an active entry in relock-queue.json
+    // have an ephemeral OS-keyring relock spec and can actually be auto-relocked.
+    let Some(dir) = db_path.parent() else {
         return Vec::new();
     };
-    store
-        .pending_auto_lock_items()
+    let queue_path = dir.join(RELOCK_QUEUE_FILE);
+    let Ok(bytes) = std::fs::read(&queue_path) else {
+        return Vec::new();
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<QueueEntry>>(&bytes) else {
+        return Vec::new();
+    };
+    entries
         .into_iter()
-        .map(|(rec, timeout_secs)| PendingItem {
-            id: rec.id.clone(),
-            timeout_secs,
+        .filter(|e| e.timeout_secs > 0)
+        .map(|e| PendingItem {
+            id: e.id,
+            timeout_secs: e.timeout_secs,
         })
         .collect()
 }

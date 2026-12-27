@@ -113,25 +113,11 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
             cb(&win, &st_done, &timer_done, outcome);
         }
         refresh_ui(&win, &st_done.borrow());
-        // Collapse popup height back down after VfProgressBar unmounts (e.g. wrong password).
+        // Fit popup back to exact content height after VfProgressBar unmounts (e.g. wrong password).
         let view = win.get_view_mode();
         if view != "dashboard" {
             let screen = st_done.borrow().primary_screen_size();
-            let logical_w = if view == "lock" { 540.0 } else { 500.0 };
-            let weak_fit = win.as_weak();
-            Timer::single_shot(Duration::from_millis(20), move || {
-                if let Some(w) = weak_fit.upgrade() {
-                    let handle = w.window();
-                    let scale = handle.scale_factor().max(1.0);
-                    handle.set_size(PhysicalSize::new((logical_w * scale) as u32, 1));
-                    let weak_c = w.as_weak();
-                    Timer::single_shot(Duration::from_millis(25), move || {
-                        if let Some(wc) = weak_c.upgrade() {
-                            center_window(wc.window(), screen);
-                        }
-                    });
-                }
-            });
+            fit_popup_and_center(&win, screen, view.as_str());
         }
     });
 }
@@ -333,42 +319,43 @@ pub(crate) fn center_window(handle: &slint::Window, screen: Option<(u32, u32)>) 
     handle.set_position(PhysicalPosition::new(x as i32, y as i32));
 }
 
-pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
-    let screen = ctrl.primary_screen_size();
-    let is_dashboard = view == "dashboard";
-    let logical_w = match view {
-        "dashboard" => 780.0,
-        "lock" => 540.0,
-        _ => 500.0,
-    };
+pub(crate) fn fit_popup_and_center(window: &MainWindow, screen: Option<(u32, u32)>, view: &str) {
+    let logical_w = if view == "lock" { 540.0 } else { 500.0 };
     let weak = window.as_weak();
-    Timer::single_shot(Duration::from_millis(20), move || {
+    Timer::single_shot(Duration::from_millis(25), move || {
         let Some(w) = weak.upgrade() else {
             return;
         };
         let handle = w.window();
         let scale = handle.scale_factor().max(1.0);
-        let target_w = (logical_w * scale) as u32;
-        if is_dashboard {
-            handle.set_size(PhysicalSize::new(target_w, (580.0 * scale) as u32));
-            center_window(handle, screen);
-            return;
-        }
-        // Only clamp down when shrinking from a larger window (e.g. dashboard -> lock/unlock),
-        // then wait one tick so handle.size() reflects the true clamped layout height before centering.
-        let current = handle.size();
-        if current.width != target_w || current.height > (620.0 * scale) as u32 {
-            handle.set_size(PhysicalSize::new(target_w, 1));
-            let weak_center = w.as_weak();
-            Timer::single_shot(Duration::from_millis(25), move || {
-                if let Some(win) = weak_center.upgrade() {
-                    center_window(win.window(), screen);
-                }
-            });
-        } else {
-            center_window(handle, screen);
-        }
+        // Never pass height = 1 to set_size; read the exact Slint layout height directly.
+        let logical_h = w.get_content_height().max(180.0);
+        let target_w = (logical_w * scale).round() as u32;
+        let target_h = (logical_h * scale).round() as u32;
+        handle.set_size(PhysicalSize::new(target_w, target_h));
+        center_window(handle, screen);
     });
+}
+
+pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
+    let screen = ctrl.primary_screen_size();
+    if view == "dashboard" {
+        let weak = window.as_weak();
+        Timer::single_shot(Duration::from_millis(20), move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let handle = w.window();
+            let scale = handle.scale_factor().max(1.0);
+            handle.set_size(PhysicalSize::new(
+                (780.0 * scale).round() as u32,
+                (580.0 * scale).round() as u32,
+            ));
+            center_window(handle, screen);
+        });
+        return;
+    }
+    fit_popup_and_center(window, screen, view);
 }
 
 pub(crate) fn lock_mode_from_index(idx: i32) -> LockMode {

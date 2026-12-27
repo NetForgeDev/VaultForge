@@ -160,9 +160,7 @@ pub fn perform_auto_relock(record_id: &str) {
         return;
     };
 
-    // Wipe the ephemeral secret from OS keyring immediately after relock succeeds.
-    cancel_relock(&paths.db_path, record_id);
-
+    // Persist locked state and presets BEFORE clearing the queue and shutting down the agent.
     let dir = presets_dir_from_db(&paths.db_path);
     let mut presets = PublicPresets::load(&dir);
     for (rec, _) in &outcome.new_records {
@@ -189,6 +187,9 @@ pub fn perform_auto_relock(record_id: &str) {
         let _ = store.relocate_record(&spec.id, rec.vault_path);
         let _ = store.save();
     }
+
+    // Wipe the ephemeral secret from OS keyring and stop the agent when no items remain.
+    cancel_relock(&paths.db_path, record_id);
 }
 
 fn upsert_entry(entries: &mut Vec<QueueEntry>, entry: QueueEntry) {

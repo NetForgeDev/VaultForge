@@ -29,6 +29,7 @@ export component MainWindow inherits Window {
 
     // View router: "master" | "lock" | "unlock" | "dashboard"
     in-out property <string> view-mode: "dashboard";
+    out property <length> content-height: main-layout.preferred-height;
     in-out property <int> active-tab: 0;
     in-out property <string> status-text: "";
     in-out property <bool> is-error: false;
