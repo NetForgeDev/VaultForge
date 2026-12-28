@@ -4,6 +4,11 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-28
+
+### Fixed
+- **In-place folder locking on Windows (`apply_folder_sealed_lock`):** Removed the `(IO)` Inherit-Only flag from `icacls /deny` so opening, listing, modifying, or dropping files directly into a locked folder is properly blocked in Explorer with Access Denied, while preserving owner `WRITE_DAC` for elevation-free unlocking and explicit read access on `desktop.ini` and `.vaultforge-meta.vfg`.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

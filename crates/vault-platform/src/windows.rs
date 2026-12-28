@@ -433,19 +433,20 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
         let _ = set_readonly_flag(folder, true);
     }
 
-    let s1 = Command::new("icacls")
-        .args([
-            &target,
-            "/deny",
-            "*S-1-1-0:(OI)(CI)(IO)(RD,WD,AD,REA,WEA,X,DE)",
-        ])
+    let meta_file = folder.join(".vaultforge-meta.vfg");
+    for readable in [&desktop_ini, &meta_file] {
+        if readable.exists() {
+            let _ = apply_hidden_flags(readable, true, true);
+        }
+    }
+
+    // Apply (OI)(CI) directly (no Inherit-Only flag) so opening or listing the folder itself
+    // is blocked in Explorer while omitting WRITE_DAC lets VaultForge unlock without elevation.
+    let status = Command::new("icacls")
+        .args([&target, "/deny", "*S-1-1-0:(OI)(CI)(RD,WD,AD,REA,WEA,X,DE)"])
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
-    let s2 = Command::new("icacls")
-        .args([&target, "/deny", "*S-1-1-0:(WD,AD)"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()?;
-    if !s1.success() || !s2.success() {
+    if !status.success() {
         let _ = Command::new("icacls")
             .args([&target, "/remove:d", "*S-1-1-0"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -456,9 +457,8 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
     }
 
     // Explicit Allow Read overrides inherited Deny so Explorer reads desktop.ini and VaultForge inspects .vaultforge-meta.vfg.
-    for readable in [desktop_ini, folder.join(".vaultforge-meta.vfg")] {
+    for readable in [desktop_ini, meta_file] {
         if readable.exists() {
-            let _ = apply_hidden_flags(&readable, true, true);
             let _ = Command::new("icacls")
                 .args([&readable.display().to_string(), "/grant", "*S-1-1-0:R"])
                 .creation_flags(CREATE_NO_WINDOW)
