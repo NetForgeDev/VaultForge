@@ -13,7 +13,8 @@ use vault_core::{
 use vault_db::{HideMode, NewRecord};
 
 use crate::job_types::{
-    LockJob, LockJobOutcome, ResumeJob, RollbackJob, UnlockJob, UnlockJobOutcome,
+    LockJob, LockJobOutcome, ResumeJob, RollbackJob, UnlockBatchJob, UnlockBatchOutcome, UnlockJob,
+    UnlockJobOutcome,
 };
 use vault_platform::{PlatformAdapter, current_platform};
 
@@ -51,19 +52,26 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
 
     let paths = std::mem::take(&mut job.paths);
     let count = paths.len();
-    let mut last_recovery = None;
+    let mut generated_keys: Vec<(String, zeroize::Zeroizing<String>)> = Vec::new();
     let mut new_records = Vec::new();
+    let mut failed_notes = Vec::new();
 
     for src in paths {
         let target = classify_target(&src);
         let (parent, stem, display_name, kind) = describe_target(&src, &target);
-        let vault_path = target_vault_path(
+        let vault_path = match target_vault_path(
             platform.as_ref(),
             parent,
             &stem,
             job.hide_mode,
             job.obfuscate_name,
-        )?;
+        ) {
+            Ok(vp) => vp,
+            Err(err) => {
+                failed_notes.push(format!("{display_name}: {err}"));
+                continue;
+            }
+        };
 
         let (res, record_vault_path) = match dispatch_lock_single(
             platform.as_ref(),
@@ -88,13 +96,17 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
                     message: format!(
                         "Paused & saved ({completed_chunks}/{total_chunks} chunks). Resume anytime from Dashboard."
                     ),
-                    recovery_key: None,
+                    recovery_key: format_generated_keys(&generated_keys),
                     new_records,
                     first_vault_path: None,
                     is_paused: true,
+                    failed_notes,
                 });
             }
-            Err(err) => return Err(err.to_string()),
+            Err(err) => {
+                failed_notes.push(format!("{display_name}: {err}"));
+                continue;
+            }
         };
 
         apply_post_lock_flags(
@@ -104,20 +116,112 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
             job.delete_protected,
         );
         let item_rk = res.recovery_key.clone();
-        last_recovery = res.recovery_key.or(last_recovery);
+        if let Some(rk) = res.recovery_key {
+            generated_keys.push((display_name.clone(), rk));
+        }
         new_records.push((
             build_record(display_name, kind, src, record_vault_path, &job, None),
             item_rk,
         ));
     }
 
+    if new_records.is_empty() && !failed_notes.is_empty() {
+        return Err(failed_notes.join(" | "));
+    }
+
+    let ok_count = new_records.len();
+    let message = if failed_notes.is_empty() {
+        format!("Locked {ok_count} item(s){skipped_note}.")
+    } else {
+        format!(
+            "Locked {ok_count}/{count} item(s){skipped_note}. Failed: {}",
+            failed_notes.join(" | ")
+        )
+    };
     let first_vault_path = new_records.first().map(|(r, _)| r.vault_path.clone());
     Ok(LockJobOutcome {
-        message: format!("Locked {count} item(s){skipped_note}."),
-        recovery_key: last_recovery,
+        message,
+        recovery_key: format_generated_keys(&generated_keys),
         new_records,
         first_vault_path,
         is_paused: false,
+        failed_notes,
+    })
+}
+
+fn format_generated_keys(
+    keys: &[(String, zeroize::Zeroizing<String>)],
+) -> Option<zeroize::Zeroizing<String>> {
+    match keys {
+        [] => None,
+        [(_, single)] => Some(single.clone()),
+        many => {
+            let joined = many
+                .iter()
+                .map(|(name, key)| format!("{name}: {}", key.as_str()))
+                .collect::<Vec<_>>()
+                .join("  |  ");
+            Some(zeroize::Zeroizing::new(joined))
+        }
+    }
+}
+
+pub fn execute_unlock_batch(job: UnlockBatchJob) -> Result<UnlockBatchOutcome, String> {
+    use std::sync::atomic::Ordering;
+
+    if job.items.is_empty() {
+        return Err("No containers selected to unlock.".to_owned());
+    }
+    let total = job.items.len();
+    if total > 1 {
+        job.progress
+            .files_total
+            .store(total as u64, Ordering::Relaxed);
+    }
+
+    let mut unlocked = Vec::new();
+    let mut auth_failed = Vec::new();
+    let mut other_errors = Vec::new();
+
+    for (vault_path, delete_protected) in job.items {
+        let single = UnlockJob {
+            vault_path: vault_path.clone(),
+            secret: job.secret.clone(),
+            use_recovery: job.use_recovery,
+            progress: std::sync::Arc::clone(&job.progress),
+            auto_lock_secs: job.auto_lock_secs,
+            delete_protected,
+        };
+        match execute_unlock_job(single) {
+            Ok(outcome) => unlocked.push(outcome),
+            Err(err) => {
+                let lower = err.to_ascii_lowercase();
+                if lower.contains("authentication failed") {
+                    auth_failed.push(vault_path);
+                } else {
+                    let name = file_stem_or_default(&vault_path);
+                    other_errors.push(format!("{name}: {err}"));
+                }
+            }
+        }
+        if total > 1 {
+            job.progress.files_done.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    if unlocked.is_empty() && auth_failed.is_empty() && !other_errors.is_empty() {
+        return Err(other_errors.join(" | "));
+    }
+    if unlocked.is_empty() && !auth_failed.is_empty() && other_errors.is_empty() && total == 1 {
+        return Err(
+            "authentication failed: wrong password, recovery key, or tampered data".to_owned(),
+        );
+    }
+
+    Ok(UnlockBatchOutcome {
+        unlocked,
+        auth_failed,
+        other_errors,
     })
 }
 
@@ -313,6 +417,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
                 )],
                 first_vault_path: Some(vp),
                 is_paused: false,
+                failed_notes: Vec::new(),
             })
         }
         Err(VaultError::Paused {
@@ -332,6 +437,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
                 new_records: Vec::new(),
                 first_vault_path: None,
                 is_paused: true,
+                failed_notes: Vec::new(),
             })
         }
         Err(err) => {
@@ -355,24 +461,34 @@ pub fn execute_rollback_job(job: RollbackJob) -> Result<String, String> {
 }
 
 fn validate_lock_preflight(platform: &dyn PlatformAdapter, job: &LockJob) -> Result<(), String> {
-    if let Some(first) = job.paths.first() {
-        if job.delete_protected && cfg!(target_os = "windows") && !platform.supports_ntfs_acl(first)
+    if job.bundle_multi && job.paths.iter().any(|p| is_drive_root(p)) {
+        return Err(
+            "Cannot pack whole drives into one container. Uncheck bundling to lock each drive in place."
+                .to_owned(),
+        );
+    }
+    for path in &job.paths {
+        if job.delete_protected && cfg!(target_os = "windows") && !platform.supports_ntfs_acl(path)
         {
+            return Err(format!(
+                "Delete protection requires an NTFS drive ({}).",
+                path.display()
+            ));
+        }
+        if is_drive_root(path) && job.mode == LockMode::FullStream {
             return Err(
-                "Delete protection requires an NTFS drive (not supported on FAT32/exFAT)."
+                "Whole-drive locking requires Quick Vault or Shield Lock (Full AES needs 2x drive space)."
                     .to_owned(),
             );
         }
-        if is_drive_root(first) && job.mode == LockMode::FullStream {
-            return Err(
-                "Whole-drive locking requires Quick Vault or Shield Lock (Full AES needs 2x drive space).".to_owned(),
-            );
-        }
         if job.mode == LockMode::ShieldAcl
-            && (is_drive_root(first) || (first.is_dir() && job.hide_mode != HideMode::Stealth))
-            && !platform.supports_ntfs_acl(first)
+            && (is_drive_root(path) || (path.is_dir() && job.hide_mode != HideMode::Stealth))
+            && !platform.supports_ntfs_acl(path)
         {
-            return Err("Shield Lock on folders/drives requires an NTFS drive (use Quick Vault or Full AES here).".to_owned());
+            return Err(format!(
+                "Shield Lock on folders/drives requires an NTFS drive ({}).",
+                path.display()
+            ));
         }
     }
     if job.mode == LockMode::FullStream
@@ -432,6 +548,7 @@ fn execute_bundle_lock(
         new_records: vec![(rec, item_rk)],
         first_vault_path,
         is_paused: false,
+        failed_notes: Vec::new(),
     })
 }
 

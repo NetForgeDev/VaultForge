@@ -57,6 +57,20 @@ pub struct UnlockResult {
     pub metadata: SecretMetadata,
 }
 
+/// Resolves a file, locked folder, or locked drive root (`Drive.vfg`) to its unlock target.
+pub fn resolve_vault_target(path: &Path) -> Option<PathBuf> {
+    if is_vault_file(path) {
+        return Some(path.to_path_buf());
+    }
+    if crate::sealed::is_drive_root(path) {
+        let stub = path.join("Drive.vfg");
+        if stub.is_file() && is_vault_file(&stub) {
+            return Some(stub);
+        }
+    }
+    None
+}
+
 pub fn is_vault_file(path: &Path) -> bool {
     if crate::shield::is_locked_folder(path) {
         return true;

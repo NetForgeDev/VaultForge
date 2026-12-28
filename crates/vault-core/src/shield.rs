@@ -452,7 +452,10 @@ fn collect_drive_nested(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) 
             .file_name()
             .into_string()
             .map_err(|_| VaultError::InvalidPath(path.display().to_string()))?;
-        if name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case(FOLDER_META_FILE) {
+        if name.eq_ignore_ascii_case("desktop.ini")
+            || name.eq_ignore_ascii_case(".vaultforge-desktop.ini.bak")
+            || name.eq_ignore_ascii_case(FOLDER_META_FILE)
+        {
             continue;
         }
         let rel = format!("{prefix}/{name}");

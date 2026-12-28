@@ -11,7 +11,8 @@ pub mod shield;
 
 pub use engine::{
     LockOptions, LockResult, UnlockResult, UnlockSecret, inspect_vault, is_vault_file, lock_bundle,
-    lock_bundle_with_progress, lock_path, unlock_vault, unlock_vault_with_progress,
+    lock_bundle_with_progress, lock_path, resolve_vault_target, unlock_vault,
+    unlock_vault_with_progress,
 };
 pub use error::{VaultError, VaultResult};
 pub use format::{ItemKind, KdfParams, LockMode, PublicHeader, SecretMetadata};

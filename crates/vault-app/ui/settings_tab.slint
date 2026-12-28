@@ -9,6 +9,7 @@ export component SettingsTab inherits VfCard {
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> default-delete-protection: false;
+    in-out property <bool> default-create-recovery: true;
     in-out property <bool> check-updates-startup: true;
     in-out property <bool> auto-close-after-action: false;
     in property <bool> has-master-password: false;
@@ -110,6 +111,11 @@ export component SettingsTab inherits VfCard {
             CheckBox {
                 text: "Prevent deleting locked files and folders by default (NTFS / macOS)";
                 checked <=> root.default-delete-protection;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Generate Recovery Key by default";
+                checked <=> root.default-create-recovery;
                 toggled => { root.save-settings(); }
             }
             CheckBox {

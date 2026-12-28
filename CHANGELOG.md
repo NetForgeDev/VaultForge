@@ -4,6 +4,21 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] - 2026-12-28
+
+### Added
+- **Separate Lock / Unlock / Resume / Rollback popup window (`action_window.slint`, `action_popup.rs`):** Launching Lock, Unlock, Resume, or Rollback from the Dashboard now opens an independent OS window so the Dashboard stays open and refreshes live as operations complete.
+- **Multi-select Unlock with per-item password handling & `Skip`:** Selecting multiple locked `.vfg` containers or locked drives tries the entered password across all of them, unlocks every match immediately, and keeps any remaining containers queued so you can enter their passwords or skip them.
+- **Mixed-selection routing (`Lock` & `Unlock` together):** Right-clicking a mix of locked and unlocked items clearly summarizes both counts and offers an **`Unlock Locked (N)`** button right inside the Lock popup.
+- **Locked drive detection on right-click (`resolve_vault_target`):** Right-clicking a locked drive root (e.g. `E:\` containing `Drive.vfg`) now resolves directly to Unlock instead of opening Lock.
+- **Default `Generate Recovery Key` toggle in Settings:** Exposes the existing `default_create_recovery_key` preference directly under **Settings → Security & Defaults**.
+- **Shorter Crockford Base32 Recovery Keys (`crypto.rs`):** New keys use compact 24-character **120-bit Crockford Base32** (`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`, 41% shorter than 49-char hex, excluding confusing `I/L/O/U`), while remaining 100% backwards-compatible with legacy 40-char hex keys.
+- **Custom folder icon preservation (`windows.rs`):** Backs up and restores any existing user `desktop.ini` (and keeps `READONLY` set) when locking and unlocking in-place folders.
+
+### Changed
+- **Context menu labels:** Folder and drive shell entries now display **`[Lock/Unlock] VaultForge`** (Windows Explorer & Linux KDE Dolphin).
+- **Safer multi-select locking (`jobs.rs`, `controller.rs`):** Validates preflight rules across *all* selected items (not just the first), hides/rejects bundling when any selected item is a drive root, commits every successful item and its Recovery Key even if a later item fails, displays all generated keys when multiple items are locked, and loads remembered per-item presets only on single-select.
+
 ## [1.7.1] - 2026-12-28
 
 ### Fixed

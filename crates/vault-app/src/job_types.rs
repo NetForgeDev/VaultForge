@@ -47,6 +47,7 @@ pub struct LockJobOutcome {
     pub new_records: Vec<(NewRecord, Option<Zeroizing<String>>)>,
     pub first_vault_path: Option<PathBuf>,
     pub is_paused: bool,
+    pub failed_notes: Vec<String>,
 }
 
 pub struct UnlockJob {
@@ -56,6 +57,20 @@ pub struct UnlockJob {
     pub progress: Arc<ProgressTracker>,
     pub auto_lock_secs: Option<u64>,
     pub delete_protected: bool,
+}
+
+pub struct UnlockBatchJob {
+    pub items: Vec<(PathBuf, bool)>,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+    pub progress: Arc<ProgressTracker>,
+    pub auto_lock_secs: Option<u64>,
+}
+
+pub struct UnlockBatchOutcome {
+    pub unlocked: Vec<UnlockJobOutcome>,
+    pub auth_failed: Vec<PathBuf>,
+    pub other_errors: Vec<String>,
 }
 
 pub struct UnlockJobOutcome {
@@ -101,6 +116,7 @@ pub struct SettingsUpdate<'a> {
     pub check_updates: bool,
     pub auto_close: bool,
     pub delete_protection: bool,
+    pub create_recovery: bool,
 }
 
 pub struct LastLockDefaults {

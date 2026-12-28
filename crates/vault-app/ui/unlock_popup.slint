@@ -13,11 +13,13 @@ export component UnlockPopup inherits VfCard {
     in property <float> progress-value: 0.0;
     in property <string> progress-label: "";
     in property <int> focus-nonce: 0;
+    in property <int> remaining-unlock-count: 0;
 
     callback submit-unlock();
     callback toggle-pause();
     callback save-and-pause();
     callback cancel-operation();
+    callback skip-unlock-item();
 
     vertical-stretch: 0;
     VerticalLayout {
@@ -41,6 +43,10 @@ export component UnlockPopup inherits VfCard {
                 text: root.is-busy ? "Working..." : root.unlock-action-label;
                 primary: true;
                 clicked => { if !root.is-busy { root.submit-unlock(); } }
+            }
+            if root.remaining-unlock-count > 1 && !root.is-busy: VfButton {
+                text: "Skip";
+                clicked => { root.skip-unlock-item(); }
             }
         }
         if root.unlock-action-label == "Unlock Now" && !root.unlock-with-recovery: VfAutoLockRow {

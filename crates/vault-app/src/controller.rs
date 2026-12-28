@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use vault_core::format::VAULT_EXTENSION;
-use vault_core::{KdfParams, ProgressTracker, inspect_resume, is_vault_file, resume_sibling_path};
+use vault_core::{
+    KdfParams, ProgressTracker, inspect_resume, is_drive_root, resolve_vault_target,
+    resume_sibling_path,
+};
 use vault_db::{
     HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, PasswordProfile, VaultRecord,
     VaultStore, export_backup_text, import_backup_text,
@@ -16,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::job_types::{
     LastLockDefaults, LockJob, LockJobOutcome, LockRequest, ResumeJob, RollbackJob, SettingsUpdate,
-    UnlockActionMode, UnlockJob, UnlockJobOutcome,
+    UnlockActionMode, UnlockBatchJob, UnlockJobOutcome,
 };
 use crate::pending_sync::{
     PendingRecordData, PendingSyncEvent, drain_events, enqueue_event, has_pending_events,
@@ -38,6 +41,7 @@ pub struct AppController {
     pub store: Option<VaultStore>,
     pub pending_lock_paths: Vec<PathBuf>,
     pub pending_unlock_path: Option<PathBuf>,
+    pub pending_unlock_paths: Vec<PathBuf>,
     pub unlock_action_mode: UnlockActionMode,
     pub pending_paused_record_id: Option<String>,
     pub presets: PublicPresets,
@@ -64,6 +68,7 @@ impl AppController {
             store,
             pending_lock_paths: Vec::new(),
             pending_unlock_path: None,
+            pending_unlock_paths: Vec::new(),
             unlock_action_mode: UnlockActionMode::Unlock,
             pending_paused_record_id: None,
             presets,
@@ -221,7 +226,7 @@ impl AppController {
             .pending_lock_paths
             .iter()
             .cloned()
-            .partition(|p| !is_vault_file(p));
+            .partition(|p| resolve_vault_target(p).is_none());
         if unlocked_paths.is_empty() {
             return Err("Selected item(s) are already locked.".to_owned());
         }
@@ -240,7 +245,7 @@ impl AppController {
             auto_lock_secs: req.auto_lock_secs.or(auto_lock_secs),
             mode: req.mode,
             create_recovery: req.create_recovery,
-            bundle_multi: req.bundle_multi,
+            bundle_multi: req.bundle_multi && !self.has_drive_in_pending_lock(),
             hide_mode: req.hide_mode,
             obfuscate_name: req.obfuscate_name,
             quick_header_bytes: quick_mb * 1024 * 1024,
@@ -284,38 +289,72 @@ impl AppController {
         }
     }
 
-    pub fn prepare_unlock_job(
+    pub fn prepare_unlock_batch_job(
         &self,
         secret_text: &str,
         use_recovery: bool,
         auto_lock_secs: Option<u64>,
-    ) -> Result<UnlockJob, String> {
-        let vault_path = self
-            .pending_unlock_path
-            .clone()
-            .ok_or_else(|| "No container selected.".to_owned())?;
+    ) -> Result<UnlockBatchJob, String> {
+        let targets = self.unlock_targets();
+        if targets.is_empty() {
+            return Err("No container selected.".to_owned());
+        }
         if secret_text.is_empty() {
             return Err("Password or Recovery Key cannot be empty.".to_owned());
         }
-        let delete_protected = self
-            .store
+        let items = targets
+            .into_iter()
+            .map(|vp| {
+                let dp = self.is_path_delete_protected(&vp);
+                (vp, dp)
+            })
+            .collect();
+        Ok(UnlockBatchJob {
+            items,
+            secret: Zeroizing::new(secret_text.to_owned()),
+            use_recovery,
+            progress: ProgressTracker::new(),
+            auto_lock_secs,
+        })
+    }
+
+    pub fn unlock_targets(&self) -> Vec<PathBuf> {
+        if !self.pending_unlock_paths.is_empty() {
+            self.pending_unlock_paths.clone()
+        } else {
+            self.pending_unlock_path.iter().cloned().collect()
+        }
+    }
+
+    pub fn set_unlock_targets(&mut self, paths: Vec<PathBuf>) {
+        self.pending_unlock_path = paths.first().cloned();
+        self.pending_unlock_paths = paths;
+    }
+
+    pub fn skip_first_unlock_target(&mut self) -> Vec<PathBuf> {
+        let mut targets = self.unlock_targets();
+        if !targets.is_empty() {
+            targets.remove(0);
+        }
+        self.set_unlock_targets(targets.clone());
+        targets
+    }
+
+    pub fn has_drive_in_pending_lock(&self) -> bool {
+        self.pending_lock_paths.iter().any(|p| is_drive_root(p))
+    }
+
+    fn is_path_delete_protected(&self, vault_path: &Path) -> bool {
+        self.store
             .as_ref()
             .and_then(|s| s.records().iter().find(|r| r.vault_path == vault_path))
             .map(|r| r.delete_protected)
             .or_else(|| {
                 self.presets
-                    .find_for_path(&vault_path)
+                    .find_for_path(vault_path)
                     .map(|p| p.delete_protected)
             })
-            .unwrap_or(false);
-        Ok(UnlockJob {
-            vault_path,
-            secret: Zeroizing::new(secret_text.to_owned()),
-            use_recovery,
-            progress: ProgressTracker::new(),
-            auto_lock_secs,
-            delete_protected,
-        })
+            .unwrap_or(false)
     }
 
     pub fn commit_unlock_outcome(&mut self, outcome: &UnlockJobOutcome) {
@@ -611,6 +650,7 @@ impl AppController {
         s.check_updates_on_startup = update.check_updates;
         s.auto_close_after_action = update.auto_close;
         s.default_delete_protection = update.delete_protection;
+        s.default_create_recovery_key = update.create_recovery;
         store.save().map_err(|e| e.to_string())?;
 
         if prev_auto_lock != update.auto_lock {
@@ -742,8 +782,17 @@ impl AppController {
         }
     }
 
-    pub fn all_are_vaults(paths: &[PathBuf]) -> bool {
-        !paths.is_empty() && paths.iter().all(|p| is_vault_file(p))
+    pub fn partition_targets(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut locked = Vec::new();
+        let mut unlocked = Vec::new();
+        for p in paths {
+            if let Some(target) = resolve_vault_target(&p) {
+                locked.push(target);
+            } else {
+                unlocked.push(p);
+            }
+        }
+        (locked, unlocked)
     }
 
     pub fn preferred_unlock_auto_lock(&self) -> Option<u64> {
@@ -759,6 +808,10 @@ impl AppController {
     }
 
     pub fn preferred_lock_defaults(&self) -> Option<LastLockDefaults> {
+        // Load remembered per-item settings only on single-select so Explorer ordering never surprises the user.
+        if self.pending_lock_paths.len() != 1 {
+            return None;
+        }
         let first = self.pending_lock_paths.first()?;
         if let Some(store) = self.store.as_ref()
             && let Some(rec) = store

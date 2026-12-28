@@ -10,6 +10,9 @@ export component LockPopup inherits VfCard {
     in-out property <bool> create-recovery: true;
     in-out property <bool> bundle-multi: false;
     in property <bool> multi-select: false;
+    in property <bool> has-drive-root: false;
+    in property <int> mixed-unlock-count: 0;
+    in property <bool> multi-keys-generated: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
@@ -71,7 +74,7 @@ export component LockPopup inherits VfCard {
             }
         }
         CheckBox { text: "Generate Recovery Key (strongly recommended)"; checked <=> root.create-recovery; }
-        if root.multi-select: CheckBox { text: "Pack all selected items into one .vfg container"; checked <=> root.bundle-multi; }
+        if root.multi-select && !root.has-drive-root: CheckBox { text: "Pack all selected items into one .vfg container"; checked <=> root.bundle-multi; }
         HorizontalLayout {
             spacing: 8px;
             Text { text: "Visibility:"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
@@ -96,7 +99,7 @@ export component LockPopup inherits VfCard {
             VerticalLayout {
                 padding: 10px;
                 spacing: 6px;
-                Text { text: "Save this Recovery Key somewhere safe (shown once):"; color: Theme.warning-text; font-size: 11px; }
+                Text { text: root.multi-keys-generated ? "Recovery Keys (also saved individually in Dashboard / OS keyring):" : "Save this Recovery Key somewhere safe (shown once):"; color: Theme.warning-text; font-size: 11px; }
                 HorizontalLayout {
                     spacing: 6px;
                     rk-input := LineEdit { height: 34px; horizontal-stretch: 1; text: root.recovery-key-output; read-only: true; }
@@ -119,6 +122,10 @@ export component LockPopup inherits VfCard {
             if root.is-busy: VfButton { text: root.is-paused ? "Resume" : "Pause"; clicked => { root.toggle-pause(); } }
             if root.is-busy && root.lock-mode-index == 0: VfButton { text: "Save & Exit"; clicked => { root.save-and-pause(); } }
             if root.is-busy: VfButton { text: "Cancel"; danger: true; clicked => { root.cancel-operation(); } }
+            if root.mixed-unlock-count > 0 && root.recovery-key-output == "" && !root.is-busy: VfButton {
+                text: "Unlock Locked (" + root.mixed-unlock-count + ")";
+                clicked => { root.switch-to-unlock(); }
+            }
             if root.recovery-key-output != "" && !root.is-busy: VfButton { text: "Switch to Unlock"; primary: true; clicked => { root.switch-to-unlock(); } }
             if root.recovery-key-output == "" || root.is-busy: VfButton {
                 text: root.is-paused ? "Paused" : root.is-busy ? "Locking..." : "Lock Now";

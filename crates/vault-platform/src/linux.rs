@@ -56,7 +56,7 @@ impl PlatformAdapter for LinuxAdapter {
         let kio_dir = data_home.join("kio/servicemenus");
         fs::create_dir_all(&kio_dir)?;
         let service_menu = format!(
-            "[Desktop Entry]\nType=Service\nMimeType=all/allfiles;inode/directory;\nActions=VaultForgeContext;\n\n[Desktop Action VaultForgeContext]\nName=VaultForge\nIcon={icon}\nExec=\"{exe}\" --context %F\n"
+            "[Desktop Entry]\nType=Service\nMimeType=all/allfiles;inode/directory;\nActions=VaultForgeContext;\n\n[Desktop Action VaultForgeContext]\nName=[Lock/Unlock] VaultForge\nIcon={icon}\nExec=\"{exe}\" --context %F\n"
         );
         fs::write(kio_dir.join(DESKTOP_ID), service_menu)?;
 

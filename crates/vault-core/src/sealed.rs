@@ -761,6 +761,7 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResu
             .into_string()
             .map_err(|_| VaultError::InvalidPath(path.display().to_string()))?;
         if name.eq_ignore_ascii_case("desktop.ini")
+            || name.eq_ignore_ascii_case(".vaultforge-desktop.ini.bak")
             || name.eq_ignore_ascii_case(crate::format::FOLDER_META_FILE)
         {
             continue;

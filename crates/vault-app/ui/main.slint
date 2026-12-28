@@ -8,6 +8,7 @@ import { SettingsTab } from "settings_tab.slint";
 import { ProfileRow, RecordRow } from "types.slint";
 import { UnlockPopup } from "unlock_popup.slint";
 export { MasterDialog } from "master.slint";
+export { ActionWindow } from "action_window.slint";
 export { ProfileRow, RecordRow } from "types.slint";
 
 export component MainWindow inherits Window {
@@ -35,7 +36,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.7.1";
+    in-out property <string> app-version: "1.7.2";
     in-out property <string> available-update: "";
 
     in-out property <string> target-summary: "";
@@ -46,6 +47,10 @@ export component MainWindow inherits Window {
     in-out property <bool> create-recovery: true;
     in-out property <bool> bundle-multi: false;
     in-out property <bool> multi-select: false;
+    in-out property <bool> has-drive-root: false;
+    in-out property <int> mixed-unlock-count: 0;
+    in-out property <bool> multi-keys-generated: false;
+    in-out property <int> remaining-unlock-count: 0;
     in-out property <string> recovery-key-output: "";
 
     in-out property <bool> unlock-with-recovery: false;
@@ -67,6 +72,7 @@ export component MainWindow inherits Window {
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
     in-out property <bool> default-delete-protection: false;
+    in-out property <bool> default-create-recovery: true;
     in-out property <string> quick-header-mb-text: "4";
     in-out property <string> backup-password-input: "";
     in-out property <string> backup-text-input: "";
@@ -111,6 +117,7 @@ export component MainWindow inherits Window {
     callback browse-lock-folder();
     callback browse-unlock-file();
     callback switch-to-unlock();
+    callback skip-unlock-item();
     callback filter-changed();
 
     public function copy-staged() {
@@ -182,6 +189,9 @@ export component MainWindow inherits Window {
             create-recovery <=> root.create-recovery;
             bundle-multi <=> root.bundle-multi;
             multi-select: root.multi-select;
+            has-drive-root: root.has-drive-root;
+            mixed-unlock-count: root.mixed-unlock-count;
+            multi-keys-generated: root.multi-keys-generated;
             hide-mode-index <=> root.hide-mode-index;
             obfuscate-names <=> root.obfuscate-names;
             delete-protected <=> root.delete-protected;
@@ -206,6 +216,7 @@ export component MainWindow inherits Window {
             unlock-with-recovery <=> root.unlock-with-recovery;
             password-input <=> root.password-input;
             unlock-action-label: root.unlock-action-label;
+            remaining-unlock-count: root.remaining-unlock-count;
             item-auto-lock-index <=> root.item-auto-lock-index;
             item-auto-lock-custom <=> root.item-auto-lock-custom;
             is-busy: root.is-busy;
@@ -214,6 +225,7 @@ export component MainWindow inherits Window {
             progress-label: root.progress-label;
             focus-nonce: root.focus-nonce;
             submit-unlock => { root.submit-unlock(); }
+            skip-unlock-item => { root.skip-unlock-item(); }
             toggle-pause => { root.toggle-pause(); }
             save-and-pause => { root.save-and-pause(); }
             cancel-operation => { root.cancel-operation(); }
@@ -285,6 +297,7 @@ export component MainWindow inherits Window {
                 hide-mode-index <=> root.hide-mode-index;
                 obfuscate-names <=> root.obfuscate-names;
                 default-delete-protection <=> root.default-delete-protection;
+                default-create-recovery <=> root.default-create-recovery;
                 check-updates-startup <=> root.check-updates-startup;
                 auto-close-after-action <=> root.auto-close-after-action;
                 has-master-password: root.has-master-password;

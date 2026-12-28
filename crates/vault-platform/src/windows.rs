@@ -178,7 +178,7 @@ fn register_context_menu(
     icon: &str,
 ) -> PlatformResult<()> {
     let (menu_key, _) = hkcu.create_subkey(key_path)?;
-    menu_key.set_value("", &"VaultForge")?;
+    menu_key.set_value("", &"[Lock/Unlock] VaultForge")?;
     menu_key.set_value("Icon", &icon)?;
 
     let (cmd_key, _) = hkcu.create_subkey(format!(r"{key_path}\command"))?;
@@ -430,6 +430,7 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
 
     let target = folder.display().to_string();
     let desktop_ini = folder.join("desktop.ini");
+    let desktop_ini_bak = folder.join(".vaultforge-desktop.ini.bak");
 
     if !locked {
         let status = Command::new("icacls")
@@ -441,15 +442,21 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
                 "icacls unlock failed with status {status}"
             )));
         }
-        if desktop_ini.exists() {
-            let _ = apply_hidden_flags(&desktop_ini, false, false);
-            let _ = std::fs::remove_file(&desktop_ini);
-        }
-        let _ = set_readonly_flag(folder, false);
+        restore_desktop_ini(folder, &desktop_ini, &desktop_ini_bak);
+        notify_path_attributes_changed(folder);
         return Ok(());
     }
 
+    // Preserve any existing custom folder icon (desktop.ini) before applying the padlock icon.
+    if desktop_ini.exists() && !desktop_ini_bak.exists() {
+        let _ = std::fs::copy(&desktop_ini, &desktop_ini_bak);
+        let _ = apply_hidden_flags(&desktop_ini_bak, true, true);
+    }
+
     if let Some(icon) = resolve_locked_icon_string() {
+        if desktop_ini.exists() {
+            let _ = apply_hidden_flags(&desktop_ini, false, false);
+        }
         let ini_content = format!("[.ShellClassInfo]\r\nIconResource={icon}\r\n");
         std::fs::write(&desktop_ini, ini_content)?;
         let _ = apply_hidden_flags(&desktop_ini, true, true);
@@ -474,6 +481,7 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
             .args([&target, "/remove:d", "*S-1-1-0"])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
+        restore_desktop_ini(folder, &desktop_ini, &desktop_ini_bak);
         return Err(PlatformError::Os(
             "failed to lock folder permissions".to_owned(),
         ));
@@ -490,6 +498,22 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
     }
     notify_path_attributes_changed(folder);
     Ok(())
+}
+
+fn restore_desktop_ini(folder: &Path, desktop_ini: &Path, backup: &Path) {
+    if desktop_ini.exists() {
+        let _ = apply_hidden_flags(desktop_ini, false, false);
+        let _ = std::fs::remove_file(desktop_ini);
+    }
+    if backup.exists() {
+        let _ = apply_hidden_flags(backup, false, false);
+        if std::fs::rename(backup, desktop_ini).is_ok() {
+            let _ = apply_hidden_flags(desktop_ini, true, true);
+            let _ = set_readonly_flag(folder, true);
+            return;
+        }
+    }
+    let _ = set_readonly_flag(folder, false);
 }
 
 fn resolve_locked_icon_string() -> Option<String> {

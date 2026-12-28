@@ -13,13 +13,17 @@ use vault_core::{LockMode, ProgressTracker};
 use vault_db::{HideMode, ItemState};
 
 use crate::app_state::{AppController, UnlockActionMode};
-use crate::ui::{MainWindow, ProfileRow, RecordRow};
+use crate::ui::{ActionWindow, MainWindow, ProfileRow, RecordRow};
 use crate::updater;
 
 static STATUS_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn bump_status_gen() -> u64 {
     STATUS_GEN.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+pub(crate) fn is_status_gen(token: u64) -> bool {
+    STATUS_GEN.load(Ordering::Relaxed) == token
 }
 
 #[derive(Clone)]
@@ -29,6 +33,7 @@ pub(crate) struct UiContext {
     pub active_progress: Arc<Mutex<Option<Arc<ProgressTracker>>>>,
     pub status_timer: Rc<Timer>,
     pub reopen_as_dashboard: Rc<Cell<bool>>,
+    pub action_window: Rc<RefCell<Option<ActionWindow>>>,
 }
 
 pub(crate) fn open_lock_view(
@@ -54,39 +59,11 @@ pub(crate) fn open_unlock_view(
     timer: &Timer,
     path: PathBuf,
 ) {
-    state.borrow_mut().pending_unlock_path = Some(path);
+    state.borrow_mut().set_unlock_targets(vec![path]);
     state.borrow_mut().pending_lock_paths.clear();
     state.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
     state.borrow_mut().pending_paused_record_id = None;
     window.set_unlock_action_label("Unlock Now".into());
-    window.set_recovery_key_output("".into());
-    window.set_password_input("".into());
-    window.set_view_mode("unlock".into());
-    set_status(window, timer, "", false);
-    refresh_ui(window, &state.borrow());
-    resize_and_center(window, &state.borrow(), "unlock");
-    focus_password_soon(window);
-}
-
-pub(crate) fn open_paused_action_view(
-    window: &MainWindow,
-    state: &Rc<RefCell<AppController>>,
-    timer: &Timer,
-    record_id: String,
-    mode: UnlockActionMode,
-) {
-    {
-        let mut ctrl = state.borrow_mut();
-        ctrl.pending_paused_record_id = Some(record_id);
-        ctrl.pending_lock_paths.clear();
-        ctrl.pending_unlock_path = None;
-        ctrl.unlock_action_mode = mode;
-    }
-    window.set_unlock_action_label(match mode {
-        UnlockActionMode::Resume => "Resume Lock".into(),
-        UnlockActionMode::Rollback => "Rollback & Restore".into(),
-        UnlockActionMode::Unlock => "Unlock Now".into(),
-    });
     window.set_recovery_key_output("".into());
     window.set_password_input("".into());
     window.set_view_mode("unlock".into());
@@ -186,17 +163,33 @@ pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker)
 }
 
 pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
+    let unlock_targets = ctrl.unlock_targets();
+    window.set_has_drive_root(ctrl.has_drive_in_pending_lock());
+    window.set_remaining_unlock_count(unlock_targets.len() as i32);
     if !ctrl.pending_lock_paths.is_empty() {
         let count = ctrl.pending_lock_paths.len();
         window.set_multi_select(count > 1);
-        let summary = if count == 1 {
+        window.set_mixed_unlock_count(unlock_targets.len() as i32);
+        let summary = if !unlock_targets.is_empty() {
+            format!("{count} unlocked · {} locked", unlock_targets.len())
+        } else if count == 1 {
             format!("Target: {}", ctrl.pending_lock_paths[0].display())
         } else {
             format!("{count} items selected")
         };
         window.set_target_summary(summary.into());
-    } else if let Some(path) = &ctrl.pending_unlock_path {
-        window.set_target_summary(format!("Container: {}", path.display()).into());
+    } else if !unlock_targets.is_empty() {
+        window.set_mixed_unlock_count(0);
+        let summary = if unlock_targets.len() == 1 {
+            format!("Container: {}", unlock_targets[0].display())
+        } else {
+            format!(
+                "{} containers selected — next: {}",
+                unlock_targets.len(),
+                unlock_targets[0].display()
+            )
+        };
+        window.set_target_summary(summary.into());
     } else if let Some(id) = &ctrl.pending_paused_record_id
         && let Some(store) = ctrl.store.as_ref()
         && let Some(rec) = store.records().iter().find(|r| &r.id == id)
@@ -228,6 +221,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     window.set_check_updates_startup(settings.check_updates_on_startup);
     window.set_auto_close_after_action(settings.auto_close_after_action);
     window.set_default_delete_protection(settings.default_delete_protection);
+    window.set_default_create_recovery(settings.default_create_recovery_key);
 
     // Keep the user's chosen Lock options visible while showing Recovery Key / Switch to Unlock.
     let preserve_lock_form =

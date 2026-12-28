@@ -3,15 +3,17 @@ use std::sync::Arc;
 
 use slint::ComponentHandle;
 
+use crate::action_popup;
+use crate::app_state::execute_unlock_batch;
 use crate::app_state::{
     AppController, LockRequest, SettingsUpdate, UnlockActionMode, execute_lock_job,
-    execute_resume_job, execute_rollback_job, execute_unlock_job,
+    execute_resume_job, execute_rollback_job,
 };
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
     UiContext, auto_clear_toast, auto_lock_from_ui, bump_status_gen, hide_mode_from_index,
-    lock_mode_from_index, open_lock_view, open_paused_action_view, open_unlock_view, refresh_lists,
-    refresh_ui, resize_and_center, set_status, spawn_job_with_progress,
+    lock_mode_from_index, open_lock_view, open_unlock_view, refresh_lists, refresh_ui,
+    resize_and_center, set_status, spawn_job_with_progress,
 };
 use crate::updater;
 
@@ -84,52 +86,95 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
         let Some(w) = weak.upgrade() else {
             return;
         };
-        // Drop the immutable RefCell borrow before open_unlock_view takes borrow_mut().
-        let path = st.borrow().pending_unlock_path.clone();
-        match path {
-            Some(p) => open_unlock_view(&w, &st, &timer, p),
-            None => set_status(&w, &timer, "No container path available to unlock.", true),
+        // Drop the immutable RefCell borrow before mutating controller state.
+        let targets = st.borrow().unlock_targets();
+        if targets.is_empty() {
+            set_status(&w, &timer, "No container path available to unlock.", true);
+            return;
         }
+        st.borrow_mut().set_unlock_targets(targets);
+        st.borrow_mut().pending_lock_paths.clear();
+        st.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
+        st.borrow_mut().pending_paused_record_id = None;
+        w.set_unlock_action_label("Unlock Now".into());
+        w.set_recovery_key_output("".into());
+        w.set_multi_keys_generated(false);
+        w.set_password_input("".into());
+        w.set_view_mode("unlock".into());
+        set_status(&w, &timer, "", false);
+        refresh_ui(&w, &st.borrow());
+        resize_and_center(&w, &st.borrow(), "unlock");
+        w.invoke_focus_password();
     });
 
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_skip_unlock_item(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let remaining = st.borrow_mut().skip_first_unlock_target();
+        if remaining.is_empty() {
+            let _ = w.hide();
+            return;
+        }
+        w.set_password_input("".into());
+        set_status(&w, &timer, "Skipped item.", false);
+        refresh_ui(&w, &st.borrow());
+    });
+
+    let weak = window.as_weak();
+    let ctx_lf = ctx.clone();
     window.on_browse_lock_file(move || {
         let Some(w) = weak.upgrade() else {
             return;
         };
-        let picked = st.borrow().pick_file("Select a file to lock", false);
+        let picked = ctx_lf
+            .state
+            .borrow()
+            .pick_file("Select a file to lock", false);
         if let Some(path) = picked {
-            open_lock_view(&w, &st, &timer, vec![path]);
+            if w.get_view_mode() == "dashboard" {
+                action_popup::open_lock(&w, &ctx_lf, vec![path]);
+            } else {
+                open_lock_view(&w, &ctx_lf.state, &ctx_lf.status_timer, vec![path]);
+            }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let ctx_ld = ctx.clone();
     window.on_browse_lock_folder(move || {
         let Some(w) = weak.upgrade() else {
             return;
         };
-        let picked = st.borrow().pick_folder("Select a folder to lock");
+        let picked = ctx_ld.state.borrow().pick_folder("Select a folder to lock");
         if let Some(path) = picked {
-            open_lock_view(&w, &st, &timer, vec![path]);
+            if w.get_view_mode() == "dashboard" {
+                action_popup::open_lock(&w, &ctx_ld, vec![path]);
+            } else {
+                open_lock_view(&w, &ctx_ld.state, &ctx_ld.status_timer, vec![path]);
+            }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let ctx_uf = ctx.clone();
     window.on_browse_unlock_file(move || {
         let Some(w) = weak.upgrade() else {
             return;
         };
-        let picked = st
+        let picked = ctx_uf
+            .state
             .borrow()
             .pick_file("Select a .vfg container to unlock", true);
         if let Some(path) = picked {
-            open_unlock_view(&w, &st, &timer, path);
+            if w.get_view_mode() == "dashboard" {
+                action_popup::open_unlock(&w, &ctx_uf, vec![path]);
+            } else {
+                open_unlock_view(&w, &ctx_uf.state, &ctx_uf.status_timer, path);
+            }
         }
     });
 
@@ -194,25 +239,28 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             |win, st_done, timer_done, outcome| match outcome {
                 Ok(done) => {
                     win.set_password_input("".into());
+                    let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
                     if let Some(key) = &done.recovery_key {
                         win.set_recovery_key_output(key.as_str().into());
+                        win.set_multi_keys_generated(multi_keys);
                     }
                     let msg = done.message.clone();
+                    let is_err = !done.failed_notes.is_empty();
                     let is_paused = done.is_paused;
                     let has_recovery = done.recovery_key.is_some();
                     let first_vault = done.first_vault_path.clone();
                     st_done.borrow_mut().commit_lock_outcome(done);
                     if let Some(vp) = first_vault {
-                        st_done.borrow_mut().pending_unlock_path = Some(vp);
+                        st_done.borrow_mut().set_unlock_targets(vec![vp]);
                     }
-                    set_status(win, timer_done, &msg, false);
+                    set_status(win, timer_done, &msg, is_err);
                     if is_paused {
                         if win.get_auto_close_after_action() {
                             let _ = win.hide();
                         }
                     } else if win.get_auto_close_after_action() && !has_recovery {
                         let _ = win.hide();
-                    } else if !has_recovery && st_done.borrow().pending_unlock_path.is_some() {
+                    } else if !has_recovery && !st_done.borrow().unlock_targets().is_empty() {
                         win.set_view_mode("unlock".into());
                         resize_and_center(win, &st_done.borrow(), "unlock");
                     }
@@ -310,7 +358,7 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                         return;
                     }
                 };
-                let job = match job_ctx.state.borrow().prepare_unlock_job(
+                let job = match job_ctx.state.borrow().prepare_unlock_batch_job(
                     secret.as_str(),
                     use_rec,
                     auto_lock_secs,
@@ -328,21 +376,45 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                     &job_ctx,
                     tracker,
                     "Unlocking...",
-                    move || execute_unlock_job(job),
+                    move || execute_unlock_batch(job),
                     |win, st_done, timer_done, outcome| match outcome {
-                        Ok(done) => {
+                        Ok(batch) => {
                             win.set_password_input("".into());
-                            let restored = done.restored_path.clone();
-                            st_done.borrow_mut().commit_unlock_outcome(&done);
-                            set_status(win, timer_done, &done.message, false);
-                            if win.get_auto_close_after_action() {
-                                let _ = win.hide();
+                            let ok_count = batch.unlocked.len();
+                            let last_restored =
+                                batch.unlocked.last().map(|u| u.restored_path.clone());
+                            let single_msg = if ok_count == 1 {
+                                Some(batch.unlocked[0].message.clone())
                             } else {
-                                st_done.borrow_mut().pending_lock_paths = vec![restored];
-                                st_done.borrow_mut().pending_unlock_path = None;
-                                win.set_recovery_key_output("".into());
-                                win.set_view_mode("lock".into());
-                                resize_and_center(win, &st_done.borrow(), "lock");
+                                None
+                            };
+                            for item in &batch.unlocked {
+                                st_done.borrow_mut().commit_unlock_outcome(item);
+                            }
+                            if !batch.auth_failed.is_empty() {
+                                let rem = batch.auth_failed.len();
+                                st_done.borrow_mut().set_unlock_targets(batch.auth_failed);
+                                let msg = format!(
+                                    "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
+                                );
+                                set_status(win, timer_done, &msg, true);
+                            } else if !batch.other_errors.is_empty() {
+                                set_status(win, timer_done, &batch.other_errors.join(" | "), true);
+                            } else {
+                                let msg = single_msg
+                                    .unwrap_or_else(|| format!("Unlocked {ok_count} item(s)."));
+                                set_status(win, timer_done, &msg, false);
+                                if win.get_auto_close_after_action() {
+                                    let _ = win.hide();
+                                } else if ok_count == 1
+                                    && let Some(restored) = last_restored
+                                {
+                                    st_done.borrow_mut().pending_lock_paths = vec![restored];
+                                    st_done.borrow_mut().set_unlock_targets(Vec::new());
+                                    win.set_recovery_key_output("".into());
+                                    win.set_view_mode("lock".into());
+                                    resize_and_center(win, &st_done.borrow(), "lock");
+                                }
                             }
                         }
                         Err(e) => set_status(win, timer_done, &e, true),
@@ -428,54 +500,52 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let ctx_ur = ctx.clone();
     window.on_unlock_record(move |id| {
         if let Some(w) = weak.upgrade() {
-            let path = st
+            let path = ctx_ur
+                .state
                 .borrow()
                 .store
                 .as_ref()
                 .and_then(|s| s.records().iter().find(|r| r.id == id.as_str()))
                 .map(|r| r.vault_path.clone());
             if let Some(p) = path {
-                open_unlock_view(&w, &st, &timer, p);
+                action_popup::open_unlock(&w, &ctx_ur, vec![p]);
             }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let ctx_lr = ctx.clone();
     window.on_lock_record(move |id| {
         if let Some(w) = weak.upgrade() {
-            let path = st
+            let path = ctx_lr
+                .state
                 .borrow()
                 .store
                 .as_ref()
                 .and_then(|s| s.records().iter().find(|r| r.id == id.as_str()))
                 .map(|r| r.original_path.clone());
             if let Some(p) = path {
-                open_lock_view(&w, &st, &timer, vec![p]);
+                action_popup::open_lock(&w, &ctx_lr, vec![p]);
             }
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let ctx_rr = ctx.clone();
     window.on_resume_record(move |id| {
         if let Some(w) = weak.upgrade() {
-            open_paused_action_view(&w, &st, &timer, id.to_string(), UnlockActionMode::Resume);
+            action_popup::open_paused(&w, &ctx_rr, id.to_string(), UnlockActionMode::Resume);
         }
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let ctx_rb = ctx.clone();
     window.on_rollback_record(move |id| {
         if let Some(w) = weak.upgrade() {
-            open_paused_action_view(&w, &st, &timer, id.to_string(), UnlockActionMode::Rollback);
+            action_popup::open_paused(&w, &ctx_rb, id.to_string(), UnlockActionMode::Rollback);
         }
     });
 
@@ -554,6 +624,7 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 check_updates: w.get_check_updates_startup(),
                 auto_close: w.get_auto_close_after_action(),
                 delete_protection: w.get_default_delete_protection(),
+                create_recovery: w.get_default_create_recovery(),
             };
             // Auto-save runs on every edit/toggle; ignore incomplete numeric text while typing.
             if let Err(e) = st.borrow_mut().save_settings(&update)

@@ -1,5 +1,6 @@
 #![cfg_attr(all(not(test), target_os = "windows"), windows_subsystem = "windows")]
 
+mod action_popup;
 mod app_state;
 mod callbacks;
 mod cli;
@@ -77,7 +78,7 @@ fn main() {
             return;
         }
         LaunchAction::Unlock { path } => {
-            ctrl.pending_unlock_path = Some(path);
+            ctrl.set_unlock_targets(vec![path]);
             "unlock"
         }
         LaunchAction::Context { paths } => {
@@ -85,12 +86,16 @@ fn main() {
             match collect_multi_select(&ep, paths, Duration::from_millis(180)) {
                 Ok(CollectOutcome::ForwardedToExisting) => return,
                 Ok(CollectOutcome::Collected(collected)) => {
-                    if AppController::all_are_vaults(&collected) && collected.len() == 1 {
-                        ctrl.pending_unlock_path = collected.into_iter().next();
+                    let (locked, unlocked) = AppController::partition_targets(collected);
+                    if unlocked.is_empty() && !locked.is_empty() {
+                        ctrl.set_unlock_targets(locked);
                         "unlock"
-                    } else {
-                        ctrl.pending_lock_paths = collected;
+                    } else if !unlocked.is_empty() {
+                        ctrl.pending_lock_paths = unlocked;
+                        ctrl.set_unlock_targets(locked);
                         "lock"
+                    } else {
+                        return;
                     }
                 }
                 Err(_) => return,
@@ -122,6 +127,7 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
         active_progress: Arc::new(Mutex::new(None)),
         status_timer: Rc::new(Timer::default()),
         reopen_as_dashboard: Rc::new(Cell::new(false)),
+        action_window: Rc::new(RefCell::new(None)),
     };
 
     window.set_view_mode(initial_view.into());
