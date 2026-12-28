@@ -4,6 +4,18 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-28
+
+### Changed
+- **Major modularization & DRY refactor (zero breaking format changes):**
+  - Split the 1,654-line `app_state.rs` into focused SRP modules: `job_types.rs`, `jobs.rs` (unified `LockTarget` dispatcher & shared flag helpers), and `controller.rs`.
+  - Split the 1,215-line `ui/main.slint` into focused components: `types.slint`, `lock_popup.slint`, `unlock_popup.slint`, `items_tab.slint`, `profiles_tab.slint`, `settings_tab.slint`, `about_tab.slint`, and `modals.slint`.
+  - Added `LockMode::label()` and `ItemKind::label()` helpers in `vault-core` for clean, human-readable item labels (`Full AES`, `Quick Vault`, `Shield Lock`).
+
+### Fixed
+- **Preserved Lock form selections on `Switch to Unlock` screen:** `refresh_ui` no longer resets user-selected options back to global defaults while showing a generated Recovery Key.
+- **Targeted folder icon refresh:** Sends `SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW)` strictly for the locked folder instead of refreshing the entire Desktop.
+
 ## [1.6.1] - 2026-12-28
 
 ### Fixed

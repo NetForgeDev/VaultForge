@@ -1,0 +1,203 @@
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfSectionTitle } from "components.slint";
+
+export component SettingsTab inherits VfCard {
+    in-out property <bool> auto-lock-enabled: false;
+    in-out property <string> default-timeout-text: "300";
+    in-out property <int> default-lock-mode-index: 0;
+    in-out property <string> quick-header-mb-text: "4";
+    in-out property <int> hide-mode-index: 0;
+    in-out property <bool> obfuscate-names: false;
+    in-out property <bool> default-delete-protection: false;
+    in-out property <bool> check-updates-startup: true;
+    in-out property <bool> auto-close-after-action: false;
+    in property <bool> has-master-password: false;
+    in property <bool> is-portable: false;
+    in-out property <string> master-password-input: "";
+    in-out property <string> backup-password-input: "";
+    in-out property <string> backup-text-input: "";
+
+    callback save-settings();
+    callback set-master-password(string);
+    callback request-disable-master();
+    callback export-backup();
+    callback import-backup();
+    callback register-shell();
+    callback request-unregister-shell();
+
+    vertical-stretch: 1;
+    ScrollView {
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
+            alignment: start;
+
+            VfSectionTitle { text: "AUTO-LOCK & BACKGROUND AGENT"; }
+            CheckBox {
+                text: "Enable On-Demand Auto-Lock agent (0 MB RAM when idle)";
+                checked <=> root.auto-lock-enabled;
+                toggled => { root.save-settings(); }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: "Default idle timeout (seconds)"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Applies to unlocked items unless overridden per item"; color: Theme.subtle; font-size: 11px; }
+                }
+                VfLineEdit { width: 120px; text <=> root.default-timeout-text; edited => { root.save-settings(); } }
+            }
+
+            VfDivider {}
+            VfSectionTitle { text: "SECURITY & DEFAULTS"; }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: "Default lock method"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Choose balance between maximum encryption and instant speed"; color: Theme.subtle; font-size: 11px; }
+                }
+                ComboBox {
+                    height: 34px;
+                    width: 250px;
+                    model: ["Full AES-256-GCM", "Quick Vault (Header + Sealed)", "Shield Lock (Zero-Copy ACL)"];
+                    current-index <=> root.default-lock-mode-index;
+                    selected => { root.save-settings(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: "Quick Lock header size (MB)"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Leading chunk encrypted in-place (1-64 MB)"; color: Theme.subtle; font-size: 11px; }
+                }
+                VfLineEdit { width: 120px; text <=> root.quick-header-mb-text; edited => { root.save-settings(); } }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: "Default visibility"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Layered on top of .vfg encryption"; color: Theme.subtle; font-size: 11px; }
+                }
+                ComboBox {
+                    height: 34px;
+                    width: 250px;
+                    model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
+                    current-index <=> root.hide-mode-index;
+                    selected => { root.save-settings(); }
+                }
+            }
+            CheckBox {
+                text: "Obfuscate .vfg filenames with random hex IDs by default";
+                checked <=> root.obfuscate-names;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Prevent deleting locked files and folders by default (NTFS / macOS)";
+                checked <=> root.default-delete-protection;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Check for updates quietly on startup";
+                checked <=> root.check-updates-startup;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Auto-close Lock/Unlock popup when finished (stays open to show Recovery Key)";
+                checked <=> root.auto-close-after-action;
+                toggled => { root.save-settings(); }
+            }
+
+            VfDivider {}
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                VfSectionTitle { text: "MASTER PASSWORD"; vertical-alignment: center; }
+                VfBadge {
+                    text: root.has-master-password ? "Enabled" : "Disabled";
+                    bg-color: root.has-master-password ? Theme.success-bg : Theme.surface-hover;
+                    fg-color: root.has-master-password ? Theme.success-text : Theme.muted;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VfLineEdit {
+                    horizontal-stretch: 1;
+                    is-password: true;
+                    placeholder-text: "New Master Password";
+                    text <=> root.master-password-input;
+                    accepted => { root.set-master-password(root.master-password-input); }
+                }
+                VfButton {
+                    text: root.has-master-password ? "Change" : "Enable";
+                    primary: !root.has-master-password;
+                    clicked => { root.set-master-password(root.master-password-input); }
+                }
+                if root.has-master-password: VfButton {
+                    text: "Disable";
+                    danger: true;
+                    clicked => { root.request-disable-master(); }
+                }
+            }
+
+            VfDivider {}
+            VfSectionTitle { text: "ENCRYPTED BACKUP & RESTORE"; }
+            Text {
+                text: "Exports profiles, settings, and item index (encrypted with AES-256-GCM). Copy .vfg files separately.";
+                color: Theme.muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VfLineEdit {
+                    horizontal-stretch: 1;
+                    is-password: true;
+                    placeholder-text: "Backup password";
+                    text <=> root.backup-password-input;
+                }
+                VfButton { text: "Export Text"; clicked => { root.export-backup(); } }
+                VfButton { text: "Restore"; clicked => { root.import-backup(); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                backup-field := VfLineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "VFBAK1:... (copy generated text or paste here to restore)";
+                    text <=> root.backup-text-input;
+                }
+                VfButton { text: "Copy"; clicked => { backup-field.copy-all(); } }
+                VfButton { text: "Paste"; clicked => { backup-field.paste-all(); } }
+            }
+
+            VfDivider {}
+            VfSectionTitle { text: "SHELL INTEGRATION"; }
+            if root.is-portable: Text {
+                text: "Portable mode detected: shell integration is disabled so moving or deleting this executable never leaves dangling registry entries.";
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if !root.is-portable: HorizontalLayout {
+                spacing: 10px;
+                VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
+                VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.request-unregister-shell(); } }
+            }
+        }
+    }
+}

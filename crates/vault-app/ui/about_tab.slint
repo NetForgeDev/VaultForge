@@ -1,0 +1,78 @@
+import { Theme, VfBadge, VfButton, VfCard, VfDivider } from "components.slint";
+
+export component AboutTab inherits VfCard {
+    in property <string> app-version: "1.7.0";
+    callback open-url(string);
+    callback check-updates();
+
+    vertical-stretch: 1;
+    VerticalLayout {
+        padding: 28px;
+        spacing: 14px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../../../assets/vaultforge-app.svg");
+                width: 72px;
+                height: 72px;
+            }
+        }
+        Text {
+            text: "VaultForge";
+            color: Theme.text;
+            font-size: 24px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            VfBadge {
+                text: "Version " + root.app-version;
+                bg-color: Theme.surface-alt;
+                fg-color: Theme.text;
+                outline-color: Theme.border;
+            }
+            VfBadge {
+                text: "GPL-3.0-or-later";
+                bg-color: #172554;
+                fg-color: #93c5fd;
+                outline-color: Theme.accent;
+            }
+        }
+        Text {
+            text: "A lightweight, cross-platform file, folder, and application locker.\nBuilt with Rust, Slint, AES-256-GCM, and Argon2id.";
+            color: Theme.muted;
+            font-size: 13px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Self-contained .vfg containers unlock on any OS without registry or local database dependencies.";
+            color: Theme.subtle;
+            font-size: 12px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        VfDivider {}
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            VfButton {
+                text: "GitHub Repository";
+                primary: true;
+                clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge"); }
+            }
+            VfButton {
+                text: "Report Issue";
+                clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge/issues"); }
+            }
+            VfButton {
+                text: "Check Updates";
+                clicked => { root.check-updates(); }
+            }
+        }
+    }
+}

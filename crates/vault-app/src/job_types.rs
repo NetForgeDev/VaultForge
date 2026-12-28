@@ -1,0 +1,109 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use vault_core::{ItemKind, LockMode, ProgressTracker};
+use vault_db::{HideMode, NewRecord};
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnlockActionMode {
+    #[default]
+    Unlock,
+    Resume,
+    Rollback,
+}
+
+pub struct LockRequest<'a> {
+    pub typed_password: &'a str,
+    pub profile_index: usize,
+    pub mode: LockMode,
+    pub create_recovery: bool,
+    pub bundle_multi: bool,
+    pub hide_mode: HideMode,
+    pub obfuscate_name: bool,
+    pub auto_lock_secs: Option<u64>,
+    pub delete_protected: bool,
+}
+
+pub struct LockJob {
+    pub paths: Vec<PathBuf>,
+    pub skipped_already_locked: usize,
+    pub secret: Zeroizing<String>,
+    pub profile_id: Option<String>,
+    pub auto_lock_secs: Option<u64>,
+    pub mode: LockMode,
+    pub create_recovery: bool,
+    pub bundle_multi: bool,
+    pub hide_mode: HideMode,
+    pub obfuscate_name: bool,
+    pub quick_header_bytes: u64,
+    pub delete_protected: bool,
+    pub progress: Arc<ProgressTracker>,
+}
+
+pub struct LockJobOutcome {
+    pub message: String,
+    pub recovery_key: Option<Zeroizing<String>>,
+    pub new_records: Vec<(NewRecord, Option<Zeroizing<String>>)>,
+    pub first_vault_path: Option<PathBuf>,
+    pub is_paused: bool,
+}
+
+pub struct UnlockJob {
+    pub vault_path: PathBuf,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+    pub progress: Arc<ProgressTracker>,
+    pub auto_lock_secs: Option<u64>,
+}
+
+pub struct UnlockJobOutcome {
+    pub message: String,
+    pub vault_path: PathBuf,
+    pub restored_path: PathBuf,
+    pub auto_lock_secs: Option<u64>,
+    pub relock_password: Option<Zeroizing<String>>,
+    pub display_name: String,
+    pub item_kind: ItemKind,
+    pub lock_mode: LockMode,
+}
+
+pub struct ResumeJob {
+    pub source_path: PathBuf,
+    pub resume_path: PathBuf,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+    pub hide_mode: HideMode,
+    pub delete_protected: bool,
+    pub progress: Arc<ProgressTracker>,
+}
+
+pub struct RollbackJob {
+    pub record_id: String,
+    pub source_path: PathBuf,
+    pub resume_path: PathBuf,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+}
+
+pub struct SettingsUpdate<'a> {
+    pub auto_lock: bool,
+    pub timeout_text: &'a str,
+    pub default_lock_mode: LockMode,
+    pub hide_mode: HideMode,
+    pub obfuscate_names: bool,
+    pub quick_header_mb_text: &'a str,
+    pub check_updates: bool,
+    pub auto_close: bool,
+    pub delete_protection: bool,
+}
+
+pub struct LastLockDefaults {
+    pub profile_index: Option<usize>,
+    pub mode: LockMode,
+    pub hide_mode: HideMode,
+    pub obfuscate_name: bool,
+    pub create_recovery: bool,
+    pub auto_lock_secs: Option<u64>,
+    pub delete_protected: bool,
+}

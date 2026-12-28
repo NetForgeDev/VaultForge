@@ -35,6 +35,26 @@ pub enum ItemKind {
     Bundle,
 }
 
+impl LockMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FullStream => "Full AES",
+            Self::QuickHeader => "Quick Vault",
+            Self::ShieldAcl => "Shield Lock",
+        }
+    }
+}
+
+impl ItemKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::Directory => "Folder",
+            Self::Bundle => "Bundle",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KdfParams {
     pub m_cost_kib: u32,

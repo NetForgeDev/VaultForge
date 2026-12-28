@@ -3,6 +3,9 @@
 mod app_state;
 mod callbacks;
 mod cli;
+mod controller;
+mod job_types;
+mod jobs;
 mod pending_sync;
 mod presets;
 mod relock;

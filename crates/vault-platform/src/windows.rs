@@ -229,6 +229,29 @@ fn notify_explorer_assoc_changed() {
 }
 
 #[allow(unsafe_code)]
+fn notify_path_attributes_changed(path: &Path) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+    use windows_sys::Win32::UI::Shell::{SHCNE_ATTRIBUTES, SHCNF_PATHW, SHChangeNotify};
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a valid null-terminated UTF-16 path living for the duration of the call.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ATTRIBUTES as i32,
+            SHCNF_PATHW,
+            wide.as_ptr().cast::<c_void>(),
+            null(),
+        );
+    }
+}
+
+#[allow(unsafe_code)]
 fn query_primary_screen_size() -> Option<(u32, u32)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
@@ -465,6 +488,7 @@ fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
                 .status();
         }
     }
+    notify_path_attributes_changed(folder);
     Ok(())
 }
 

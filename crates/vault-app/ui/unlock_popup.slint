@@ -1,0 +1,59 @@
+import { CheckBox } from "std-widgets.slint";
+import { Theme, VfAutoLockRow, VfButton, VfCard, VfLineEdit, VfProgressBar } from "components.slint";
+
+export component UnlockPopup inherits VfCard {
+    in property <string> target-summary: "";
+    in-out property <bool> unlock-with-recovery: false;
+    in-out property <string> password-input: "";
+    in property <string> unlock-action-label: "Unlock Now";
+    in-out property <int> item-auto-lock-index: 0;
+    in-out property <string> item-auto-lock-custom: "120";
+    in property <bool> is-busy: false;
+    in property <bool> is-paused: false;
+    in property <float> progress-value: 0.0;
+    in property <string> progress-label: "";
+    in property <int> focus-nonce: 0;
+
+    callback submit-unlock();
+    callback toggle-pause();
+    callback save-and-pause();
+    callback cancel-operation();
+
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        Text { text: root.target-summary; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+        CheckBox { text: "Unlock with Recovery Key instead of password"; checked <=> root.unlock-with-recovery; }
+        HorizontalLayout {
+            spacing: 8px;
+            VfLineEdit {
+                horizontal-stretch: 1;
+                focus-trigger: root.focus-nonce;
+                init => { self.focus-input(); }
+                is-password: !root.unlock-with-recovery;
+                placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-..." : "Enter password";
+                text <=> root.password-input;
+                accepted => { if !root.is-busy { root.submit-unlock(); } }
+            }
+            VfButton {
+                text: root.is-busy ? "Working..." : root.unlock-action-label;
+                primary: true;
+                clicked => { if !root.is-busy { root.submit-unlock(); } }
+            }
+        }
+        VfAutoLockRow {
+            selected-index <=> root.item-auto-lock-index;
+            custom-secs <=> root.item-auto-lock-custom;
+        }
+        if root.is-busy: VfProgressBar { value: root.progress-value; label: root.progress-label; }
+        if root.is-busy: HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            VfButton { text: root.is-paused ? "Resume" : "Pause"; clicked => { root.toggle-pause(); } }
+            if root.unlock-action-label == "Resume Lock": VfButton { text: "Save & Exit"; clicked => { root.save-and-pause(); } }
+            VfButton { text: "Cancel"; danger: true; clicked => { root.cancel-operation(); } }
+        }
+    }
+}

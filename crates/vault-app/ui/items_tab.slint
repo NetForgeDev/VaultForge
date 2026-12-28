@@ -1,0 +1,132 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, VfBadge, VfButton, VfCard, VfLineEdit } from "components.slint";
+import { RecordRow } from "types.slint";
+
+export component ItemsTab inherits VfCard {
+    in property <[RecordRow]> records: [];
+    in-out property <string> search-query: "";
+
+    callback open-lock-picker();
+    callback browse-unlock-file();
+    callback filter-changed();
+    callback request-clear-all();
+    callback request-remove-record(string, string);
+    callback unlock-record(string);
+    callback lock-record(string);
+    callback resume-record(string);
+    callback rollback-record(string);
+    callback copy-record-recovery(string);
+    callback reveal-record(string);
+
+    vertical-stretch: 1;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+            VfButton { text: "Lock"; compact: true; clicked => { root.open-lock-picker(); } }
+            VfButton { text: "Unlock"; compact: true; clicked => { root.browse-unlock-file(); } }
+            VfLineEdit {
+                height: 30px;
+                horizontal-stretch: 1;
+                placeholder-text: "Search items...";
+                text <=> root.search-query;
+                edited => { root.filter-changed(); }
+            }
+        }
+
+        if root.records.length == 0: VerticalLayout {
+            padding: 24px;
+            spacing: 8px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../../assets/vaultforge-locked.svg");
+                    width: 56px;
+                    height: 56px;
+                }
+            }
+            Text {
+                text: root.search-query != "" ? "No matching items found" : "No tracked items yet";
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Right-click any file or folder in your file manager and choose VaultForge to lock it.";
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.records.length > 0: HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: space-between;
+            Text {
+                text: root.records.length + " tracked item(s)";
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            VfButton {
+                text: "Clear All";
+                danger: true;
+                compact: true;
+                clicked => { root.request-clear-all(); }
+            }
+        }
+
+        if root.records.length > 0: ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for row in root.records: Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 10px;
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 3px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            Text { text: row.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+                            Text { text: row.meta; color: Theme.subtle; font-size: 11px; overflow: elide; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 0;
+                            alignment: center;
+                            VfBadge {
+                                text: row.status;
+                                bg-color: row.status == "Missing" ? Theme.danger-bg
+                                    : row.is-paused-row ? #451a03
+                                    : row.is-locked ? #172554 : Theme.success-bg;
+                                fg-color: row.status == "Missing" ? Theme.danger-text
+                                    : row.is-paused-row ? Theme.warning-text
+                                    : row.is-locked ? #93c5fd : Theme.success-text;
+                            }
+                            if row.is-paused-row: VfButton { text: "Resume"; primary: true; compact: true; clicked => { root.resume-record(row.id); } }
+                            if row.is-paused-row: VfButton { text: "Rollback"; danger: true; compact: true; clicked => { root.rollback-record(row.id); } }
+                            if row.is-locked && !row.is-paused-row: VfButton { text: "Unlock"; primary: true; compact: true; clicked => { root.unlock-record(row.id); } }
+                            if !row.is-locked && !row.is-paused-row && row.status != "Missing": VfButton { text: "Lock"; primary: true; compact: true; clicked => { root.lock-record(row.id); } }
+                            if row.has-recovery: VfButton { text: "Copy Key"; compact: true; clicked => { root.copy-record-recovery(row.id); } }
+                            VfButton { text: "Reveal"; compact: true; clicked => { root.reveal-record(row.id); } }
+                            VfButton { text: "Remove"; compact: true; clicked => { root.request-remove-record(row.id, row.name); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

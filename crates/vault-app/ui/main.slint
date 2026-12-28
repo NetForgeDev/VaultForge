@@ -1,23 +1,14 @@
-import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, VfAutoLockRow, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfProgressBar, VfSectionTitle, VfTabButton } from "components.slint";
+import { AboutTab } from "about_tab.slint";
+import { Theme, VfBadge, VfButton, VfTabButton } from "components.slint";
+import { ItemsTab } from "items_tab.slint";
+import { LockPopup } from "lock_popup.slint";
+import { ConfirmModal, LockPickerModal, ToastOverlay } from "modals.slint";
+import { ProfilesTab } from "profiles_tab.slint";
+import { SettingsTab } from "settings_tab.slint";
+import { ProfileRow, RecordRow } from "types.slint";
+import { UnlockPopup } from "unlock_popup.slint";
 export { MasterDialog } from "master.slint";
-
-export struct RecordRow {
-    id: string,
-    name: string,
-    meta: string,
-    status: string,
-    is-locked: bool,
-    has-recovery: bool,
-    is-paused-row: bool,
-}
-
-export struct ProfileRow {
-    id: string,
-    name: string,
-    details: string,
-    has-secret: bool,
-}
+export { ProfileRow, RecordRow } from "types.slint";
 
 export component MainWindow inherits Window {
     title: "VaultForge";
@@ -28,13 +19,13 @@ export component MainWindow inherits Window {
     min-height: root.view-mode == "dashboard" ? 440px : main-layout.preferred-height;
     background: Theme.bg;
 
-    // View router: "master" | "lock" | "unlock" | "dashboard"
     in-out property <string> view-mode: "dashboard";
     out property <length> content-height: main-layout.preferred-height;
     in-out property <int> active-tab: 0;
     in-out property <string> status-text: "";
     in-out property <bool> is-error: false;
     in-out property <bool> is-busy: false;
+    in-out property <bool> is-paused: false;
     in-out property <float> progress-value: 0.0;
     in-out property <string> progress-label: "";
     in-out property <bool> confirm-visible: false;
@@ -44,10 +35,9 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.2.1";
+    in-out property <string> app-version: "1.7.0";
     in-out property <string> available-update: "";
 
-    // Lock popup state
     in-out property <string> target-summary: "";
     in-out property <[string]> profile-names: ["Custom password"];
     in-out property <int> selected-profile-index: 0;
@@ -58,13 +48,11 @@ export component MainWindow inherits Window {
     in-out property <bool> multi-select: false;
     in-out property <string> recovery-key-output: "";
 
-    // Unlock popup state
     in-out property <bool> unlock-with-recovery: false;
     in-out property <string> unlock-action-label: "Unlock Now";
     in-out property <int> item-auto-lock-index: 0;
     in-out property <string> item-auto-lock-custom: "120";
 
-    // Dashboard state
     in-out property <[RecordRow]> records: [];
     in-out property <[ProfileRow]> profiles: [];
     in-out property <bool> auto-lock-enabled: false;
@@ -79,17 +67,14 @@ export component MainWindow inherits Window {
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
     in-out property <bool> default-delete-protection: false;
-    in-out property <bool> is-paused: false;
     in-out property <string> quick-header-mb-text: "4";
     in-out property <string> backup-password-input: "";
     in-out property <string> backup-text-input: "";
     in-out property <string> items-search-query: "";
     in-out property <string> profiles-search-query: "";
 
-    // Inline forms
     in-out property <string> new-profile-name: "";
     in-out property <string> new-profile-password: "";
-    in-out property <bool> new-profile-cache: false;
     in-out property <string> new-profile-timeout: "";
     in-out property <string> master-password-input: "";
 
@@ -142,7 +127,6 @@ export component MainWindow inherits Window {
         spacing: 12px;
         alignment: root.view-mode == "dashboard" ? stretch : start;
 
-        // Top header
         HorizontalLayout {
             vertical-stretch: 0;
             alignment: space-between;
@@ -150,31 +134,19 @@ export component MainWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 12px;
-                Image {
-                    source: @image-url("../../../assets/vaultforge-app.svg");
-                    width: 38px;
-                    height: 38px;
-                }
+                Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 38px; height: 38px; }
                 VerticalLayout {
                     spacing: 2px;
                     alignment: center;
                     HorizontalLayout {
                         spacing: 8px;
-                        Text {
-                            text: "VaultForge";
-                            font-size: 19px;
-                            font-weight: 700;
-                            color: Theme.text;
-                        }
+                        Text { text: "VaultForge"; font-size: 19px; font-weight: 700; color: Theme.text; }
                         VfBadge {
                             text: "v" + root.app-version;
                             bg-color: Theme.surface;
                             fg-color: Theme.muted;
                             outline-color: Theme.border;
-                            clicked => {
-                                root.view-mode = "dashboard";
-                                root.active-tab = 3;
-                            }
+                            clicked => { root.view-mode = "dashboard"; root.active-tab = 3; }
                         }
                         if root.available-update != "": VfBadge {
                             text: "↑ v" + root.available-update;
@@ -187,7 +159,6 @@ export component MainWindow inherits Window {
                     Text {
                         text: root.view-mode == "lock" ? "Quick Lock"
                             : root.view-mode == "unlock" ? "Unlock Container"
-                            : root.view-mode == "master" ? "Protected Dashboard"
                             : "Management Dashboard";
                         font-size: 12px;
                         color: Theme.muted;
@@ -198,300 +169,56 @@ export component MainWindow inherits Window {
             if root.view-mode == "lock" || root.view-mode == "unlock": VfButton {
                 text: "Dashboard";
                 compact: true;
-                clicked => {
-                    if !root.is-busy {
-                        root.open-dashboard();
-                    }
-                }
+                clicked => { if !root.is-busy { root.open-dashboard(); } }
             }
         }
 
-
-        // MASTER PASSWORD GATE (centered inside the dashboard frame so unlock needs zero window resize)
-        if root.view-mode == "master": VerticalLayout {
-            vertical-stretch: 1;
-            alignment: center;
-            HorizontalLayout {
-                alignment: center;
-                VfCard {
-                    width: 440px;
-                    vertical-stretch: 0;
-                    VerticalLayout {
-                        padding: 22px;
-                        spacing: 12px;
-                        Text {
-                            text: "Enter your Master Password to unlock the management database.";
-                            color: Theme.text;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                        LineEdit {
-                            height: 34px;
-                            input-type: InputType.password;
-                            placeholder-text: "Master Password";
-                            text <=> root.master-password-input;
-                            accepted => { root.unlock-master(root.master-password-input); }
-                        }
-                        HorizontalLayout {
-                            alignment: end;
-                            VfButton {
-                                text: "Unlock Panel";
-                                primary: true;
-                                clicked => { root.unlock-master(root.master-password-input); }
-                            }
-                        }
-                    }
-                }
-            }
+        if root.view-mode == "lock": LockPopup {
+            target-summary: root.target-summary;
+            profile-names: root.profile-names;
+            selected-profile-index <=> root.selected-profile-index;
+            password-input <=> root.password-input;
+            lock-mode-index <=> root.lock-mode-index;
+            create-recovery <=> root.create-recovery;
+            bundle-multi <=> root.bundle-multi;
+            multi-select: root.multi-select;
+            hide-mode-index <=> root.hide-mode-index;
+            obfuscate-names <=> root.obfuscate-names;
+            delete-protected <=> root.delete-protected;
+            item-auto-lock-index <=> root.item-auto-lock-index;
+            item-auto-lock-custom <=> root.item-auto-lock-custom;
+            recovery-key-output: root.recovery-key-output;
+            is-busy: root.is-busy;
+            is-paused: root.is-paused;
+            progress-value: root.progress-value;
+            progress-label: root.progress-label;
+            focus-nonce: root.focus-nonce;
+            submit-lock => { root.submit-lock(); }
+            toggle-pause => { root.toggle-pause(); }
+            save-and-pause => { root.save-and-pause(); }
+            cancel-operation => { root.cancel-operation(); }
+            switch-to-unlock => { root.switch-to-unlock(); }
+            copied-recovery-key => { root.copied-recovery-key(); }
         }
 
-        // QUICK LOCK POPUP
-        if root.view-mode == "lock": VfCard {
-            vertical-stretch: 0;
-            VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
-
-                Text {
-                    text: root.target-summary;
-                    color: Theme.text;
-                    font-size: 13px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                VerticalLayout {
-                    spacing: 4px;
-                    Text { text: "Password profile"; color: Theme.muted; font-size: 12px; }
-                    ComboBox {
-                        height: 34px;
-                        model: root.profile-names;
-                        current-index <=> root.selected-profile-index;
-                    }
-                }
-                lock-pw-input := VfLineEdit {
-                    is-password: true;
-                    focus-trigger: root.focus-nonce;
-                    init => { self.focus-input(); }
-                    placeholder-text: root.selected-profile-index == 0
-                        ? "Enter lock password"
-                        : "Enter profile password (optional if cached)";
-                    text <=> root.password-input;
-                    accepted => {
-                        if !root.is-busy {
-                            root.submit-lock();
-                        }
-                    }
-                }
-                VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "Lock method"; color: Theme.muted; font-size: 12px; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VfTabButton {
-                            text: "Full AES";
-                            active: root.lock-mode-index == 0;
-                            clicked => { root.lock-mode-index = 0; }
-                        }
-                        VfTabButton {
-                            text: "Quick Vault";
-                            active: root.lock-mode-index == 1;
-                            clicked => { root.lock-mode-index = 1; }
-                        }
-                        VfTabButton {
-                            text: "Shield Lock";
-                            active: root.lock-mode-index == 2;
-                            clicked => { root.lock-mode-index = 2; }
-                        }
-                    }
-                    Text {
-                        text: root.lock-mode-index == 0
-                            ? "Full AES-256-GCM encryption across every byte (highest security, disk I/O bound)."
-                            : root.lock-mode-index == 1
-                                ? "Fast in-place header encryption + sealed folder vault with ACL (great for giant files/folders)."
-                                : "Instant zero-copy access lock (everyday privacy, not forensic encryption).";
-                        color: root.lock-mode-index == 2 ? Theme.warning-text : Theme.subtle;
-                        font-size: 11px;
-                        wrap: word-wrap;
-                    }
-                }
-                CheckBox {
-                    text: "Generate Recovery Key (strongly recommended)";
-                    checked <=> root.create-recovery;
-                }
-                if root.multi-select: CheckBox {
-                    text: "Pack all selected items into one .vfg container";
-                    checked <=> root.bundle-multi;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: "Visibility:";
-                        color: Theme.muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        height: 34px;
-                        horizontal-stretch: 1;
-                        model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
-                        current-index <=> root.hide-mode-index;
-                    }
-                }
-                CheckBox {
-                    text: "Obfuscate .vfg filename with random hex ID";
-                    checked <=> root.obfuscate-names;
-                }
-                CheckBox {
-                    text: "Prevent deleting while locked (NTFS / macOS)";
-                    checked <=> root.delete-protected;
-                }
-                VfAutoLockRow {
-                    selected-index <=> root.item-auto-lock-index;
-                    custom-secs <=> root.item-auto-lock-custom;
-                }
-                if root.recovery-key-output != "": Rectangle {
-                    background: Theme.surface-alt;
-                    border-color: Theme.warning;
-                    border-width: 1px;
-                    border-radius: 8px;
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 6px;
-                        Text {
-                            text: "Save this Recovery Key somewhere safe (shown once):";
-                            color: Theme.warning-text;
-                            font-size: 11px;
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            rk-input := LineEdit {
-                                height: 34px;
-                                horizontal-stretch: 1;
-                                text: root.recovery-key-output;
-                                read-only: true;
-                            }
-                            VfButton {
-                                text: "Copy";
-                                compact: true;
-                                clicked => {
-                                    rk-input.select-all();
-                                    rk-input.copy();
-                                    root.copied-recovery-key();
-                                }
-                            }
-                        }
-                    }
-                }
-                if root.is-busy: VfProgressBar {
-                    value: root.progress-value;
-                    label: root.progress-label;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    if root.is-busy: VfButton {
-                        text: root.is-paused ? "Resume" : "Pause";
-                        clicked => { root.toggle-pause(); }
-                    }
-                    if root.is-busy && root.lock-mode-index == 0: VfButton {
-                        text: "Save & Exit";
-                        clicked => { root.save-and-pause(); }
-                    }
-                    if root.is-busy: VfButton {
-                        text: "Cancel";
-                        danger: true;
-                        clicked => { root.cancel-operation(); }
-                    }
-                    if root.recovery-key-output != "" && !root.is-busy: VfButton {
-                        text: "Switch to Unlock";
-                        primary: true;
-                        clicked => { root.switch-to-unlock(); }
-                    }
-                    if root.recovery-key-output == "" || root.is-busy: VfButton {
-                        text: root.is-paused ? "Paused" : root.is-busy ? "Locking..." : "Lock Now";
-                        primary: true;
-                        clicked => {
-                            if !root.is-busy {
-                                root.submit-lock();
-                            }
-                        }
-                    }
-                }
-            }
+        if root.view-mode == "unlock": UnlockPopup {
+            target-summary: root.target-summary;
+            unlock-with-recovery <=> root.unlock-with-recovery;
+            password-input <=> root.password-input;
+            unlock-action-label: root.unlock-action-label;
+            item-auto-lock-index <=> root.item-auto-lock-index;
+            item-auto-lock-custom <=> root.item-auto-lock-custom;
+            is-busy: root.is-busy;
+            is-paused: root.is-paused;
+            progress-value: root.progress-value;
+            progress-label: root.progress-label;
+            focus-nonce: root.focus-nonce;
+            submit-unlock => { root.submit-unlock(); }
+            toggle-pause => { root.toggle-pause(); }
+            save-and-pause => { root.save-and-pause(); }
+            cancel-operation => { root.cancel-operation(); }
         }
 
-        // QUICK UNLOCK POPUP
-        if root.view-mode == "unlock": VfCard {
-            vertical-stretch: 0;
-            VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
-
-                Text {
-                    text: root.target-summary;
-                    color: Theme.text;
-                    font-size: 13px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                CheckBox {
-                    text: "Unlock with Recovery Key instead of password";
-                    checked <=> root.unlock-with-recovery;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    unlock-pw-input := VfLineEdit {
-                        horizontal-stretch: 1;
-                        focus-trigger: root.focus-nonce;
-                        init => { self.focus-input(); }
-                        is-password: !root.unlock-with-recovery;
-                        placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-..." : "Enter password";
-                        text <=> root.password-input;
-                        accepted => {
-                            if !root.is-busy {
-                                root.submit-unlock();
-                            }
-                        }
-                    }
-                    VfButton {
-                        text: root.is-busy ? "Working..." : root.unlock-action-label;
-                        primary: true;
-                        clicked => {
-                            if !root.is-busy {
-                                root.submit-unlock();
-                            }
-                        }
-                    }
-                }
-                VfAutoLockRow {
-                    selected-index <=> root.item-auto-lock-index;
-                    custom-secs <=> root.item-auto-lock-custom;
-                }
-                if root.is-busy: VfProgressBar {
-                    value: root.progress-value;
-                    label: root.progress-label;
-                }
-                if root.is-busy: HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    VfButton {
-                        text: root.is-paused ? "Resume" : "Pause";
-                        clicked => { root.toggle-pause(); }
-                    }
-                    if root.unlock-action-label == "Resume Lock": VfButton {
-                        text: "Save & Exit";
-                        clicked => { root.save-and-pause(); }
-                    }
-                    VfButton {
-                        text: "Cancel";
-                        danger: true;
-                        clicked => { root.cancel-operation(); }
-                    }
-                }
-            }
-        }
-
-        // MANAGEMENT DASHBOARD
         if root.view-mode == "dashboard": VerticalLayout {
             spacing: 12px;
             vertical-stretch: 1;
@@ -505,523 +232,91 @@ export component MainWindow inherits Window {
                 VfTabButton { text: "About"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
             }
 
-            // TAB 0: ITEMS
-            if root.active-tab == 0: VfCard {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 10px;
-                    HorizontalLayout {
-                        vertical-stretch: 0;
-                        spacing: 8px;
-                        VfButton {
-                            text: "Lock";
-                            compact: true;
-                            clicked => { root.lock-picker-open = !root.lock-picker-open; }
-                        }
-                        VfButton {
-                            text: "Unlock";
-                            compact: true;
-                            clicked => {
-                                root.lock-picker-open = false;
-                                root.browse-unlock-file();
-                            }
-                        }
-                        VfLineEdit {
-                            height: 30px;
-                            horizontal-stretch: 1;
-                            placeholder-text: "Search items...";
-                            text <=> root.items-search-query;
-                            edited => { root.filter-changed(); }
-                        }
-                    }
-                    if root.records.length == 0: VerticalLayout {
-                        padding: 24px;
-                        spacing: 8px;
-                        alignment: center;
-                        HorizontalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("../../../assets/vaultforge-locked.svg");
-                                width: 56px;
-                                height: 56px;
-                            }
-                        }
-                        Text {
-                            text: root.items-search-query != "" ? "No matching items found" : "No tracked items yet";
-                            color: Theme.text;
-                            font-size: 14px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: "Right-click any file or folder in your file manager and choose VaultForge to lock it.";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
-                    }
-                    if root.records.length > 0: HorizontalLayout {
-                        vertical-stretch: 0;
-                        alignment: space-between;
-                        Text {
-                            text: root.records.length + " tracked item(s)";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        VfButton {
-                            text: "Clear All";
-                            danger: true;
-                            compact: true;
-                            clicked => {
-                                root.confirm-kind = "clear-records";
-                                root.confirm-target-id = "";
-                                root.confirm-title = "Clear all items?";
-                                root.confirm-message = "Removes all tracked entries and saved Recovery Keys from the dashboard. Your .vfg files on disk remain completely intact and locked.";
-                                root.confirm-visible = true;
-                            }
-                        }
-                    }
-                    if root.records.length > 0: ScrollView {
-                        vertical-stretch: 1;
-                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                        VerticalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            for row in root.records: Rectangle {
-                                background: Theme.surface-alt;
-                                border-color: Theme.border;
-                                border-width: 1px;
-                                border-radius: 10px;
-                                HorizontalLayout {
-                                    padding: 12px;
-                                    spacing: 10px;
-                                    VerticalLayout {
-                                        spacing: 3px;
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        Text {
-                                            text: row.name;
-                                            color: Theme.text;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: row.meta;
-                                            color: Theme.subtle;
-                                            font-size: 11px;
-                                            overflow: elide;
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        horizontal-stretch: 0;
-                                        alignment: center;
-                                        VfBadge {
-                                            text: row.status;
-                                            bg-color: row.status == "Missing" ? Theme.danger-bg
-                                                : row.is-paused-row ? #451a03
-                                                : row.is-locked ? #172554 : Theme.success-bg;
-                                            fg-color: row.status == "Missing" ? Theme.danger-text
-                                                : row.is-paused-row ? Theme.warning-text
-                                                : row.is-locked ? #93c5fd : Theme.success-text;
-                                        }
-                                        if row.is-paused-row: VfButton {
-                                            text: "Resume";
-                                            primary: true;
-                                            compact: true;
-                                            clicked => { root.resume-record(row.id); }
-                                        }
-                                        if row.is-paused-row: VfButton {
-                                            text: "Rollback";
-                                            danger: true;
-                                            compact: true;
-                                            clicked => { root.rollback-record(row.id); }
-                                        }
-                                        if row.is-locked && !row.is-paused-row: VfButton {
-                                            text: "Unlock";
-                                            primary: true;
-                                            compact: true;
-                                            clicked => { root.unlock-record(row.id); }
-                                        }
-                                        if !row.is-locked && !row.is-paused-row && row.status != "Missing": VfButton {
-                                            text: "Lock";
-                                            primary: true;
-                                            compact: true;
-                                            clicked => { root.lock-record(row.id); }
-                                        }
-                                        if row.has-recovery: VfButton {
-                                            text: "Copy Key";
-                                            compact: true;
-                                            clicked => { root.copy-record-recovery(row.id); }
-                                        }
-                                        VfButton { text: "Reveal"; compact: true; clicked => { root.reveal-record(row.id); } }
-                                        VfButton { text: "Remove"; compact: true; clicked => { root.confirm-kind = "remove-record"; root.confirm-target-id = row.id; root.confirm-title = "Remove from list?"; root.confirm-message = "This only removes '" + row.name + "' from the dashboard. Your .vfg file on disk stays safe and locked."; root.confirm-visible = true; } }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            if root.active-tab == 0: ItemsTab {
+                records: root.records;
+                search-query <=> root.items-search-query;
+                open-lock-picker => { root.lock-picker-open = true; }
+                browse-unlock-file => { root.browse-unlock-file(); }
+                filter-changed => { root.filter-changed(); }
+                unlock-record(id) => { root.unlock-record(id); }
+                lock-record(id) => { root.lock-record(id); }
+                resume-record(id) => { root.resume-record(id); }
+                rollback-record(id) => { root.rollback-record(id); }
+                copy-record-recovery(id) => { root.copy-record-recovery(id); }
+                reveal-record(id) => { root.reveal-record(id); }
+                request-clear-all => {
+                    root.confirm-kind = "clear-records";
+                    root.confirm-target-id = "";
+                    root.confirm-title = "Clear all items?";
+                    root.confirm-message = "Removes all tracked entries and saved Recovery Keys from the dashboard. Your .vfg files on disk remain completely intact and locked.";
+                    root.confirm-visible = true;
+                }
+                request-remove-record(id, name) => {
+                    root.confirm-kind = "remove-record";
+                    root.confirm-target-id = id;
+                    root.confirm-title = "Remove from list?";
+                    root.confirm-message = "This only removes '" + name + "' from the dashboard. Your .vfg file on disk stays safe and locked.";
+                    root.confirm-visible = true;
                 }
             }
 
-            // TAB 1: PROFILES
-            if root.active-tab == 1: VfCard {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 12px;
-
-                    VfSectionTitle { text: "CREATE PASSWORD PROFILE"; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
-                            height: 34px;
-                            horizontal-stretch: 1;
-                            placeholder-text: "Profile name";
-                            text <=> root.new-profile-name;
-                        }
-                        LineEdit {
-                            height: 34px;
-                            horizontal-stretch: 1;
-                            input-type: InputType.password;
-                            placeholder-text: "Password";
-                            text <=> root.new-profile-password;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        LineEdit {
-                            height: 34px;
-                            width: 116px;
-                            placeholder-text: "Timeout (s)";
-                            text <=> root.new-profile-timeout;
-                        }
-                        Text {
-                            horizontal-stretch: 1;
-                            text: "Passwords are stored securely in your OS Credential Manager.";
-                            color: Theme.subtle;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                        }
-                        VfButton {
-                            text: "Add";
-                            primary: true;
-                            clicked => { root.add-profile(); }
-                        }
-                    }
-                    VfDivider {}
-                    HorizontalLayout {
-                        vertical-stretch: 0;
-                        spacing: 10px;
-                        alignment: space-between;
-                        VfSectionTitle { text: "SAVED PROFILES"; vertical-alignment: center; }
-                        VfLineEdit {
-                            height: 30px;
-                            width: 220px;
-                            placeholder-text: "Search profiles...";
-                            text <=> root.profiles-search-query;
-                            edited => { root.filter-changed(); }
-                        }
-                    }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                        VerticalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            for p in root.profiles: Rectangle {
-                                background: Theme.surface-alt;
-                                border-color: Theme.border;
-                                border-width: 1px;
-                                border-radius: 10px;
-                                HorizontalLayout {
-                                    padding: 12px;
-                                    spacing: 10px;
-                                    VerticalLayout {
-                                        spacing: 2px;
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        Text { text: p.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
-                                        Text { text: p.details; color: Theme.muted; font-size: 11px; overflow: elide; }
-                                    }
-                                    VfButton { text: "Delete"; compact: true; clicked => { root.confirm-kind = "remove-profile"; root.confirm-target-id = p.id; root.confirm-title = "Delete profile?"; root.confirm-message = "Deletes profile '" + p.name + "' and its OS keyring entry. Already locked .vfg files still unlock with the same password."; root.confirm-visible = true; } }
-                                }
-                            }
-                        }
-                    }
+            if root.active-tab == 1: ProfilesTab {
+                profiles: root.profiles;
+                new-profile-name <=> root.new-profile-name;
+                new-profile-password <=> root.new-profile-password;
+                new-profile-timeout <=> root.new-profile-timeout;
+                search-query <=> root.profiles-search-query;
+                add-profile => { root.add-profile(); }
+                filter-changed => { root.filter-changed(); }
+                request-delete-profile(id, name) => {
+                    root.confirm-kind = "remove-profile";
+                    root.confirm-target-id = id;
+                    root.confirm-title = "Delete profile?";
+                    root.confirm-message = "Deletes profile '" + name + "' and its OS keyring entry. Already locked .vfg files still unlock with the same password.";
+                    root.confirm-visible = true;
                 }
             }
 
-            // TAB 2: SETTINGS
-            if root.active-tab == 2: VfCard {
-                vertical-stretch: 1;
-                ScrollView {
-                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 14px;
-                        alignment: start;
-
-                        VfSectionTitle { text: "AUTO-LOCK & BACKGROUND AGENT"; }
-                        CheckBox {
-                            text: "Enable On-Demand Auto-Lock agent (0 MB RAM when idle)";
-                            checked <=> root.auto-lock-enabled;
-                            toggled => { root.save-settings(); }
-                        }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: space-between;
-                            VerticalLayout {
-                                spacing: 2px;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                Text { text: "Default idle timeout (seconds)"; color: Theme.text; font-size: 13px; }
-                                Text { text: "Applies to unlocked items unless overridden per item"; color: Theme.subtle; font-size: 11px; }
-                            }
-                            VfLineEdit {
-                                width: 120px;
-                                text <=> root.default-timeout-text;
-                                edited => { root.save-settings(); }
-                            }
-                        }
-
-                        VfDivider {}
-                        VfSectionTitle { text: "SECURITY & DEFAULTS"; }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: space-between;
-                            VerticalLayout {
-                                spacing: 2px;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                Text { text: "Default lock method"; color: Theme.text; font-size: 13px; }
-                                Text { text: "Choose balance between maximum encryption and instant speed"; color: Theme.subtle; font-size: 11px; }
-                            }
-                            ComboBox {
-                                height: 34px;
-                                width: 250px;
-                                model: ["Full AES-256-GCM", "Quick Vault (Header + Sealed)", "Shield Lock (Zero-Copy ACL)"];
-                                current-index <=> root.default-lock-mode-index;
-                                selected => { root.save-settings(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: space-between;
-                            VerticalLayout {
-                                spacing: 2px;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                Text { text: "Quick Lock header size (MB)"; color: Theme.text; font-size: 13px; }
-                                Text { text: "Leading chunk encrypted in-place (1-64 MB)"; color: Theme.subtle; font-size: 11px; }
-                            }
-                            VfLineEdit {
-                                width: 120px;
-                                text <=> root.quick-header-mb-text;
-                                edited => { root.save-settings(); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            alignment: space-between;
-                            VerticalLayout {
-                                spacing: 2px;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                Text { text: "Default visibility"; color: Theme.text; font-size: 13px; }
-                                Text { text: "Layered on top of .vfg encryption"; color: Theme.subtle; font-size: 11px; }
-                            }
-                            ComboBox {
-                                height: 34px;
-                                width: 250px;
-                                model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
-                                current-index <=> root.hide-mode-index;
-                                selected => { root.save-settings(); }
-                            }
-                        }
-                        CheckBox {
-                            text: "Obfuscate .vfg filenames with random hex IDs by default";
-                            checked <=> root.obfuscate-names;
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "Prevent deleting locked files and folders by default (NTFS / macOS)";
-                            checked <=> root.default-delete-protection;
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "Check for updates quietly on startup";
-                            checked <=> root.check-updates-startup;
-                            toggled => { root.save-settings(); }
-                        }
-                        CheckBox {
-                            text: "Auto-close Lock/Unlock popup when finished (stays open to show Recovery Key)";
-                            checked <=> root.auto-close-after-action;
-                            toggled => { root.save-settings(); }
-                        }
-
-                        VfDivider {}
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            VfSectionTitle { text: "MASTER PASSWORD"; vertical-alignment: center; }
-                            VfBadge {
-                                text: root.has-master-password ? "Enabled" : "Disabled";
-                                bg-color: root.has-master-password ? Theme.success-bg : Theme.surface-hover;
-                                fg-color: root.has-master-password ? Theme.success-text : Theme.muted;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            VfLineEdit {
-                                horizontal-stretch: 1;
-                                is-password: true;
-                                placeholder-text: "New Master Password";
-                                text <=> root.master-password-input;
-                                accepted => { root.set-master-password(root.master-password-input); }
-                            }
-                            VfButton {
-                                text: root.has-master-password ? "Change" : "Enable";
-                                primary: !root.has-master-password;
-                                clicked => { root.set-master-password(root.master-password-input); }
-                            }
-                            if root.has-master-password: VfButton {
-                                text: "Disable";
-                                danger: true;
-                                clicked => { root.confirm-kind = "disable-master"; root.confirm-target-id = ""; root.confirm-title = "Disable Master Password?"; root.confirm-message = "The dashboard database will no longer be encrypted. Profile passwords remain safely inside your OS keyring."; root.confirm-visible = true; }
-                            }
-                        }
-
-                        VfDivider {}
-                        VfSectionTitle { text: "ENCRYPTED BACKUP & RESTORE"; }
-                        Text {
-                            text: "Exports profiles, settings, and item index (encrypted with AES-256-GCM). Copy .vfg files separately.";
-                            color: Theme.muted;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            VfLineEdit {
-                                horizontal-stretch: 1;
-                                is-password: true;
-                                placeholder-text: "Backup password";
-                                text <=> root.backup-password-input;
-                            }
-                            VfButton { text: "Export Text"; clicked => { root.export-backup(); } }
-                            VfButton { text: "Restore"; clicked => { root.import-backup(); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            backup-field := VfLineEdit {
-                                horizontal-stretch: 1;
-                                placeholder-text: "VFBAK1:... (copy generated text or paste here to restore)";
-                                text <=> root.backup-text-input;
-                            }
-                            VfButton {
-                                text: "Copy";
-                                clicked => { backup-field.copy-all(); }
-                            }
-                            VfButton {
-                                text: "Paste";
-                                clicked => { backup-field.paste-all(); }
-                            }
-                        }
-
-                        VfDivider {}
-                        VfSectionTitle { text: "SHELL INTEGRATION"; }
-                        if root.is-portable: Text {
-                            text: "Portable mode detected: shell integration is disabled so moving or deleting this executable never leaves dangling registry entries.";
-                            color: Theme.muted;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                        if !root.is-portable: HorizontalLayout {
-                            spacing: 10px;
-                            VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
-                            VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.confirm-kind = "unregister-shell"; root.confirm-target-id = ""; root.confirm-title = "Unregister shell integration?"; root.confirm-message = "Removes VaultForge from the right-click context menu and clears .vfg file associations. Locked files stay intact."; root.confirm-visible = true; } }
-                        }
-                    }
+            if root.active-tab == 2: SettingsTab {
+                auto-lock-enabled <=> root.auto-lock-enabled;
+                default-timeout-text <=> root.default-timeout-text;
+                default-lock-mode-index <=> root.default-lock-mode-index;
+                quick-header-mb-text <=> root.quick-header-mb-text;
+                hide-mode-index <=> root.hide-mode-index;
+                obfuscate-names <=> root.obfuscate-names;
+                default-delete-protection <=> root.default-delete-protection;
+                check-updates-startup <=> root.check-updates-startup;
+                auto-close-after-action <=> root.auto-close-after-action;
+                has-master-password: root.has-master-password;
+                is-portable: root.is-portable;
+                master-password-input <=> root.master-password-input;
+                backup-password-input <=> root.backup-password-input;
+                backup-text-input <=> root.backup-text-input;
+                save-settings => { root.save-settings(); }
+                set-master-password(pw) => { root.set-master-password(pw); }
+                export-backup => { root.export-backup(); }
+                import-backup => { root.import-backup(); }
+                register-shell => { root.register-shell(); }
+                request-disable-master => {
+                    root.confirm-kind = "disable-master";
+                    root.confirm-target-id = "";
+                    root.confirm-title = "Disable Master Password?";
+                    root.confirm-message = "The dashboard database will no longer be encrypted. Profile passwords remain safely inside your OS keyring.";
+                    root.confirm-visible = true;
+                }
+                request-unregister-shell => {
+                    root.confirm-kind = "unregister-shell";
+                    root.confirm-target-id = "";
+                    root.confirm-title = "Unregister shell integration?";
+                    root.confirm-message = "Removes VaultForge from the right-click context menu and clears .vfg file associations. Locked files stay intact.";
+                    root.confirm-visible = true;
                 }
             }
 
-            // TAB 3: ABOUT
-            if root.active-tab == 3: VfCard {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    padding: 28px;
-                    spacing: 14px;
-                    alignment: center;
-
-                    HorizontalLayout {
-                        alignment: center;
-                        Image {
-                            source: @image-url("../../../assets/vaultforge-app.svg");
-                            width: 72px;
-                            height: 72px;
-                        }
-                    }
-                    Text {
-                        text: "VaultForge";
-                        color: Theme.text;
-                        font-size: 24px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 8px;
-                        VfBadge {
-                            text: "Version " + root.app-version;
-                            bg-color: Theme.surface-alt;
-                            fg-color: Theme.text;
-                            outline-color: Theme.border;
-                        }
-                        VfBadge {
-                            text: "GPL-3.0-or-later";
-                            bg-color: #172554;
-                            fg-color: #93c5fd;
-                            outline-color: Theme.accent;
-                        }
-                    }
-                    Text {
-                        text: "A lightweight, cross-platform file, folder, and application locker.\nBuilt with Rust, Slint, AES-256-GCM, and Argon2id.";
-                        color: Theme.muted;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: "Self-contained .vfg containers unlock on any OS without registry or local database dependencies.";
-                        color: Theme.subtle;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    VfDivider {}
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 10px;
-                        VfButton {
-                            text: "GitHub Repository";
-                            primary: true;
-                            clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge"); }
-                        }
-                        VfButton {
-                            text: "Report Issue";
-                            clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge/issues"); }
-                        }
-                        VfButton {
-                            text: "Check Updates";
-                            clicked => { root.check-updates(); }
-                        }
-                    }
-                }
+            if root.active-tab == 3: AboutTab {
+                app-version: root.app-version;
+                open-url(url) => { root.open-url(url); }
+                check-updates => { root.check-updates(); }
             }
         }
     }
@@ -1033,183 +328,39 @@ export component MainWindow inherits Window {
         text <=> root.clipboard-staging;
     }
 
-    // Floating toast overlay (never shifts layout or clips fixed popups)
-    if root.status-text != "": Rectangle {
+    if root.status-text != "": ToastOverlay {
         x: (parent.width - self.width) / 2;
         y: 12px;
-        width: min(parent.width - 36px, 520px);
-        height: toast-layout.preferred-height;
         z: 100;
-        background: root.is-error ? Theme.danger-bg : Theme.success-bg;
-        border-color: root.is-error ? Theme.danger-border : Theme.success;
-        border-width: 1px;
-        border-radius: 10px;
-        drop-shadow-blur: 16px;
-        drop-shadow-color: #00000099;
-        drop-shadow-offset-y: 4px;
-
-        toast-layout := HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 8px;
-            padding-top: 9px;
-            padding-bottom: 9px;
-            spacing: 10px;
-            Text {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                text: root.status-text;
-                color: root.is-error ? Theme.danger-text : Theme.success-text;
-                font-size: 12px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                border-radius: 6px;
-                background: dismiss-touch.has-hover ? #ffffff22 : transparent;
-                Text {
-                    text: "×";
-                    color: root.is-error ? Theme.danger-text : Theme.success-text;
-                    font-size: 15px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                dismiss-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.dismiss-status(); }
-                }
-            }
-        }
+        width: min(parent.width - 36px, 520px);
+        status-text: root.status-text;
+        is-error: root.is-error;
+        dismiss => { root.dismiss-status(); }
     }
 
-    // Confirmation modal overlay for sensitive actions
-    if root.confirm-visible: Rectangle {
+    if root.confirm-visible: ConfirmModal {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 200;
-        background: #000000aa;
-
-        TouchArea {
-            clicked => { root.confirm-visible = false; }
-        }
-
-        VfCard {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: min(parent.width - 48px, 440px);
-            height: confirm-layout.preferred-height;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #000000bb;
-            drop-shadow-offset-y: 8px;
-
-            TouchArea {}
-
-            confirm-layout := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                Text {
-                    text: root.confirm-title;
-                    color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 700;
-                }
-                Text {
-                    text: root.confirm-message;
-                    color: Theme.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    VfButton {
-                        text: "Cancel";
-                        clicked => { root.confirm-visible = false; }
-                    }
-                    VfButton {
-                        text: "Confirm";
-                        danger: true;
-                        clicked => {
-                            root.confirm-visible = false;
-                            root.confirm-action(root.confirm-kind, root.confirm-target-id);
-                        }
-                    }
-                }
-            }
+        title: root.confirm-title;
+        message: root.confirm-message;
+        cancel => { root.confirm-visible = false; }
+        confirm => {
+            root.confirm-visible = false;
+            root.confirm-action(root.confirm-kind, root.confirm-target-id);
         }
     }
 
-    // Lock target picker modal overlay (File / Folder / Cancel)
-    if root.lock-picker-open: Rectangle {
+    if root.lock-picker-open: LockPickerModal {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 200;
-        background: #000000aa;
-
-        TouchArea {
-            clicked => { root.lock-picker-open = false; }
-        }
-
-        VfCard {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: min(parent.width - 48px, 380px);
-            height: picker-layout.preferred-height;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #000000bb;
-            drop-shadow-offset-y: 8px;
-
-            TouchArea {}
-
-            picker-layout := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                Text {
-                    text: "What would you like to lock?";
-                    color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 700;
-                }
-                Text {
-                    text: "Choose a single file or an entire folder to lock with VaultForge.";
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    VfButton {
-                        horizontal-stretch: 1;
-                        text: "Lock File";
-                        primary: true;
-                        clicked => {
-                            root.lock-picker-open = false;
-                            root.browse-lock-file();
-                        }
-                    }
-                    VfButton {
-                        horizontal-stretch: 1;
-                        text: "Lock Folder";
-                        clicked => {
-                            root.lock-picker-open = false;
-                            root.browse-lock-folder();
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    VfButton {
-                        text: "Cancel";
-                        compact: true;
-                        clicked => { root.lock-picker-open = false; }
-                    }
-                }
-            }
-        }
+        cancel => { root.lock-picker-open = false; }
+        choose-file => { root.lock-picker-open = false; root.browse-lock-file(); }
+        choose-folder => { root.lock-picker-open = false; root.browse-lock-folder(); }
     }
 }

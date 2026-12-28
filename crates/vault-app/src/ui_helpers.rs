@@ -212,22 +212,32 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     window.set_auto_lock_enabled(settings.auto_lock_enabled);
     window.set_default_timeout_text(settings.default_auto_lock_secs.to_string().into());
     window.set_default_lock_mode_index(mode_idx);
-    window.set_lock_mode_index(mode_idx);
-    window.set_create_recovery(settings.default_create_recovery_key);
     window.set_has_master_password(
         ctrl.store
             .as_ref()
             .is_some_and(vault_db::VaultStore::has_master_password),
     );
     window.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
-    window.set_obfuscate_names(settings.obfuscate_vault_names);
-    window.set_default_delete_protection(settings.default_delete_protection);
-    window.set_delete_protected(settings.default_delete_protection);
     window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
     window.set_check_updates_startup(settings.check_updates_on_startup);
     window.set_auto_close_after_action(settings.auto_close_after_action);
+    window.set_default_delete_protection(settings.default_delete_protection);
+
+    // Keep the user's chosen Lock options visible while showing Recovery Key / Switch to Unlock.
+    let preserve_lock_form =
+        window.get_view_mode() == "lock" && !window.get_recovery_key_output().is_empty();
+    if !preserve_lock_form {
+        window.set_lock_mode_index(mode_idx);
+        window.set_create_recovery(settings.default_create_recovery_key);
+        window.set_obfuscate_names(settings.obfuscate_vault_names);
+        window.set_delete_protected(settings.default_delete_protection);
+    }
 
     refresh_lists(window, ctrl);
+
+    if preserve_lock_form {
+        return;
+    }
 
     if !ctrl.pending_lock_paths.is_empty() {
         if let Some(defaults) = ctrl.preferred_lock_defaults() {
@@ -304,9 +314,9 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                 AppController::record_status(r).to_owned()
             };
             let meta = format!(
-                "{:?} | {:?} | {}",
-                r.item_kind,
-                r.lock_mode,
+                "{} · {} · {}",
+                r.item_kind.label(),
+                r.lock_mode.label(),
                 r.vault_path.display()
             );
             if !item_q.is_empty()

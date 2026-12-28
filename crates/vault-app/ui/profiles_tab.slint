@@ -1,0 +1,103 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, VfButton, VfCard, VfDivider, VfLineEdit, VfSectionTitle } from "components.slint";
+import { ProfileRow } from "types.slint";
+
+export component ProfilesTab inherits VfCard {
+    in property <[ProfileRow]> profiles: [];
+    in-out property <string> new-profile-name: "";
+    in-out property <string> new-profile-password: "";
+    in-out property <string> new-profile-timeout: "";
+    in-out property <string> search-query: "";
+
+    callback add-profile();
+    callback filter-changed();
+    callback request-delete-profile(string, string);
+
+    vertical-stretch: 1;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        VfSectionTitle { text: "CREATE PASSWORD PROFILE"; }
+        HorizontalLayout {
+            spacing: 8px;
+            VfLineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Profile name";
+                text <=> root.new-profile-name;
+            }
+            VfLineEdit {
+                horizontal-stretch: 1;
+                is-password: true;
+                placeholder-text: "Password";
+                text <=> root.new-profile-password;
+                accepted => { root.add-profile(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            VfLineEdit {
+                width: 116px;
+                placeholder-text: "Timeout (s)";
+                text <=> root.new-profile-timeout;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Passwords are stored securely in your OS Credential Manager.";
+                color: Theme.subtle;
+                font-size: 11px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            VfButton {
+                text: "Add";
+                primary: true;
+                clicked => { root.add-profile(); }
+            }
+        }
+        VfDivider {}
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 10px;
+            alignment: space-between;
+            VfSectionTitle { text: "SAVED PROFILES"; vertical-alignment: center; }
+            VfLineEdit {
+                height: 30px;
+                width: 220px;
+                placeholder-text: "Search profiles...";
+                text <=> root.search-query;
+                edited => { root.filter-changed(); }
+            }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                for p in root.profiles: Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 10px;
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            Text { text: p.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+                            Text { text: p.details; color: Theme.muted; font-size: 11px; overflow: elide; }
+                        }
+                        VfButton {
+                            text: "Delete";
+                            compact: true;
+                            clicked => { root.request-delete-profile(p.id, p.name); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
