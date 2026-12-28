@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use vault_core::crypto::generate_recovery_key;
 use vault_core::format::VAULT_EXTENSION;
 use vault_core::{
-    KdfParams, ProgressTracker, inspect_resume, is_drive_root, resolve_vault_target,
+    KdfParams, LockMode, ProgressTracker, inspect_resume, is_drive_root, resolve_vault_target,
     resume_sibling_path,
 };
 use vault_db::{
@@ -26,7 +27,8 @@ use crate::pending_sync::{
 };
 use crate::presets::{ItemLockPreset, PublicPresets, presets_dir_from_db};
 use crate::relock::{
-    RelockSpec, cancel_relock, clear_all_relocks, load_queue, notify_agent_state, schedule_relock,
+    RelockSpec, cancel_relock, clear_all_relocks, load_queue, notify_agent_state,
+    save_manual_relock, schedule_relock,
 };
 
 struct ResolvedLockSecret {
@@ -45,6 +47,7 @@ pub struct AppController {
     pub unlock_action_mode: UnlockActionMode,
     pub pending_paused_record_id: Option<String>,
     pub presets: PublicPresets,
+    pub selected_record_ids: std::collections::HashSet<String>,
 }
 
 impl AppController {
@@ -72,6 +75,7 @@ impl AppController {
             unlock_action_mode: UnlockActionMode::Unlock,
             pending_paused_record_id: None,
             presets,
+            selected_record_ids: std::collections::HashSet::new(),
         };
         ctrl.flush_pending_sync();
         ctrl.scan_interrupted_journals();
@@ -144,12 +148,13 @@ impl AppController {
             match event {
                 PendingSyncEvent::Locked(data) => {
                     let (rec, recovery_key) = data.into_parts();
+                    let create_rec = rec.create_recovery;
                     let paused_rp = rec.resume_path.clone();
                     if let Ok(id) = store.upsert_record(rec) {
                         if let Some(rp) = paused_rp {
                             let _ = store.set_record_paused(&id, rp);
                         }
-                        sync_record_recovery(&id, recovery_key);
+                        sync_record_recovery(&id, create_rec, recovery_key);
                     }
                 }
                 PendingSyncEvent::Unlocked {
@@ -178,6 +183,7 @@ impl AppController {
                                 hide_mode: HideMode::None,
                                 obfuscate_name: false,
                                 create_recovery: true,
+                                reuse_recovery_key: false,
                                 delete_protected: false,
                                 resume_path: None,
                             })
@@ -236,6 +242,15 @@ impl AppController {
             auto_lock_secs,
         } = self.resolve_lock_secret(req.typed_password, req.profile_index)?;
         let quick_mb = self.active_settings().quick_header_mb.clamp(1, 64);
+        let bundle = req.bundle_multi && !self.has_drive_in_pending_lock();
+        let mut existing_recovery_keys = std::collections::HashMap::new();
+        if req.create_recovery && req.reuse_recovery_key && !bundle {
+            for p in &unlocked_paths {
+                if let Some(rk) = self.find_saved_recovery_key_for_source(p) {
+                    existing_recovery_keys.insert(p.clone(), rk);
+                }
+            }
+        }
 
         Ok(LockJob {
             paths: unlocked_paths,
@@ -245,12 +260,15 @@ impl AppController {
             auto_lock_secs: req.auto_lock_secs.or(auto_lock_secs),
             mode: req.mode,
             create_recovery: req.create_recovery,
-            bundle_multi: req.bundle_multi && !self.has_drive_in_pending_lock(),
+            bundle_multi: bundle,
             hide_mode: req.hide_mode,
             obfuscate_name: req.obfuscate_name,
             quick_header_bytes: quick_mb * 1024 * 1024,
             delete_protected: req.delete_protected,
             progress: ProgressTracker::new(),
+            clear_recent_on_lock: self.active_settings().clear_recent_on_lock,
+            reuse_recovery_key: req.reuse_recovery_key,
+            existing_recovery_keys,
         })
     }
 
@@ -258,7 +276,11 @@ impl AppController {
         self.pending_lock_paths.clear();
         let dir = presets_dir_from_db(&self.db_path);
         for (rec, recovery_key) in outcome.new_records {
-            let preset = ItemLockPreset {
+            let orig_path = rec.original_path.clone();
+            let vault_path = rec.vault_path.clone();
+            let create_rec = rec.create_recovery;
+            let paused_rp = rec.resume_path.clone();
+            let mut preset = ItemLockPreset {
                 profile_id: rec.profile_id.clone(),
                 mode: rec.lock_mode,
                 hide_mode: rec.hide_mode,
@@ -266,22 +288,30 @@ impl AppController {
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
                 delete_protected: rec.delete_protected,
+                reuse_recovery_key: rec.reuse_recovery_key,
+                record_id: self
+                    .presets
+                    .find_for_path(&orig_path)
+                    .and_then(|p| p.record_id.clone()),
             };
-            self.presets
-                .record_item_preset(&rec.original_path, &rec.vault_path, preset, &dir);
-            let paused_rp = rec.resume_path.clone();
             if let Some(store) = self.store.as_mut() {
                 if let Ok(id) = store.upsert_record(rec) {
-                    if let Some(rp) = paused_rp {
-                        let _ = store.set_record_paused(&id, rp);
+                    preset.record_id = Some(id.clone());
+                    if let Some(rp) = paused_rp.as_ref() {
+                        let _ = store.set_record_paused(&id, rp.clone());
                     } else {
                         cancel_relock(&self.db_path, &id);
                     }
-                    sync_record_recovery(&id, recovery_key);
+                    sync_record_recovery(&id, create_rec, recovery_key);
                 }
             } else {
                 let data = PendingRecordData::from_new_record(&rec, recovery_key.as_ref());
                 enqueue_event(&self.db_path, &PendingSyncEvent::Locked(data));
+            }
+            self.presets
+                .record_item_preset(&orig_path, &vault_path, preset, &dir);
+            if paused_rp.is_none() {
+                self.presets.mark_locked(&orig_path, &vault_path, &dir);
             }
         }
         if let Some(store) = self.store.as_ref() {
@@ -372,10 +402,18 @@ impl AppController {
                         r.obfuscate_name,
                         r.create_recovery,
                         r.delete_protected,
+                        r.reuse_recovery_key,
                     )
                 });
-            if let Some((id, mode, hide_mode, obfuscate_name, create_recovery, delete_protected)) =
-                found
+            if let Some((
+                id,
+                mode,
+                hide_mode,
+                obfuscate_name,
+                create_recovery,
+                delete_protected,
+                reuse_recovery_key,
+            )) = found
             {
                 let _ = store.set_record_auto_lock(&id, outcome.auto_lock_secs);
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
@@ -387,6 +425,7 @@ impl AppController {
                     obfuscate_name,
                     create_recovery,
                     delete_protected,
+                    reuse_recovery_key,
                 ));
             } else if let Ok(id) = store.upsert_record(NewRecord {
                 display_name: outcome.display_name.clone(),
@@ -399,12 +438,21 @@ impl AppController {
                 hide_mode: HideMode::None,
                 obfuscate_name: false,
                 create_recovery: true,
+                reuse_recovery_key: false,
                 delete_protected: false,
                 resume_path: None,
             }) {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
-                relock_info = Some((id, outcome.lock_mode, HideMode::None, false, true, false));
+                relock_info = Some((
+                    id,
+                    outcome.lock_mode,
+                    HideMode::None,
+                    false,
+                    true,
+                    false,
+                    false,
+                ));
             }
         } else {
             enqueue_event(
@@ -419,7 +467,9 @@ impl AppController {
                 },
             );
             if let Some(p) = self.presets.find_for_path(&outcome.vault_path) {
-                let id = format!("preset-{:016x}", simple_path_hash(&outcome.restored_path));
+                let id = p.record_id.clone().unwrap_or_else(|| {
+                    format!("preset-{:016x}", simple_path_hash(&outcome.restored_path))
+                });
                 relock_info = Some((
                     id,
                     p.mode,
@@ -427,9 +477,15 @@ impl AppController {
                     p.obfuscate_name,
                     p.create_recovery,
                     p.delete_protected,
+                    p.reuse_recovery_key,
                 ));
             }
         }
+        self.presets.mark_unlocked(
+            &outcome.restored_path,
+            &outcome.vault_path,
+            &presets_dir_from_db(&self.db_path),
+        );
 
         let settings = self.active_settings();
         let effective_timeout = match outcome.auto_lock_secs {
@@ -440,18 +496,26 @@ impl AppController {
             }
             None => None,
         };
-        let (id, mode, hide_mode, obfuscate_name, create_recovery, delete_protected) = relock_info
-            .unwrap_or_else(|| {
-                (
-                    format!("ad-hoc-{:016x}", simple_path_hash(&outcome.restored_path)),
-                    settings.default_lock_mode,
-                    settings.default_hide_mode,
-                    settings.obfuscate_vault_names,
-                    settings.default_create_recovery_key,
-                    settings.default_delete_protection,
-                )
-            });
-        if let Some(timeout_secs) = effective_timeout
+        let (
+            id,
+            mode,
+            hide_mode,
+            obfuscate_name,
+            create_recovery,
+            delete_protected,
+            reuse_recovery_key,
+        ) = relock_info.unwrap_or_else(|| {
+            (
+                format!("ad-hoc-{:016x}", simple_path_hash(&outcome.restored_path)),
+                settings.default_lock_mode,
+                settings.default_hide_mode,
+                settings.obfuscate_vault_names,
+                settings.default_create_recovery_key,
+                settings.default_delete_protection,
+                settings.default_reuse_recovery_key,
+            )
+        });
+        if outcome.auto_lock_secs != Some(0)
             && let Some(pw) = &outcome.relock_password
         {
             let spec = RelockSpec {
@@ -464,10 +528,15 @@ impl AppController {
                 create_recovery,
                 quick_header_bytes: settings.quick_header_mb.clamp(1, 64) * 1024 * 1024,
                 password: pw.clone(),
-                timeout_secs,
+                timeout_secs: effective_timeout.unwrap_or(0),
                 delete_protected,
+                reuse_recovery_key,
             };
-            schedule_relock(&self.db_path, &spec);
+            if effective_timeout.is_some() {
+                schedule_relock(&self.db_path, &spec);
+            } else {
+                save_manual_relock(&self.db_path, &spec);
+            }
         } else {
             cancel_relock(&self.db_path, &id);
         }
@@ -491,6 +560,7 @@ impl AppController {
             auto_lock_secs: rec.auto_lock_secs,
             obfuscate_name: rec.obfuscate_name,
             create_recovery: rec.create_recovery,
+            reuse_recovery_key: rec.reuse_recovery_key,
             progress: ProgressTracker::new(),
         })
     }
@@ -523,6 +593,8 @@ impl AppController {
         name: String,
         password: &str,
         timeout_text: &str,
+        default_mode: LockMode,
+        hint: String,
     ) -> Result<(), String> {
         if name.trim().is_empty() || password.is_empty() {
             return Err("Profile name and password are required.".to_owned());
@@ -537,15 +609,15 @@ impl AppController {
                     .map_err(|_| "Invalid timeout value.")?,
             )
         };
+        let clean_hint = (!hint.trim().is_empty()).then(|| hint.trim().to_owned());
         let store = self.store_mut()?;
-        let default_mode = store.settings().default_lock_mode;
         let id = store
             .add_profile(NewProfile {
                 name,
                 password,
                 default_mode,
                 auto_lock_secs,
-                hint: None,
+                hint: clean_hint,
                 cache_secret: false,
                 kdf: KdfParams::default(),
             })
@@ -563,6 +635,98 @@ impl AppController {
         Ok(())
     }
 
+    pub fn update_profile(
+        &mut self,
+        id: &str,
+        name: String,
+        password: &str,
+        timeout_text: &str,
+        default_mode: LockMode,
+        hint: String,
+    ) -> Result<(), String> {
+        if name.trim().is_empty() {
+            return Err("Profile name cannot be empty.".to_owned());
+        }
+        let auto_lock_secs = if timeout_text.trim().is_empty() {
+            None
+        } else {
+            Some(
+                timeout_text
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| "Invalid timeout value.")?,
+            )
+        };
+        let new_pw = (!password.is_empty()).then_some(password);
+        let store = self.store_mut()?;
+        store
+            .update_profile(
+                id,
+                &name,
+                default_mode,
+                auto_lock_secs,
+                Some(hint.trim().to_owned()),
+                new_pw,
+            )
+            .map_err(|e| e.to_string())?;
+        if let Some(pw) = new_pw {
+            store_profile_secret(id, pw).map_err(|e| e.to_string())?;
+        }
+        store.save().map_err(|e| e.to_string())?;
+        self.sync_presets();
+        Ok(())
+    }
+
+    pub fn profile_usage_count(&self, profile_id: &str) -> usize {
+        self.store
+            .as_ref()
+            .map(|s| {
+                s.records()
+                    .iter()
+                    .filter(|r| r.profile_id.as_deref() == Some(profile_id))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn regenerate_record_recovery_key(
+        &mut self,
+        id: &str,
+    ) -> Result<Zeroizing<String>, String> {
+        let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
+        let rec = store
+            .records()
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("Record not found.")?;
+        if rec.state == ItemState::Locked {
+            return Err(
+                "Unlock this item first, then click New Key (or lock with 'Keep same Recovery Key' unchecked)."
+                    .to_owned(),
+            );
+        }
+        let fresh = generate_recovery_key().map_err(|e| e.to_string())?;
+        store_recovery_key(id, fresh.as_str()).map_err(|e| e.to_string())?;
+        Ok(fresh)
+    }
+
+    fn find_saved_recovery_key_for_source(&self, src: &Path) -> Option<Zeroizing<String>> {
+        if let Some(store) = self.store.as_ref()
+            && let Some(rec) = store
+                .records()
+                .iter()
+                .rev()
+                .find(|r| r.original_path == src)
+        {
+            return load_recovery_key(&rec.id).ok().flatten();
+        }
+        let id = self
+            .presets
+            .find_for_path(src)
+            .and_then(|p| p.record_id.as_deref())?;
+        load_recovery_key(id).ok().flatten()
+    }
+
     pub fn remove_profile(&mut self, id: &str) -> Result<(), String> {
         let store = self.store_mut()?;
         store.remove_profile(id).map_err(|e| e.to_string())?;
@@ -578,6 +742,7 @@ impl AppController {
         let _ = delete_recovery_key(id);
         store.save().map_err(|e| e.to_string())?;
         cancel_relock(&self.db_path, id);
+        self.selected_record_ids.remove(id);
         self.sync_agent();
         self.sync_presets();
         Ok(())
@@ -592,6 +757,7 @@ impl AppController {
             let _ = delete_recovery_key(&id);
         }
         store.save().map_err(|e| e.to_string())?;
+        self.selected_record_ids.clear();
         clear_all_relocks(&self.db_path);
         self.sync_agent();
         self.sync_presets();
@@ -651,6 +817,10 @@ impl AppController {
         s.auto_close_after_action = update.auto_close;
         s.default_delete_protection = update.delete_protection;
         s.default_create_recovery_key = update.create_recovery;
+        s.clear_recent_on_lock = update.clear_recent_on_lock;
+        s.lock_on_close = update.lock_on_close;
+        s.theme_index = update.theme_index;
+        s.default_reuse_recovery_key = update.default_reuse_recovery_key;
         store.save().map_err(|e| e.to_string())?;
 
         if prev_auto_lock != update.auto_lock {
@@ -737,6 +907,87 @@ impl AppController {
 
     pub fn is_portable(&self) -> bool {
         vault_platform::adapter::is_portable_mode()
+    }
+
+    pub fn is_pending_lock_non_ntfs(&self) -> bool {
+        cfg!(target_os = "windows")
+            && self
+                .pending_lock_paths
+                .iter()
+                .any(|p| !self.platform.supports_ntfs_acl(p))
+    }
+
+    pub fn lock_on_close_enabled(&self) -> bool {
+        self.active_settings().lock_on_close
+    }
+
+    pub fn has_any_locked_items(&self) -> bool {
+        if let Some(store) = self.store.as_ref() {
+            return store.records().iter().any(|r| r.state == ItemState::Locked);
+        }
+        !self.presets.locked_hashes.is_empty()
+    }
+
+    pub fn toggle_record_selected(&mut self, id: &str) {
+        if !self.selected_record_ids.remove(id) {
+            self.selected_record_ids.insert(id.to_owned());
+        }
+    }
+
+    pub fn select_all_records(&mut self) {
+        if let Some(store) = self.store.as_ref() {
+            self.selected_record_ids = store.records().iter().map(|r| r.id.clone()).collect();
+        }
+    }
+
+    pub fn clear_record_selection(&mut self) {
+        self.selected_record_ids.clear();
+    }
+
+    pub fn selected_lock_paths(&self) -> Vec<PathBuf> {
+        let Some(store) = self.store.as_ref() else {
+            return Vec::new();
+        };
+        store
+            .records()
+            .iter()
+            .filter(|r| {
+                self.selected_record_ids.contains(&r.id)
+                    && r.state == ItemState::Unlocked
+                    && r.original_path.exists()
+            })
+            .map(|r| r.original_path.clone())
+            .collect()
+    }
+
+    pub fn selected_unlock_paths(&self) -> Vec<PathBuf> {
+        let Some(store) = self.store.as_ref() else {
+            return Vec::new();
+        };
+        store
+            .records()
+            .iter()
+            .filter(|r| self.selected_record_ids.contains(&r.id) && r.state == ItemState::Locked)
+            .map(|r| r.vault_path.clone())
+            .collect()
+    }
+
+    pub fn remove_selected_records(&mut self) -> Result<usize, String> {
+        let ids: Vec<String> = self.selected_record_ids.iter().cloned().collect();
+        let count = ids.len();
+        let store = self.store_mut()?;
+        for id in &ids {
+            let _ = store.remove_record(id);
+            let _ = delete_recovery_key(id);
+        }
+        store.save().map_err(|e| e.to_string())?;
+        for id in &ids {
+            cancel_relock(&self.db_path, id);
+        }
+        self.selected_record_ids.clear();
+        self.sync_agent();
+        self.sync_presets();
+        Ok(count)
     }
 
     pub fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
@@ -833,6 +1084,7 @@ impl AppController {
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
                 delete_protected: rec.delete_protected,
+                reuse_recovery_key: rec.reuse_recovery_key,
             });
         }
         let preset = self.presets.find_for_path(first)?;
@@ -849,6 +1101,7 @@ impl AppController {
             create_recovery: preset.create_recovery,
             auto_lock_secs: preset.auto_lock_secs,
             delete_protected: preset.delete_protected,
+            reuse_recovery_key: preset.reuse_recovery_key,
         })
     }
 
@@ -942,14 +1195,15 @@ impl AppController {
     }
 }
 
-fn sync_record_recovery(id: &str, recovery_key: Option<Zeroizing<String>>) {
+fn sync_record_recovery(id: &str, create_recovery: bool, recovery_key: Option<Zeroizing<String>>) {
     match recovery_key {
         Some(key) => {
             let _ = store_recovery_key(id, key.as_str());
         }
-        None => {
+        None if !create_recovery => {
             let _ = delete_recovery_key(id);
         }
+        None => {}
     }
 }
 

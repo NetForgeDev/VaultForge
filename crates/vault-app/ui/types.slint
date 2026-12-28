@@ -6,6 +6,7 @@ export struct RecordRow {
     is-locked: bool,
     has-recovery: bool,
     is-paused-row: bool,
+    selected: bool,
 }
 
 export struct ProfileRow {
@@ -13,4 +14,11 @@ export struct ProfileRow {
     name: string,
     details: string,
     has-secret: bool,
+    mode-label: string,
+    mode-index: int,
+    timeout-raw: string,
+    hint: string,
+    usage-count: int,
+    secret-source: string,
+    is-keyring: bool,
 }

@@ -143,6 +143,50 @@ impl PlatformAdapter for LinuxAdapter {
         Command::new("xdg-open").arg(url).spawn()?;
         Ok(())
     }
+
+    fn clear_recent_entries(&self, target: &Path) -> PlatformResult<usize> {
+        let Ok(data_home) = xdg_data_home() else {
+            return Ok(0);
+        };
+        let xbel_path = data_home.join("recently-used.xbel");
+        let Ok(content) = fs::read_to_string(&xbel_path) else {
+            return Ok(0);
+        };
+        let (filtered, removed) = strip_xbel_bookmarks(&content, target);
+        if removed > 0 {
+            let tmp = xbel_path.with_extension("xbel.vf-tmp");
+            fs::write(&tmp, filtered)?;
+            fs::rename(&tmp, &xbel_path)?;
+        }
+        Ok(removed)
+    }
+}
+
+fn strip_xbel_bookmarks(xml: &str, target: &Path) -> (String, usize) {
+    let needle = target.to_string_lossy();
+    let encoded_needle = needle.replace(' ', "%20");
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    let mut removed = 0usize;
+
+    while let Some(start) = rest.find("<bookmark ") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start..];
+        let Some(end_rel) = after_start.find("</bookmark>") else {
+            out.push_str(after_start);
+            return (out, removed);
+        };
+        let end = end_rel + "</bookmark>".len();
+        let block = &after_start[..end];
+        if block.contains(needle.as_ref()) || block.contains(encoded_needle.as_str()) {
+            removed += 1;
+        } else {
+            out.push_str(block);
+        }
+        rest = &after_start[end..];
+    }
+    out.push_str(rest);
+    (out, removed)
 }
 
 fn xdg_data_home() -> PlatformResult<PathBuf> {

@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vault_core::LockMode;
-use vault_db::{AppSettings, HideMode, VaultStore};
+use vault_db::{AppSettings, HideMode, ItemState, VaultStore};
 
 const PRESETS_FILE_NAME: &str = "vault-presets.json";
 
@@ -14,6 +14,10 @@ pub struct PublicProfilePreset {
     pub id: String,
     pub name: String,
     pub auto_lock_secs: Option<u64>,
+    #[serde(default)]
+    pub default_mode: Option<LockMode>,
+    #[serde(default)]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +30,10 @@ pub struct ItemLockPreset {
     pub auto_lock_secs: Option<u64>,
     #[serde(default)]
     pub delete_protected: bool,
+    #[serde(default)]
+    pub reuse_recovery_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
 }
 
 /// Non-sensitive settings and SHA-256-keyed per-item defaults so right-click locking works
@@ -38,6 +46,8 @@ pub struct PublicPresets {
     pub profiles: Vec<PublicProfilePreset>,
     #[serde(default)]
     pub item_defaults_by_hash: HashMap<String, ItemLockPreset>,
+    #[serde(default)]
+    pub locked_hashes: HashSet<String>,
 }
 
 impl PublicPresets {
@@ -66,9 +76,18 @@ impl PublicPresets {
                 id: p.id.clone(),
                 name: p.name.clone(),
                 auto_lock_secs: p.auto_lock_secs,
+                default_mode: Some(p.default_mode),
+                hint: p.hint.clone(),
             })
             .collect();
+        self.locked_hashes.clear();
         for rec in store.records() {
+            let orig_h = hash_path(&rec.original_path);
+            let vault_h = hash_path(&rec.vault_path);
+            if rec.state == ItemState::Locked {
+                self.locked_hashes.insert(orig_h.clone());
+                self.locked_hashes.insert(vault_h.clone());
+            }
             let preset = ItemLockPreset {
                 profile_id: rec.profile_id.clone(),
                 mode: rec.lock_mode,
@@ -77,11 +96,11 @@ impl PublicPresets {
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
                 delete_protected: rec.delete_protected,
+                reuse_recovery_key: rec.reuse_recovery_key,
+                record_id: Some(rec.id.clone()),
             };
-            self.item_defaults_by_hash
-                .insert(hash_path(&rec.original_path), preset.clone());
-            self.item_defaults_by_hash
-                .insert(hash_path(&rec.vault_path), preset);
+            self.item_defaults_by_hash.insert(orig_h, preset.clone());
+            self.item_defaults_by_hash.insert(vault_h, preset);
         }
         self.save(config_dir);
     }
@@ -96,6 +115,18 @@ impl PublicPresets {
         self.item_defaults_by_hash
             .insert(hash_path(orig), preset.clone());
         self.item_defaults_by_hash.insert(hash_path(vault), preset);
+        self.save(config_dir);
+    }
+
+    pub fn mark_locked(&mut self, orig: &Path, vault: &Path, config_dir: &Path) {
+        self.locked_hashes.insert(hash_path(orig));
+        self.locked_hashes.insert(hash_path(vault));
+        self.save(config_dir);
+    }
+
+    pub fn mark_unlocked(&mut self, orig: &Path, vault: &Path, config_dir: &Path) {
+        self.locked_hashes.remove(&hash_path(orig));
+        self.locked_hashes.remove(&hash_path(vault));
         self.save(config_dir);
     }
 

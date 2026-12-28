@@ -139,7 +139,7 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
     });
 }
 
-pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker) {
+pub(crate) fn format_progress(tracker: &ProgressTracker) -> Option<(f32, String)> {
     let files_total = tracker.files_total.load(Ordering::Relaxed);
     let files_done = tracker.files_done.load(Ordering::Relaxed);
     let bytes_total = tracker.bytes_total.load(Ordering::Relaxed);
@@ -147,24 +147,34 @@ pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker)
 
     if files_total <= 1 && bytes_total > 0 {
         let ratio = (bytes_done as f64 / bytes_total as f64).clamp(0.0, 1.0) as f32;
-        window.set_progress_value(ratio);
         let done_mb = bytes_done as f64 / (1024.0 * 1024.0);
         let total_mb = bytes_total as f64 / (1024.0 * 1024.0);
-        window.set_progress_label(
-            format!("{done_mb:.1} / {total_mb:.1} MB ({:.0}%)", ratio * 100.0).into(),
-        );
+        Some((
+            ratio,
+            format!("{done_mb:.1} / {total_mb:.1} MB ({:.0}%)", ratio * 100.0),
+        ))
     } else if files_total > 0 {
         let ratio = (files_done as f32 / files_total as f32).clamp(0.0, 1.0);
+        Some((
+            ratio,
+            format!("{files_done} / {files_total} items ({:.0}%)", ratio * 100.0),
+        ))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker) {
+    if let Some((ratio, label)) = format_progress(tracker) {
         window.set_progress_value(ratio);
-        window.set_progress_label(
-            format!("{files_done} / {files_total} files ({:.0}%)", ratio * 100.0).into(),
-        );
+        window.set_progress_label(label.into());
     }
 }
 
 pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     let unlock_targets = ctrl.unlock_targets();
     window.set_has_drive_root(ctrl.has_drive_in_pending_lock());
+    window.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
     window.set_remaining_unlock_count(unlock_targets.len() as i32);
     if !ctrl.pending_lock_paths.is_empty() {
         let count = ctrl.pending_lock_paths.len();
@@ -222,6 +232,10 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     window.set_auto_close_after_action(settings.auto_close_after_action);
     window.set_default_delete_protection(settings.default_delete_protection);
     window.set_default_create_recovery(settings.default_create_recovery_key);
+    window.set_clear_recent_on_lock(settings.clear_recent_on_lock);
+    window.set_lock_on_close(settings.lock_on_close);
+    window.set_theme_index(i32::from(settings.theme_index.min(3)));
+    window.set_default_reuse_recovery(settings.default_reuse_recovery_key);
 
     // Keep the user's chosen Lock options visible while showing Recovery Key / Switch to Unlock.
     let preserve_lock_form =
@@ -229,6 +243,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     if !preserve_lock_form {
         window.set_lock_mode_index(mode_idx);
         window.set_create_recovery(settings.default_create_recovery_key);
+        window.set_reuse_recovery_key(settings.default_reuse_recovery_key);
         window.set_obfuscate_names(settings.obfuscate_vault_names);
         window.set_delete_protected(settings.default_delete_protection);
     }
@@ -246,6 +261,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
             window.set_obfuscate_names(defaults.obfuscate_name);
             window.set_create_recovery(defaults.create_recovery);
+            window.set_reuse_recovery_key(defaults.reuse_recovery_key);
             window.set_delete_protected(defaults.delete_protected);
             apply_auto_lock_to_ui(window, defaults.auto_lock_secs);
         } else {
@@ -291,20 +307,52 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
             .auto_lock_secs
             .map(|s| format!("{s}s"))
             .unwrap_or_else(|| "default".to_owned());
+        let usage = ctrl.profile_usage_count(&p.id) as i32;
         profile_rows.push(ProfileRow {
             id: p.id.as_str().into(),
             name: p.name.as_str().into(),
-            details: format!("secret: {cache_label} | auto-lock: {timeout_label}").into(),
-            has_secret: p.cached_secret.is_some(),
+            details: format!("auto-lock: {timeout_label}").into(),
+            has_secret: cache_label != "prompt",
+            mode_label: p.default_mode.label().into(),
+            mode_index: lock_mode_to_index(p.default_mode),
+            timeout_raw: p
+                .auto_lock_secs
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+                .into(),
+            hint: p.hint.as_deref().unwrap_or("").into(),
+            usage_count: usage,
+            secret_source: cache_label.into(),
+            is_keyring: cache_label != "prompt",
         });
     }
     window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(profile_names))));
     window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
 
+    let mut locked_count = 0i32;
+    let mut unlocked_count = 0i32;
+    let mut paused_count = 0i32;
+    let mut selected_count = 0i32;
+    let mut selected_lock_count = 0i32;
+    let mut selected_unlock_count = 0i32;
     let record_rows: Vec<RecordRow> = store
         .records()
         .iter()
         .filter_map(|r| {
+            match r.state {
+                ItemState::Locked => locked_count += 1,
+                ItemState::Unlocked => unlocked_count += 1,
+                ItemState::Paused => paused_count += 1,
+            }
+            let selected = ctrl.selected_record_ids.contains(&r.id);
+            if selected {
+                selected_count += 1;
+                if r.state == ItemState::Unlocked && r.original_path.exists() {
+                    selected_lock_count += 1;
+                } else if r.state == ItemState::Locked {
+                    selected_unlock_count += 1;
+                }
+            }
             let status_owned = if r.state == ItemState::Paused
                 && let Some(rp) = &r.resume_path
                 && let Ok(summary) = vault_core::inspect_resume(rp)
@@ -334,9 +382,16 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                 is_locked: r.state == ItemState::Locked,
                 has_recovery: AppController::record_has_recovery_key(&r.id),
                 is_paused_row: r.state == ItemState::Paused,
+                selected,
             })
         })
         .collect();
+    window.set_locked_count(locked_count);
+    window.set_unlocked_count(unlocked_count);
+    window.set_paused_count(paused_count);
+    window.set_selected_count(selected_count);
+    window.set_selected_lock_count(selected_lock_count);
+    window.set_selected_unlock_count(selected_unlock_count);
     window.set_records(ModelRc::from(Rc::new(VecModel::from(record_rows))));
 }
 
@@ -463,16 +518,15 @@ pub(crate) fn hide_mode_to_index(mode: HideMode) -> i32 {
     }
 }
 
-pub(crate) fn auto_lock_from_ui(window: &MainWindow) -> Result<Option<u64>, String> {
-    match window.get_item_auto_lock_index() {
+pub(crate) fn parse_auto_lock_choice(idx: i32, custom: &str) -> Result<Option<u64>, String> {
+    match idx {
         0 => Ok(None),
         1 => Ok(Some(0)),
         2 => Ok(Some(60)),
         3 => Ok(Some(300)),
         4 => Ok(Some(900)),
         _ => {
-            let secs = window
-                .get_item_auto_lock_custom()
+            let secs = custom
                 .trim()
                 .parse::<u64>()
                 .map_err(|_| "Custom auto-lock must be a positive number of seconds.".to_owned())?;
@@ -486,16 +540,28 @@ pub(crate) fn auto_lock_from_ui(window: &MainWindow) -> Result<Option<u64>, Stri
     }
 }
 
-pub(crate) fn apply_auto_lock_to_ui(window: &MainWindow, secs: Option<u64>) {
+pub(crate) fn auto_lock_choice_to_ui(secs: Option<u64>) -> (i32, Option<String>) {
     match secs {
-        None => window.set_item_auto_lock_index(0),
-        Some(0) => window.set_item_auto_lock_index(1),
-        Some(60) => window.set_item_auto_lock_index(2),
-        Some(300) => window.set_item_auto_lock_index(3),
-        Some(900) => window.set_item_auto_lock_index(4),
-        Some(custom) => {
-            window.set_item_auto_lock_index(5);
-            window.set_item_auto_lock_custom(custom.to_string().into());
-        }
+        None => (0, None),
+        Some(0) => (1, None),
+        Some(60) => (2, None),
+        Some(300) => (3, None),
+        Some(900) => (4, None),
+        Some(custom) => (5, Some(custom.to_string())),
+    }
+}
+
+pub(crate) fn auto_lock_from_ui(window: &MainWindow) -> Result<Option<u64>, String> {
+    parse_auto_lock_choice(
+        window.get_item_auto_lock_index(),
+        window.get_item_auto_lock_custom().as_str(),
+    )
+}
+
+pub(crate) fn apply_auto_lock_to_ui(window: &MainWindow, secs: Option<u64>) {
+    let (idx, custom) = auto_lock_choice_to_ui(secs);
+    window.set_item_auto_lock_index(idx);
+    if let Some(c) = custom {
+        window.set_item_auto_lock_custom(c.into());
     }
 }

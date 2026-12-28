@@ -1,22 +1,35 @@
-import { ScrollView } from "std-widgets.slint";
+import { CheckBox, ScrollView } from "std-widgets.slint";
 import { Theme, VfBadge, VfButton, VfCard, VfLineEdit } from "components.slint";
 import { RecordRow } from "types.slint";
 
 export component ItemsTab inherits VfCard {
     in property <[RecordRow]> records: [];
     in-out property <string> search-query: "";
+    in property <int> locked-count: 0;
+    in property <int> unlocked-count: 0;
+    in property <int> paused-count: 0;
+    in property <int> selected-count: 0;
+    in property <int> selected-lock-count: 0;
+    in property <int> selected-unlock-count: 0;
 
     callback open-lock-picker();
     callback browse-unlock-file();
     callback filter-changed();
     callback request-clear-all();
     callback request-remove-record(string, string);
+    callback request-remove-selected();
+    callback toggle-select-record(string);
+    callback select-all-records();
+    callback clear-selection();
+    callback lock-selected();
+    callback unlock-selected();
     callback unlock-record(string);
     callback lock-record(string);
     callback resume-record(string);
     callback rollback-record(string);
     callback copy-record-recovery(string);
     callback reveal-record(string);
+    callback regen-record-recovery(string);
 
     vertical-stretch: 1;
     VerticalLayout {
@@ -26,7 +39,7 @@ export component ItemsTab inherits VfCard {
         HorizontalLayout {
             vertical-stretch: 0;
             spacing: 8px;
-            VfButton { text: "Lock"; compact: true; clicked => { root.open-lock-picker(); } }
+            VfButton { text: "Lock"; primary: true; compact: true; clicked => { root.open-lock-picker(); } }
             VfButton { text: "Unlock"; compact: true; clicked => { root.browse-unlock-file(); } }
             VfLineEdit {
                 height: 30px;
@@ -37,16 +50,98 @@ export component ItemsTab inherits VfCard {
             }
         }
 
+        if root.records.length > 0 && root.selected-count == 0: HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: space-between;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                VfBadge {
+                    text: root.locked-count + " locked";
+                    bg-color: Theme.badge-info-bg;
+                    fg-color: Theme.badge-info-fg;
+                    dot-color: Theme.accent;
+                }
+                VfBadge {
+                    text: root.unlocked-count + " unlocked";
+                    bg-color: Theme.success-bg;
+                    fg-color: Theme.success-text;
+                    dot-color: Theme.success;
+                }
+                if root.paused-count > 0: VfBadge {
+                    text: root.paused-count + " paused";
+                    bg-color: Theme.badge-warn-bg;
+                    fg-color: Theme.warning-text;
+                    dot-color: Theme.warning;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                VfButton { text: "Select All"; compact: true; clicked => { root.select-all-records(); } }
+                VfButton { text: "Clear All"; danger: true; compact: true; clicked => { root.request-clear-all(); } }
+            }
+        }
+
+        if root.selected-count > 0: Rectangle {
+            vertical-stretch: 0;
+            height: bulk-bar.preferred-height;
+            background: Theme.selection-bg;
+            border-color: Theme.accent;
+            border-width: 1px;
+            border-radius: 9px;
+            bulk-bar := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                alignment: space-between;
+                Text {
+                    text: root.selected-count + " selected";
+                    color: Theme.badge-info-fg;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    if root.selected-lock-count > 0: VfButton {
+                        text: "Lock (" + root.selected-lock-count + ")";
+                        primary: true;
+                        compact: true;
+                        clicked => { root.lock-selected(); }
+                    }
+                    if root.selected-unlock-count > 0: VfButton {
+                        text: "Unlock (" + root.selected-unlock-count + ")";
+                        primary: true;
+                        compact: true;
+                        clicked => { root.unlock-selected(); }
+                    }
+                    VfButton {
+                        text: "Remove";
+                        danger: true;
+                        compact: true;
+                        clicked => { root.request-remove-selected(); }
+                    }
+                    VfButton {
+                        text: "Clear";
+                        compact: true;
+                        clicked => { root.clear-selection(); }
+                    }
+                }
+            }
+        }
+
         if root.records.length == 0: VerticalLayout {
-            padding: 24px;
+            padding: 28px;
             spacing: 8px;
             alignment: center;
             HorizontalLayout {
                 alignment: center;
                 Image {
                     source: @image-url("../../../assets/vaultforge-locked.svg");
-                    width: 56px;
-                    height: 56px;
+                    width: 54px;
+                    height: 54px;
                 }
             }
             Text {
@@ -57,7 +152,7 @@ export component ItemsTab inherits VfCard {
                 horizontal-alignment: center;
             }
             Text {
-                text: "Right-click any file or folder in your file manager and choose VaultForge to lock it.";
+                text: "Right-click any file, folder, or drive in your file manager and choose VaultForge to lock it.";
                 color: Theme.muted;
                 font-size: 12px;
                 horizontal-alignment: center;
@@ -65,62 +160,59 @@ export component ItemsTab inherits VfCard {
             }
         }
 
-        if root.records.length > 0: HorizontalLayout {
-            vertical-stretch: 0;
-            alignment: space-between;
-            Text {
-                text: root.records.length + " tracked item(s)";
-                color: Theme.muted;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            VfButton {
-                text: "Clear All";
-                danger: true;
-                compact: true;
-                clicked => { root.request-clear-all(); }
-            }
-        }
-
         if root.records.length > 0: ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
             VerticalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 alignment: start;
                 for row in root.records: Rectangle {
-                    background: Theme.surface-alt;
-                    border-color: Theme.border;
+                    background: row.selected ? Theme.selection-bg : (row-touch.has-hover ? Theme.surface-hover : Theme.surface-alt);
+                    border-color: row.selected ? Theme.accent : (row-touch.has-hover ? Theme.border-strong : Theme.border);
                     border-width: 1px;
-                    border-radius: 10px;
+                    border-radius: 9px;
+                    animate background, border-color { duration: 90ms; }
+                    row-touch := TouchArea {}
                     HorizontalLayout {
-                        padding: 12px;
-                        spacing: 10px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 8px;
+                        CheckBox {
+                            checked: row.selected;
+                            toggled => { root.toggle-select-record(row.id); }
+                        }
                         VerticalLayout {
-                            spacing: 3px;
+                            spacing: 2px;
                             horizontal-stretch: 1;
                             min-width: 0px;
+                            alignment: center;
                             Text { text: row.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
                             Text { text: row.meta; color: Theme.subtle; font-size: 11px; overflow: elide; }
                         }
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 5px;
                             horizontal-stretch: 0;
                             alignment: center;
                             VfBadge {
                                 text: row.status;
                                 bg-color: row.status == "Missing" ? Theme.danger-bg
-                                    : row.is-paused-row ? #451a03
-                                    : row.is-locked ? #172554 : Theme.success-bg;
+                                    : row.is-paused-row ? Theme.badge-warn-bg
+                                    : row.is-locked ? Theme.badge-info-bg : Theme.success-bg;
                                 fg-color: row.status == "Missing" ? Theme.danger-text
                                     : row.is-paused-row ? Theme.warning-text
-                                    : row.is-locked ? #93c5fd : Theme.success-text;
+                                    : row.is-locked ? Theme.badge-info-fg : Theme.success-text;
+                                dot-color: row.status == "Missing" ? Theme.danger-border
+                                    : row.is-paused-row ? Theme.warning
+                                    : row.is-locked ? Theme.accent : Theme.success;
                             }
                             if row.is-paused-row: VfButton { text: "Resume"; primary: true; compact: true; clicked => { root.resume-record(row.id); } }
                             if row.is-paused-row: VfButton { text: "Rollback"; danger: true; compact: true; clicked => { root.rollback-record(row.id); } }
                             if row.is-locked && !row.is-paused-row: VfButton { text: "Unlock"; primary: true; compact: true; clicked => { root.unlock-record(row.id); } }
                             if !row.is-locked && !row.is-paused-row && row.status != "Missing": VfButton { text: "Lock"; primary: true; compact: true; clicked => { root.lock-record(row.id); } }
-                            if row.has-recovery: VfButton { text: "Copy Key"; compact: true; clicked => { root.copy-record-recovery(row.id); } }
+                            if row.has-recovery: VfButton { text: "Key"; compact: true; clicked => { root.copy-record-recovery(row.id); } }
+                            if row.has-recovery && !row.is-locked && !row.is-paused-row: VfButton { text: "New Key"; compact: true; clicked => { root.regen-record-recovery(row.id); } }
                             VfButton { text: "Reveal"; compact: true; clicked => { root.reveal-record(row.id); } }
                             VfButton { text: "Remove"; compact: true; clicked => { root.request-remove-record(row.id, row.name); } }
                         }

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+
 use std::time::Duration;
 
 use slint::{
@@ -17,8 +17,9 @@ use crate::app_state::{
 };
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{
-    UiContext, bump_status_gen, hide_mode_from_index, hide_mode_to_index, is_status_gen,
-    lock_mode_from_index, lock_mode_to_index, refresh_lists,
+    UiContext, auto_lock_choice_to_ui, bump_status_gen, format_progress, hide_mode_from_index,
+    hide_mode_to_index, is_status_gen, lock_mode_from_index, lock_mode_to_index,
+    parse_auto_lock_choice, refresh_lists,
 };
 
 pub(crate) fn open_lock(dash: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
@@ -208,7 +209,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
         let Some(w) = w_lock.upgrade() else {
             return;
         };
-        let auto_lock_secs = match auto_lock_from_index(
+        let auto_lock_secs = match parse_auto_lock_choice(
             w.get_item_auto_lock_index(),
             w.get_item_auto_lock_custom().as_str(),
         ) {
@@ -229,6 +230,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
             obfuscate_name: w.get_obfuscate_names(),
             auto_lock_secs,
             delete_protected: w.get_delete_protected(),
+            reuse_recovery_key: w.get_reuse_recovery_key(),
         };
         let job = match ctx_lock.state.borrow().prepare_lock_job(&req) {
             Ok(j) => j,
@@ -363,7 +365,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 );
             }
             UnlockActionMode::Unlock => {
-                let auto_lock_secs = match auto_lock_from_index(
+                let auto_lock_secs = match parse_auto_lock_choice(
                     w.get_item_auto_lock_index(),
                     w.get_item_auto_lock_custom().as_str(),
                 ) {
@@ -466,26 +468,11 @@ fn spawn_popup_job<T, W, C>(
     let mut on_done = Some(on_done);
 
     poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
-        if let Some(win) = weak_poll.upgrade() {
-            let files_total = tracker.files_total.load(Ordering::Relaxed);
-            let files_done = tracker.files_done.load(Ordering::Relaxed);
-            let bytes_total = tracker.bytes_total.load(Ordering::Relaxed);
-            let bytes_done = tracker.bytes_done.load(Ordering::Relaxed);
-            if files_total <= 1 && bytes_total > 0 {
-                let ratio = (bytes_done as f64 / bytes_total as f64).clamp(0.0, 1.0) as f32;
-                win.set_progress_value(ratio);
-                let dm = bytes_done as f64 / (1024.0 * 1024.0);
-                let tm = bytes_total as f64 / (1024.0 * 1024.0);
-                win.set_progress_label(
-                    format!("{dm:.1} / {tm:.1} MB ({:.0}%)", ratio * 100.0).into(),
-                );
-            } else if files_total > 0 {
-                let ratio = (files_done as f32 / files_total as f32).clamp(0.0, 1.0);
-                win.set_progress_value(ratio);
-                win.set_progress_label(
-                    format!("{files_done} / {files_total} items ({:.0}%)", ratio * 100.0).into(),
-                );
-            }
+        if let Some(win) = weak_poll.upgrade()
+            && let Some((ratio, label)) = format_progress(&tracker)
+        {
+            win.set_progress_value(ratio);
+            win.set_progress_label(label.into());
         }
         let Ok(outcome) = rx.try_recv() else {
             return;
@@ -514,6 +501,7 @@ fn spawn_popup_job<T, W, C>(
 fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
     let unlock_targets = ctrl.unlock_targets();
     aw.set_has_drive_root(ctrl.has_drive_in_pending_lock());
+    aw.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
     aw.set_remaining_unlock_count(unlock_targets.len() as i32);
     if !ctrl.pending_lock_paths.is_empty() {
         let count = ctrl.pending_lock_paths.len();
@@ -568,6 +556,7 @@ fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
     }
     aw.set_profile_names(ModelRc::from(Rc::new(VecModel::from(names))));
     aw.set_auto_close_after_action(settings.auto_close_after_action);
+    aw.set_theme_index(i32::from(settings.theme_index.min(3)));
 
     let preserve = aw.get_view_mode() == "lock" && !aw.get_recovery_key_output().is_empty();
     if preserve {
@@ -577,6 +566,7 @@ fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
     aw.set_lock_mode_index(lock_mode_to_index(settings.default_lock_mode));
     aw.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
     aw.set_create_recovery(settings.default_create_recovery_key);
+    aw.set_reuse_recovery_key(settings.default_reuse_recovery_key);
     aw.set_obfuscate_names(settings.obfuscate_vault_names);
     aw.set_delete_protected(settings.default_delete_protection);
 
@@ -587,6 +577,7 @@ fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
             aw.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
             aw.set_obfuscate_names(defaults.obfuscate_name);
             aw.set_create_recovery(defaults.create_recovery);
+            aw.set_reuse_recovery_key(defaults.reuse_recovery_key);
             aw.set_delete_protected(defaults.delete_protected);
             apply_auto_lock_to_popup(aw, defaults.auto_lock_secs);
         } else {
@@ -637,38 +628,10 @@ fn set_popup_status(aw: &ActionWindow, timer: &Timer, msg: &str, is_error: bool)
     }
 }
 
-fn auto_lock_from_index(idx: i32, custom: &str) -> Result<Option<u64>, String> {
-    match idx {
-        0 => Ok(None),
-        1 => Ok(Some(0)),
-        2 => Ok(Some(60)),
-        3 => Ok(Some(300)),
-        4 => Ok(Some(900)),
-        _ => {
-            let secs = custom
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| "Custom auto-lock must be a positive number of seconds.".to_owned())?;
-            if secs == 0 {
-                return Err(
-                    "Use 'Never (off)' to disable auto-lock, or enter >= 1 second.".to_owned(),
-                );
-            }
-            Ok(Some(secs))
-        }
-    }
-}
-
 fn apply_auto_lock_to_popup(aw: &ActionWindow, secs: Option<u64>) {
-    match secs {
-        None => aw.set_item_auto_lock_index(0),
-        Some(0) => aw.set_item_auto_lock_index(1),
-        Some(60) => aw.set_item_auto_lock_index(2),
-        Some(300) => aw.set_item_auto_lock_index(3),
-        Some(900) => aw.set_item_auto_lock_index(4),
-        Some(custom) => {
-            aw.set_item_auto_lock_index(5);
-            aw.set_item_auto_lock_custom(custom.to_string().into());
-        }
+    let (idx, custom) = auto_lock_choice_to_ui(secs);
+    aw.set_item_auto_lock_index(idx);
+    if let Some(c) = custom {
+        aw.set_item_auto_lock_custom(c.into());
     }
 }

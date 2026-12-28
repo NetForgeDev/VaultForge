@@ -41,6 +41,7 @@ pub struct NewRecord {
     pub obfuscate_name: bool,
     pub create_recovery: bool,
     pub delete_protected: bool,
+    pub reuse_recovery_key: bool,
     pub resume_path: Option<PathBuf>,
 }
 
@@ -323,6 +324,48 @@ impl VaultStore {
         Ok(())
     }
 
+    pub fn update_profile(
+        &mut self,
+        id: &str,
+        name: &str,
+        default_mode: LockMode,
+        auto_lock_secs: Option<u64>,
+        hint: Option<String>,
+        new_password: Option<&str>,
+    ) -> DbResult<()> {
+        let normalized = name.trim();
+        if self
+            .payload
+            .profiles
+            .iter()
+            .any(|p| p.id != id && p.name.eq_ignore_ascii_case(normalized))
+        {
+            return Err(DbError::DuplicateProfileName(normalized.to_owned()));
+        }
+        let profile = self
+            .payload
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| DbError::ProfileNotFound(id.to_owned()))?;
+        profile.name = normalized.to_owned();
+        profile.default_mode = default_mode;
+        profile.auto_lock_secs = auto_lock_secs;
+        profile.hint = hint.filter(|h| !h.trim().is_empty());
+        if let Some(pw) = new_password
+            && !pw.is_empty()
+        {
+            let salt = random_bytes::<SALT_LEN>()?;
+            let verifier = derive_kek(pw.as_bytes(), &salt, &profile.verifier_kdf)?;
+            profile.verifier_salt = salt;
+            profile.verifier_hash = *verifier;
+            if profile.cached_secret.is_some() {
+                profile.cached_secret = Some(Zeroizing::new(pw.to_owned()));
+            }
+        }
+        Ok(())
+    }
+
     pub fn records(&self) -> &[VaultRecord] {
         &self.payload.records
     }
@@ -345,6 +388,7 @@ impl VaultStore {
             obfuscate_name: req.obfuscate_name,
             create_recovery: req.create_recovery,
             delete_protected: req.delete_protected,
+            reuse_recovery_key: req.reuse_recovery_key,
             resume_path: req.resume_path,
         });
         Ok(id)
@@ -370,6 +414,7 @@ impl VaultStore {
             existing.obfuscate_name = req.obfuscate_name;
             existing.create_recovery = req.create_recovery;
             existing.delete_protected = req.delete_protected;
+            existing.reuse_recovery_key = req.reuse_recovery_key;
             existing.resume_path = req.resume_path;
             return Ok(existing.id.clone());
         }
@@ -563,6 +608,7 @@ mod tests {
             obfuscate_name: false,
             create_recovery: true,
             delete_protected: false,
+            reuse_recovery_key: false,
             resume_path: None,
         })?;
         assert!(!store.needs_background_agent());

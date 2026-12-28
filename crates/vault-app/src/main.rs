@@ -77,6 +77,13 @@ fn main() {
             let _ = relock::perform_auto_relock(&record_id);
             return;
         }
+        LaunchAction::RelockAll => {
+            let _ = relock::relock_all_pending(&ctrl.db_path);
+            return;
+        }
+        LaunchAction::CheckLocked => {
+            std::process::exit(if ctrl.has_any_locked_items() { 2 } else { 0 });
+        }
         LaunchAction::Unlock { path } => {
             ctrl.set_unlock_targets(vec![path]);
             "unlock"
@@ -177,7 +184,12 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
     });
 
     let _ = window.run();
-    ctx.reopen_as_dashboard.get()
+    let reopen = ctx.reopen_as_dashboard.get();
+    if !reopen && initial_view == "dashboard" && ctx.state.borrow().lock_on_close_enabled() {
+        let db_path = ctx.state.borrow().db_path.clone();
+        let _ = relock::relock_all_pending(&db_path);
+    }
+    reopen
 }
 
 fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
@@ -185,6 +197,9 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
         return false;
     };
     dialog.set_app_version(env!("CARGO_PKG_VERSION").into());
+    dialog.set_theme_index(i32::from(
+        state.borrow().presets.settings.theme_index.min(3),
+    ));
     position_centered_estimate(
         dialog.window(),
         state.borrow().primary_screen_size(),

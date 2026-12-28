@@ -23,6 +23,7 @@ pub(crate) struct HeaderBuildSpec<'a> {
     pub stream_nonce_prefix: [u8; 8],
     pub password: &'a str,
     pub create_recovery_key: bool,
+    pub fixed_recovery_key: Option<&'a str>,
 }
 
 pub(crate) fn seal_public_header<T, F>(
@@ -43,7 +44,14 @@ where
         &spec.kdf,
     )?;
     let (recovery_slot, recovery_key) = if spec.create_recovery_key {
-        let formatted = generate_recovery_key()?;
+        let formatted = match spec.fixed_recovery_key {
+            Some(existing) if !existing.trim().is_empty() => {
+                // Validate before wrapping so a corrupt key can never produce an unusable slot.
+                let _ = parse_recovery_key(existing)?;
+                Zeroizing::new(existing.trim().to_owned())
+            }
+            _ => generate_recovery_key()?,
+        };
         let raw = parse_recovery_key(&formatted)?;
         let slot = wrap_dek(
             dek,

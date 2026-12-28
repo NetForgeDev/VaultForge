@@ -67,6 +67,7 @@ pub fn lock_shield_file_in_place(
         stream_nonce_prefix: random_bytes::<8>()?,
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
+        fixed_recovery_key: opts.fixed_recovery_key,
     };
     let (header, recovery_key) = seal_public_header(&dek, spec, &secret_meta, shield_aad)?;
 
@@ -504,6 +505,7 @@ mod tests {
             remove_source: true,
             chunk_size: 16,
             quick_header_bytes: 32,
+            fixed_recovery_key: None,
         }
     }
 

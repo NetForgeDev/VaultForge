@@ -633,6 +633,7 @@ pub(crate) fn write_stub_file(
         stream_nonce_prefix,
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
+        fixed_recovery_key: opts.fixed_recovery_key,
     };
     let (header, recovery_key) = seal_public_header(dek, spec, manifest, stub_aad)?;
 
@@ -834,6 +835,7 @@ mod tests {
             remove_source: true,
             chunk_size: 16,
             quick_header_bytes: 32,
+            fixed_recovery_key: None,
         }
     }
 

@@ -607,6 +607,7 @@ mod tests {
             remove_source: true,
             chunk_size: 16,
             quick_header_bytes: 0,
+            fixed_recovery_key: None,
         }
     }
 

@@ -9,6 +9,8 @@ pub enum LaunchAction {
     Agent,
     RegisterShell,
     UnregisterShell,
+    RelockAll,
+    CheckLocked,
 }
 
 pub fn parse_args<I, S>(args: I) -> LaunchAction
@@ -43,6 +45,8 @@ where
         "--agent" => LaunchAction::Agent,
         "--register" => LaunchAction::RegisterShell,
         "--unregister" => LaunchAction::UnregisterShell,
+        "--relock-all" => LaunchAction::RelockAll,
+        "--check-locked" => LaunchAction::CheckLocked,
         "--dashboard" => LaunchAction::Dashboard,
         other => {
             let path = PathBuf::from(other);
@@ -83,5 +87,7 @@ mod tests {
         assert_eq!(parse_args(["--register"]), LaunchAction::RegisterShell);
         assert_eq!(parse_args(["--agent"]), LaunchAction::Agent);
         assert_eq!(parse_args(["--unregister"]), LaunchAction::UnregisterShell);
+        assert_eq!(parse_args(["--relock-all"]), LaunchAction::RelockAll);
+        assert_eq!(parse_args(["--check-locked"]), LaunchAction::CheckLocked);
     }
 }

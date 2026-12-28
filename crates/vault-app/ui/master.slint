@@ -1,4 +1,5 @@
 
+import { Palette } from "std-widgets.slint";
 import { Theme, VfButton, VfCard, VfLineEdit } from "components.slint";
 
 export component MasterDialog inherits Window {
@@ -15,7 +16,16 @@ export component MasterDialog inherits Window {
     in-out property <string> password-input: "";
     in-out property <string> error-text: "";
     in-out property <bool> is-busy: false;
-    in-out property <string> app-version: "1.7.2";
+    in-out property <string> app-version: "1.8.0";
+    in-out property <int> theme-index: 0;
+    init => {
+        Theme.theme-index = root.theme-index;
+        Palette.color-scheme = root.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+    }
+    changed theme-index => {
+        Theme.theme-index = self.theme-index;
+        Palette.color-scheme = self.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+    }
 
     callback submit(string);
 

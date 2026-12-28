@@ -51,6 +51,7 @@ Keep strict one-way dependencies:
 - **Self-contained Shield / in-place folder & drive locks (`shield.rs`):** Avoid creating `.vaultforge-data` unless the user explicitly selects `HideMode::Stealth`; validate `supports_ntfs_acl` before applying Windows folder/drive ACLs or delete protection; keep legacy `.vaultforge-data` unlocking intact.
 - **Power-loss-safe resume journal (`resume.rs`):** Persist active chunk shadow + tag before overwriting main file data, verify `idx == completed_chunks` during shadow recovery, and promote interrupted `.vfg-resume` items to `ItemState::Paused` on startup.
 - **Encrypted local queues (`pending-sync.enc` / `relock-specs.enc`):** Encrypt queue payloads with `AES-256-GCM` using a single 32-byte key stored in the OS keyring (`queue-key`) so long paths never hit OS credential-store size limits and zero plaintext metadata touches disk.
+- **Dashboard popups & bulk/lifecycle controls:** Dashboard Lock/Unlock/Resume/Rollback actions launch a dedicated separate `ActionWindow` (`action_popup.rs`) so the Dashboard stays open; `--relock-all` sweeps queued unlocked items (also triggered on Dashboard close when `lock_on_close` is enabled); `--check-locked` exits `2` for the Inno Setup Uninstall Guard; `clear_recent_entries` surgically removes Recent items matching locked paths.
 - **Coding style:** KISS, YAGNI, SRP (~150–400 lines per module), DRY (extract only truly shared logic), trait-based OS abstraction, flat early returns, explicit `thiserror` errors, and "why"-only comments.
 
 ## Boundaries

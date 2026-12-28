@@ -1,5 +1,6 @@
 import { AboutTab } from "about_tab.slint";
-import { Theme, VfBadge, VfButton, VfTabButton } from "components.slint";
+import { Palette } from "std-widgets.slint";
+import { Theme, VfBadge, VfButton, VfTabButton, VfTabTrack } from "components.slint";
 import { ItemsTab } from "items_tab.slint";
 import { LockPopup } from "lock_popup.slint";
 import { ConfirmModal, LockPickerModal, ToastOverlay } from "modals.slint";
@@ -16,8 +17,10 @@ export component MainWindow inherits Window {
     icon: @image-url("../../../assets/vaultforge-app.svg");
     preferred-width: root.view-mode == "dashboard" ? 780px : root.view-mode == "lock" ? 540px : 500px;
     preferred-height: root.view-mode == "dashboard" ? 580px : main-layout.preferred-height;
-    min-width: root.view-mode == "dashboard" ? 600px : 480px;
+    min-width: root.view-mode == "dashboard" ? 600px : root.view-mode == "lock" ? 540px : 500px;
+    max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
     min-height: root.view-mode == "dashboard" ? 440px : main-layout.preferred-height;
+    max-height: root.view-mode == "dashboard" ? 10000px : main-layout.preferred-height;
     background: Theme.bg;
 
     in-out property <string> view-mode: "dashboard";
@@ -36,8 +39,17 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.7.2";
+    in-out property <string> app-version: "1.8.0";
     in-out property <string> available-update: "";
+    in-out property <int> theme-index: 0;
+    init => {
+        Theme.theme-index = root.theme-index;
+        Palette.color-scheme = root.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+    }
+    changed theme-index => {
+        Theme.theme-index = self.theme-index;
+        Palette.color-scheme = self.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+    }
 
     in-out property <string> target-summary: "";
     in-out property <[string]> profile-names: ["Custom password"];
@@ -45,11 +57,13 @@ export component MainWindow inherits Window {
     in-out property <string> password-input: "";
     in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
+    in-out property <bool> reuse-recovery-key: true;
     in-out property <bool> bundle-multi: false;
     in-out property <bool> multi-select: false;
     in-out property <bool> has-drive-root: false;
     in-out property <int> mixed-unlock-count: 0;
     in-out property <bool> multi-keys-generated: false;
+    in-out property <bool> non-ntfs-warning: false;
     in-out property <int> remaining-unlock-count: 0;
     in-out property <string> recovery-key-output: "";
 
@@ -73,6 +87,15 @@ export component MainWindow inherits Window {
     in-out property <bool> delete-protected: false;
     in-out property <bool> default-delete-protection: false;
     in-out property <bool> default-create-recovery: true;
+    in-out property <bool> default-reuse-recovery: true;
+    in-out property <bool> clear-recent-on-lock: false;
+    in-out property <bool> lock-on-close: false;
+    in-out property <int> locked-count: 0;
+    in-out property <int> unlocked-count: 0;
+    in-out property <int> paused-count: 0;
+    in-out property <int> selected-count: 0;
+    in-out property <int> selected-lock-count: 0;
+    in-out property <int> selected-unlock-count: 0;
     in-out property <string> quick-header-mb-text: "4";
     in-out property <string> backup-password-input: "";
     in-out property <string> backup-text-input: "";
@@ -82,6 +105,9 @@ export component MainWindow inherits Window {
     in-out property <string> new-profile-name: "";
     in-out property <string> new-profile-password: "";
     in-out property <string> new-profile-timeout: "";
+    in-out property <string> editing-profile-id: "";
+    in-out property <int> new-profile-mode-index: 0;
+    in-out property <string> new-profile-hint: "";
     in-out property <string> master-password-input: "";
 
     callback unlock-master(string);
@@ -93,6 +119,8 @@ export component MainWindow inherits Window {
     callback reveal-record(string);
     callback remove-record(string);
     callback add-profile();
+    callback save-profile-edit();
+    callback cancel-profile-edit();
     callback remove-profile(string);
     callback save-settings();
     callback set-master-password(string);
@@ -113,11 +141,18 @@ export component MainWindow inherits Window {
     callback rollback-record(string);
     callback confirm-action(string, string);
     callback copy-record-recovery(string);
+    callback regen-record-recovery(string);
     callback browse-lock-file();
     callback browse-lock-folder();
     callback browse-unlock-file();
     callback switch-to-unlock();
     callback skip-unlock-item();
+    callback toggle-select-record(string);
+    callback select-all-records();
+    callback clear-selection();
+    callback lock-selected();
+    callback unlock-selected();
+    callback lock-all-pending();
     callback filter-changed();
 
     public function copy-staged() {
@@ -157,8 +192,8 @@ export component MainWindow inherits Window {
                         }
                         if root.available-update != "": VfBadge {
                             text: "↑ v" + root.available-update;
-                            bg-color: #172554;
-                            fg-color: #93c5fd;
+                            bg-color: Theme.badge-info-bg;
+                            fg-color: Theme.badge-info-fg;
                             outline-color: Theme.accent;
                             clicked => { root.install-update(); }
                         }
@@ -187,11 +222,13 @@ export component MainWindow inherits Window {
             password-input <=> root.password-input;
             lock-mode-index <=> root.lock-mode-index;
             create-recovery <=> root.create-recovery;
+            reuse-recovery-key <=> root.reuse-recovery-key;
             bundle-multi <=> root.bundle-multi;
             multi-select: root.multi-select;
             has-drive-root: root.has-drive-root;
             mixed-unlock-count: root.mixed-unlock-count;
             multi-keys-generated: root.multi-keys-generated;
+            non-ntfs-warning: root.non-ntfs-warning;
             hide-mode-index <=> root.hide-mode-index;
             obfuscate-names <=> root.obfuscate-names;
             delete-protected <=> root.delete-protected;
@@ -235,18 +272,39 @@ export component MainWindow inherits Window {
             spacing: 12px;
             vertical-stretch: 1;
 
-            HorizontalLayout {
+            VfTabTrack {
                 vertical-stretch: 0;
-                spacing: 8px;
-                VfTabButton { text: "Items"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                VfTabButton { text: "Profiles"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                VfTabButton { text: "Settings"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                VfTabButton { text: "About"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 3px;
+                    VfTabButton { text: "Items"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                    VfTabButton { text: "Profiles"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                    VfTabButton { text: "Settings"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                    VfTabButton { text: "About"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                }
             }
 
             if root.active-tab == 0: ItemsTab {
                 records: root.records;
                 search-query <=> root.items-search-query;
+                locked-count: root.locked-count;
+                unlocked-count: root.unlocked-count;
+                paused-count: root.paused-count;
+                selected-count: root.selected-count;
+                selected-lock-count: root.selected-lock-count;
+                selected-unlock-count: root.selected-unlock-count;
+                toggle-select-record(id) => { root.toggle-select-record(id); }
+                select-all-records => { root.select-all-records(); }
+                clear-selection => { root.clear-selection(); }
+                lock-selected => { root.lock-selected(); }
+                unlock-selected => { root.unlock-selected(); }
+                request-remove-selected => {
+                    root.confirm-kind = "remove-selected";
+                    root.confirm-target-id = "";
+                    root.confirm-title = "Remove selected items?";
+                    root.confirm-message = "Removes the " + root.selected-count + " selected entry(ies) and their saved Recovery Keys from the dashboard. Your .vfg files on disk remain completely intact.";
+                    root.confirm-visible = true;
+                }
                 open-lock-picker => { root.lock-picker-open = true; }
                 browse-unlock-file => { root.browse-unlock-file(); }
                 filter-changed => { root.filter-changed(); }
@@ -255,6 +313,7 @@ export component MainWindow inherits Window {
                 resume-record(id) => { root.resume-record(id); }
                 rollback-record(id) => { root.rollback-record(id); }
                 copy-record-recovery(id) => { root.copy-record-recovery(id); }
+                regen-record-recovery(id) => { root.regen-record-recovery(id); }
                 reveal-record(id) => { root.reveal-record(id); }
                 request-clear-all => {
                     root.confirm-kind = "clear-records";
@@ -279,6 +338,11 @@ export component MainWindow inherits Window {
                 new-profile-timeout <=> root.new-profile-timeout;
                 search-query <=> root.profiles-search-query;
                 add-profile => { root.add-profile(); }
+                editing-profile-id <=> root.editing-profile-id;
+                new-profile-mode-index <=> root.new-profile-mode-index;
+                new-profile-hint <=> root.new-profile-hint;
+                save-profile-edit => { root.save-profile-edit(); }
+                cancel-profile-edit => { root.cancel-profile-edit(); }
                 filter-changed => { root.filter-changed(); }
                 request-delete-profile(id, name) => {
                     root.confirm-kind = "remove-profile";
@@ -298,6 +362,11 @@ export component MainWindow inherits Window {
                 obfuscate-names <=> root.obfuscate-names;
                 default-delete-protection <=> root.default-delete-protection;
                 default-create-recovery <=> root.default-create-recovery;
+                theme-index <=> root.theme-index;
+                default-reuse-recovery <=> root.default-reuse-recovery;
+                clear-recent-on-lock <=> root.clear-recent-on-lock;
+                lock-on-close <=> root.lock-on-close;
+                lock-all-pending => { root.lock-all-pending(); }
                 check-updates-startup <=> root.check-updates-startup;
                 auto-close-after-action <=> root.auto-close-after-action;
                 has-master-password: root.has-master-password;

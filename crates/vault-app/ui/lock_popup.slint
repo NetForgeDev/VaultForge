@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
-import { Theme, VfAutoLockRow, VfButton, VfCard, VfLineEdit, VfProgressBar, VfTabButton } from "components.slint";
+import { Theme, VfAutoLockRow, VfButton, VfCard, VfLineEdit, VfProgressBar, VfTabButton, VfTabTrack } from "components.slint";
 
 export component LockPopup inherits VfCard {
     in property <string> target-summary: "";
@@ -8,11 +8,13 @@ export component LockPopup inherits VfCard {
     in-out property <string> password-input: "";
     in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
+    in-out property <bool> reuse-recovery-key: true;
     in-out property <bool> bundle-multi: false;
     in property <bool> multi-select: false;
     in property <bool> has-drive-root: false;
     in property <int> mixed-unlock-count: 0;
     in property <bool> multi-keys-generated: false;
+    in property <bool> non-ntfs-warning: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
@@ -56,11 +58,14 @@ export component LockPopup inherits VfCard {
         VerticalLayout {
             spacing: 6px;
             Text { text: "Lock method"; color: Theme.muted; font-size: 12px; }
-            HorizontalLayout {
-                spacing: 6px;
-                VfTabButton { text: "Full AES"; active: root.lock-mode-index == 0; clicked => { root.lock-mode-index = 0; } }
-                VfTabButton { text: "Quick Vault"; active: root.lock-mode-index == 1; clicked => { root.lock-mode-index = 1; } }
-                VfTabButton { text: "Shield Lock"; active: root.lock-mode-index == 2; clicked => { root.lock-mode-index = 2; } }
+            VfTabTrack {
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 3px;
+                    VfTabButton { text: "Full AES"; active: root.lock-mode-index == 0; clicked => { root.lock-mode-index = 0; } }
+                    VfTabButton { text: "Quick Vault"; active: root.lock-mode-index == 1; clicked => { root.lock-mode-index = 1; } }
+                    VfTabButton { text: "Shield Lock"; active: root.lock-mode-index == 2; clicked => { root.lock-mode-index = 2; } }
+                }
             }
             Text {
                 text: root.lock-mode-index == 0
@@ -74,6 +79,7 @@ export component LockPopup inherits VfCard {
             }
         }
         CheckBox { text: "Generate Recovery Key (strongly recommended)"; checked <=> root.create-recovery; }
+        if root.create-recovery: CheckBox { text: "Keep same Recovery Key across re-locks"; checked <=> root.reuse-recovery-key; }
         if root.multi-select && !root.has-drive-root: CheckBox { text: "Pack all selected items into one .vfg container"; checked <=> root.bundle-multi; }
         HorizontalLayout {
             spacing: 8px;
@@ -87,6 +93,12 @@ export component LockPopup inherits VfCard {
         }
         CheckBox { text: "Obfuscate .vfg filename with random hex ID"; checked <=> root.obfuscate-names; }
         CheckBox { text: "Prevent deleting while locked (NTFS / macOS)"; checked <=> root.delete-protected; }
+        if root.non-ntfs-warning: Text {
+            text: "Non-NTFS volume detected (FAT32/exFAT): folder/drive Shield Lock ACL and delete protection require NTFS.";
+            color: Theme.warning-text;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
         VfAutoLockRow {
             selected-index <=> root.item-auto-lock-index;
             custom-secs <=> root.item-auto-lock-custom;

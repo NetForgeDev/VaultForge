@@ -87,6 +87,8 @@ pub struct VaultRecord {
     #[serde(default = "default_true")]
     pub create_recovery: bool,
     #[serde(default)]
+    pub reuse_recovery_key: bool,
+    #[serde(default)]
     pub delete_protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_path: Option<PathBuf>,
@@ -130,6 +132,14 @@ pub struct AppSettings {
     pub auto_close_after_action: bool,
     #[serde(default)]
     pub default_delete_protection: bool,
+    #[serde(default)]
+    pub clear_recent_on_lock: bool,
+    #[serde(default)]
+    pub lock_on_close: bool,
+    #[serde(default)]
+    pub theme_index: u8,
+    #[serde(default = "default_true")]
+    pub default_reuse_recovery_key: bool,
 }
 
 fn default_true() -> bool {
@@ -156,6 +166,10 @@ impl Default for AppSettings {
             quick_header_mb: 4,
             auto_close_after_action: false,
             default_delete_protection: false,
+            clear_recent_on_lock: false,
+            lock_on_close: false,
+            theme_index: 0,
+            default_reuse_recovery_key: true,
         }
     }
 }
@@ -195,6 +209,7 @@ mod tests {
             create_recovery: true,
             delete_protected: false,
             resume_path: None,
+            reuse_recovery_key: false,
         }
     }
 

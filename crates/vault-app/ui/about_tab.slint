@@ -1,7 +1,7 @@
 import { Theme, VfBadge, VfButton, VfCard, VfDivider } from "components.slint";
 
 export component AboutTab inherits VfCard {
-    in property <string> app-version: "1.7.2";
+    in property <string> app-version: "1.8.0";
     callback open-url(string);
     callback check-updates();
 
@@ -37,8 +37,8 @@ export component AboutTab inherits VfCard {
             }
             VfBadge {
                 text: "GPL-3.0-or-later";
-                bg-color: #172554;
-                fg-color: #93c5fd;
+                bg-color: Theme.badge-info-bg;
+                fg-color: Theme.badge-info-fg;
                 outline-color: Theme.accent;
             }
         }

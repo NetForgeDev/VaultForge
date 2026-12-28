@@ -1,3 +1,4 @@
+import { Palette } from "std-widgets.slint";
 import { Theme } from "components.slint";
 import { LockPopup } from "lock_popup.slint";
 import { ToastOverlay } from "modals.slint";
@@ -8,8 +9,10 @@ export component ActionWindow inherits Window {
     icon: @image-url("../../../assets/vaultforge-app.svg");
     preferred-width: root.view-mode == "lock" ? 540px : 500px;
     preferred-height: action-layout.preferred-height;
-    min-width: 480px;
+    min-width: root.view-mode == "lock" ? 540px : 500px;
+    max-width: root.view-mode == "lock" ? 540px : 500px;
     min-height: action-layout.preferred-height;
+    max-height: action-layout.preferred-height;
     background: Theme.bg;
 
     in-out property <string> view-mode: "lock";
@@ -21,6 +24,15 @@ export component ActionWindow inherits Window {
     in-out property <float> progress-value: 0.0;
     in-out property <string> progress-label: "";
     in-out property <int> focus-nonce: 0;
+    in-out property <int> theme-index: 0;
+    init => {
+        Theme.theme-index = root.theme-index;
+        Palette.color-scheme = root.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+    }
+    changed theme-index => {
+        Theme.theme-index = self.theme-index;
+        Palette.color-scheme = self.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+    }
 
     in-out property <string> target-summary: "";
     in-out property <[string]> profile-names: ["Custom password"];
@@ -28,11 +40,13 @@ export component ActionWindow inherits Window {
     in-out property <string> password-input: "";
     in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
+    in-out property <bool> reuse-recovery-key: true;
     in-out property <bool> bundle-multi: false;
     in-out property <bool> multi-select: false;
     in-out property <bool> has-drive-root: false;
     in-out property <int> mixed-unlock-count: 0;
     in-out property <bool> multi-keys-generated: false;
+    in-out property <bool> non-ntfs-warning: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
@@ -86,11 +100,13 @@ export component ActionWindow inherits Window {
             password-input <=> root.password-input;
             lock-mode-index <=> root.lock-mode-index;
             create-recovery <=> root.create-recovery;
+            reuse-recovery-key <=> root.reuse-recovery-key;
             bundle-multi <=> root.bundle-multi;
             multi-select: root.multi-select;
             has-drive-root: root.has-drive-root;
             mixed-unlock-count: root.mixed-unlock-count;
             multi-keys-generated: root.multi-keys-generated;
+            non-ntfs-warning: root.non-ntfs-warning;
             hide-mode-index <=> root.hide-mode-index;
             obfuscate-names <=> root.obfuscate-names;
             delete-protected <=> root.delete-protected;

@@ -169,6 +169,10 @@ impl PlatformAdapter for WindowsAdapter {
     fn set_folder_sealed_lock(&self, folder: &Path, locked: bool) -> PlatformResult<()> {
         apply_folder_sealed_lock(folder, locked)
     }
+
+    fn clear_recent_entries(&self, target: &Path) -> PlatformResult<usize> {
+        Ok(remove_windows_recent_links(target))
+    }
 }
 
 fn register_context_menu(
@@ -308,8 +312,13 @@ fn apply_access_denied(path: &Path, denied: bool) -> PlatformResult<()> {
     // Use well-known SID *S-1-1-0 (Everyone) so rules work across all Windows UI languages.
     // Omit WRITE_DAC so the owner can always remove the deny ACE without elevation.
     let status = if denied {
+        let perm = if path.is_dir() {
+            "*S-1-1-0:(OI)(CI)(RD,WD,AD,REA,WEA,X,DE)"
+        } else {
+            "*S-1-1-0:(R,W,REA,WEA,X,DE)"
+        };
         Command::new("icacls")
-            .args([&target, "/deny", "*S-1-1-0:(OI)(CI)(RD,WD,AD,REA,WEA,X,DE)"])
+            .args([&target, "/deny", perm])
             .creation_flags(CREATE_NO_WINDOW)
             .status()?
     } else {
@@ -600,6 +609,70 @@ fn is_ntfs_volume(path: &Path) -> bool {
         .position(|&c| c == 0)
         .unwrap_or(fs_name.len());
     String::from_utf16_lossy(&fs_name[..len]).eq_ignore_ascii_case("NTFS")
+}
+
+fn remove_windows_recent_links(target: &Path) -> usize {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        // Drive roots have no filename; matching "e:\" inside .lnk files would delete unrelated docs.
+        if target.file_name().is_none() {
+            return 0;
+        }
+        return 0;
+    };
+    let recent_dir = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent");
+    let Ok(entries) = std::fs::read_dir(recent_dir) else {
+        return 0;
+    };
+
+    let target_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let target_stem = target
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let full_lower = target.to_string_lossy().to_ascii_lowercase();
+    let full_ascii = full_lower.as_bytes();
+    let full_utf16: Vec<u8> = full_lower
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+
+    let mut removed = 0usize;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            continue;
+        }
+        let lnk_stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        let name_match = lnk_stem.as_deref().is_some_and(|ls| {
+            target_name.as_deref() == Some(ls) || target_stem.as_deref() == Some(ls)
+        });
+        let content_match = if !name_match && let Ok(bytes) = std::fs::read(&path) {
+            let lower_bytes: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
+            contains_subslice(&lower_bytes, full_ascii)
+                || contains_subslice(&lower_bytes, &full_utf16)
+        } else {
+            false
+        };
+
+        if (name_match || content_match) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 #[cfg(test)]

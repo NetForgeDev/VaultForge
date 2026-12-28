@@ -311,6 +311,7 @@ pub(crate) fn build_header(
         stream_nonce_prefix: random_bytes::<8>()?,
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
+        fixed_recovery_key: opts.fixed_recovery_key,
     };
     seal_public_header(dek, spec, &meta, meta_aad)
 }
@@ -372,6 +373,7 @@ mod tests {
             remove_source: true,
             chunk_size: 17,
             quick_header_bytes: 0,
+            fixed_recovery_key: None,
         }
     }
 

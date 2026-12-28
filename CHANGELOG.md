@@ -4,6 +4,23 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-28
+
+### Added
+- **Modern minimal UI refresh (zero extra dependencies, same low RAM):** Refined dark-slate layered palette with hairline borders, unified segmented `VfTabTrack` bar for Dashboard tabs and lock-mode selector, colored status dots inside badges, glanceable `Locked · Unlocked · Paused` summary pills, and subtle row hover highlights.
+- **4 live appearance themes (`Settings → Appearance theme`):** Switch instantaneously with zero restarts between **Midnight Slate**, **Obsidian Violet**, **Emerald Forest**, and **Arctic Light**.
+- **Upgraded `Profiles` tab:** Configure per-profile default Lock Method and optional Hint, view keyring/usage badges (`N items`), and **Edit** existing profiles in place (name, mode, timeout, hint, or password rotation) without breaking item links.
+- **Persistent / reusable per-item Recovery Keys:** Optionally keep the same Recovery Key across lock/unlock and Auto-Lock cycles (configurable globally in Settings and per item in Lock), plus a **`New Key`** button on unlocked Dashboard rows to manually rotate a Recovery Key on demand.
+- **Dashboard bulk operations (`Items` tab):** Added row selection checkboxes plus a contextual action bar (`Lock`, `Unlock`, `Remove`, `Clear`) and `Select All` button that appears only when items are selected.
+- **Lock on Close & `--relock-all` sign-in sweep:** Optional setting to automatically relock all queued unlocked items when closing the Dashboard, plus a one-click **`Lock All Now`** button and headless `--relock-all` CLI trigger.
+- **Surgical Recent Files privacy cleaner:** Optional setting to remove Windows Recent (`.lnk`) and Linux `recently-used.xbel` entries referencing newly locked files/folders without wiping unrelated recent items.
+- **Uninstall Guard (`--check-locked` + `VaultForge.iss`):** Checks for tracked locked items (including NTFS ACL-protected folders) before uninstalling and prompts clearly before continuing.
+- **Non-NTFS volume warning in Lock popup:** Warns upfront on FAT32/exFAT volumes before locking folders/drives with `Shield Lock` or enabling delete protection.
+
+### Fixed
+- **Non-resizable Lock & Unlock popups:** Locked both `ActionWindow` and standalone `MainWindow` Lock/Unlock popups to fixed dimensions while keeping the Dashboard resizable and dynamic height adaptation intact.
+- **Stronger single-file `Shield Lock` on NTFS (`jobs.rs`, `windows.rs`, `engine.rs`):** Fixed `apply_access_denied` to omit `(OI)(CI)` on regular files, applied ACL deny to single-file `Shield Lock` containers on NTFS (cleared before footer inspection on unlock and restored on wrong password), and recognized `PermissionDenied` `.vfg` files cleanly in `resolve_vault_target`.
+
 ## [1.7.2] - 2026-12-28
 
 ### Added

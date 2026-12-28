@@ -10,6 +10,10 @@ export component SettingsTab inherits VfCard {
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> default-delete-protection: false;
     in-out property <bool> default-create-recovery: true;
+    in-out property <bool> clear-recent-on-lock: false;
+    in-out property <bool> lock-on-close: false;
+    in-out property <int> theme-index: 0;
+    in-out property <bool> default-reuse-recovery: true;
     in-out property <bool> check-updates-startup: true;
     in-out property <bool> auto-close-after-action: false;
     in property <bool> has-master-password: false;
@@ -19,6 +23,7 @@ export component SettingsTab inherits VfCard {
     in-out property <string> backup-text-input: "";
 
     callback save-settings();
+    callback lock-all-pending();
     callback set-master-password(string);
     callback request-disable-master();
     callback export-backup();
@@ -41,6 +46,20 @@ export component SettingsTab inherits VfCard {
                 toggled => { root.save-settings(); }
             }
             HorizontalLayout {
+                spacing: 10px;
+                alignment: space-between;
+                CheckBox {
+                    text: "Lock all unlocked items when closing Dashboard";
+                    checked <=> root.lock-on-close;
+                    toggled => { root.save-settings(); }
+                }
+                VfButton {
+                    text: "Lock All Now";
+                    compact: true;
+                    clicked => { root.lock-all-pending(); }
+                }
+            }
+            HorizontalLayout {
                 spacing: 12px;
                 alignment: space-between;
                 VerticalLayout {
@@ -55,6 +74,24 @@ export component SettingsTab inherits VfCard {
 
             VfDivider {}
             VfSectionTitle { text: "SECURITY & DEFAULTS"; }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: "Appearance theme"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Applies immediately across Dashboard and popups"; color: Theme.subtle; font-size: 11px; }
+                }
+                ComboBox {
+                    height: 34px;
+                    width: 250px;
+                    model: ["Midnight Slate", "Obsidian Violet", "Emerald Forest", "Arctic Light"];
+                    current-index <=> root.theme-index;
+                    selected => { root.save-settings(); }
+                }
+            }
             HorizontalLayout {
                 spacing: 12px;
                 alignment: space-between;
@@ -116,6 +153,16 @@ export component SettingsTab inherits VfCard {
             CheckBox {
                 text: "Generate Recovery Key by default";
                 checked <=> root.default-create-recovery;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Keep same Recovery Key across re-locks by default";
+                checked <=> root.default-reuse-recovery;
+                toggled => { root.save-settings(); }
+            }
+            CheckBox {
+                text: "Clear Recent Files entries for locked items (Windows / Linux)";
+                checked <=> root.clear-recent-on-lock;
                 toggled => { root.save-settings(); }
             }
             CheckBox {

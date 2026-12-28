@@ -58,3 +58,23 @@ begin
   Sleep(300);
   Result := '';
 end;
+
+function InitializeUninstall(): Boolean;
+var
+  ResultCode: Integer;
+  ExePath: String;
+begin
+  Result := True;
+  ExePath := ExpandConstant('{app}\VaultForge.exe');
+  if FileExists(ExePath) and Exec(ExePath, '--check-locked', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 2 then
+    begin
+      Result := MsgBox(
+        'VaultForge still tracks locked items (including any NTFS-protected folders).' + #13#10 +
+        'They will remain safely locked on disk and can be unlocked later by reinstalling VaultForge.' + #13#10#13#10 +
+        'Continue uninstalling anyway?',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    end;
+  end;
+end;

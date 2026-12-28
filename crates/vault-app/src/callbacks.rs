@@ -220,6 +220,7 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             obfuscate_name: w.get_obfuscate_names(),
             auto_lock_secs,
             delete_protected: w.get_delete_protected(),
+            reuse_recovery_key: w.get_reuse_recovery_key(),
         };
         let job = match job_ctx.state.borrow().prepare_lock_job(&req) {
             Ok(j) => j,
@@ -435,6 +436,92 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     });
 
     let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    window.on_toggle_select_record(move |id| {
+        if let Some(w) = weak.upgrade() {
+            st.borrow_mut().toggle_record_selected(id.as_str());
+            refresh_lists(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    window.on_select_all_records(move || {
+        if let Some(w) = weak.upgrade() {
+            st.borrow_mut().select_all_records();
+            refresh_lists(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    window.on_clear_selection(move || {
+        if let Some(w) = weak.upgrade() {
+            st.borrow_mut().clear_record_selection();
+            refresh_lists(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let ctx_bl = ctx.clone();
+    window.on_lock_selected(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let paths = ctx_bl.state.borrow().selected_lock_paths();
+        if !paths.is_empty() {
+            ctx_bl.state.borrow_mut().clear_record_selection();
+            refresh_lists(&w, &ctx_bl.state.borrow());
+            action_popup::open_lock(&w, &ctx_bl, paths);
+        }
+    });
+
+    let weak = window.as_weak();
+    let ctx_bu = ctx.clone();
+    window.on_unlock_selected(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let paths = ctx_bu.state.borrow().selected_unlock_paths();
+        if !paths.is_empty() {
+            ctx_bu.state.borrow_mut().clear_record_selection();
+            refresh_lists(&w, &ctx_bu.state.borrow());
+            action_popup::open_unlock(&w, &ctx_bu, paths);
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_lock_all_pending(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let db_path = st.borrow().db_path.clone();
+        let pending = crate::relock::pending_relock_count(&db_path);
+        if pending == 0 {
+            set_status(&w, &timer, "No unlocked items queued for auto-lock.", false);
+            return;
+        }
+        set_status(&w, &timer, "Locking all queued unlocked items...", false);
+        let weak_cb = weak.clone();
+        let st_cb_needed = db_path.clone();
+        std::thread::spawn(move || {
+            let count = crate::relock::relock_all_pending(&st_cb_needed);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = weak_cb.upgrade() {
+                    bump_status_gen();
+                    win.set_is_error(false);
+                    win.set_status_text(
+                        format!("Auto-locked {count}/{pending} queued item(s).").into(),
+                    );
+                    auto_clear_toast(weak_cb.clone(), false);
+                }
+            });
+        });
+    });
+
+    let weak = window.as_weak();
     let timer = Rc::clone(&ctx.status_timer);
     window.on_copy_record_recovery(move |id| {
         let Some(w) = weak.upgrade() else {
@@ -454,10 +541,34 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_regen_record_recovery(move |id| {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        match st.borrow_mut().regenerate_record_recovery_key(id.as_str()) {
+            Ok(key) => {
+                w.set_clipboard_staging(key.as_str().into());
+                w.invoke_copy_staged();
+                w.set_clipboard_staging("".into());
+                set_status(
+                    &w,
+                    &timer,
+                    "New Recovery Key generated and copied to clipboard.",
+                    false,
+                );
+            }
+            Err(e) => set_status(&w, &timer, &e, true),
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_confirm_action(move |kind, target_id| {
         if let Some(w) = weak.upgrade() {
             let res = match kind.as_str() {
                 "remove-record" => st.borrow_mut().remove_record(target_id.as_str()),
+                "remove-selected" => st.borrow_mut().remove_selected_records().map(|_| ()),
                 "clear-records" => st.borrow_mut().clear_all_records().map(|_| ()),
                 "remove-profile" => st.borrow_mut().remove_profile(target_id.as_str()),
                 "disable-master" => st.borrow_mut().disable_master_password(),
@@ -468,6 +579,9 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 Ok(()) => {
                     let msg = match kind.as_str() {
                         "remove-record" => "Removed from dashboard list (.vfg file kept intact).",
+                        "remove-selected" => {
+                            "Selected items removed from dashboard (.vfg files kept intact)."
+                        }
                         "clear-records" => "All tracked items cleared (.vfg files kept intact).",
                         "remove-profile" => "Profile deleted.",
                         "disable-master" => "Master Password disabled.",
@@ -581,17 +695,63 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 w.get_new_profile_name().to_string(),
                 w.get_new_profile_password().as_str(),
                 w.get_new_profile_timeout().as_str(),
+                lock_mode_from_index(w.get_new_profile_mode_index()),
+                w.get_new_profile_hint().to_string(),
             );
             match res {
                 Ok(()) => {
                     w.set_new_profile_name("".into());
                     w.set_new_profile_password("".into());
                     w.set_new_profile_timeout("".into());
+                    w.set_new_profile_hint("".into());
                     set_status(&w, &timer, "Profile added.", false);
+                    w.set_new_profile_mode_index(w.get_default_lock_mode_index());
                 }
                 Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_save_profile_edit(move || {
+        if let Some(w) = weak.upgrade() {
+            let id = w.get_editing_profile_id();
+            let res = st.borrow_mut().update_profile(
+                id.as_str(),
+                w.get_new_profile_name().to_string(),
+                w.get_new_profile_password().as_str(),
+                w.get_new_profile_timeout().as_str(),
+                lock_mode_from_index(w.get_new_profile_mode_index()),
+                w.get_new_profile_hint().to_string(),
+            );
+            match res {
+                Ok(()) => {
+                    w.set_editing_profile_id("".into());
+                    w.set_new_profile_name("".into());
+                    w.set_new_profile_password("".into());
+                    w.set_new_profile_timeout("".into());
+                    w.set_new_profile_hint("".into());
+                    set_status(&w, &timer, "Profile updated.", false);
+                    w.set_new_profile_mode_index(w.get_default_lock_mode_index());
+                }
+                Err(e) => set_status(&w, &timer, &e, true),
+            }
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_cancel_profile_edit(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_editing_profile_id("".into());
+            w.set_new_profile_name("".into());
+            w.set_new_profile_password("".into());
+            w.set_new_profile_timeout("".into());
+            w.set_new_profile_hint("".into());
+            w.set_new_profile_mode_index(w.get_default_lock_mode_index());
         }
     });
 
@@ -625,6 +785,10 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 auto_close: w.get_auto_close_after_action(),
                 delete_protection: w.get_default_delete_protection(),
                 create_recovery: w.get_default_create_recovery(),
+                clear_recent_on_lock: w.get_clear_recent_on_lock(),
+                lock_on_close: w.get_lock_on_close(),
+                theme_index: w.get_theme_index().clamp(0, 3) as u8,
+                default_reuse_recovery_key: w.get_default_reuse_recovery(),
             };
             // Auto-save runs on every edit/toggle; ignore incomplete numeric text while typing.
             if let Err(e) = st.borrow_mut().save_settings(&update)

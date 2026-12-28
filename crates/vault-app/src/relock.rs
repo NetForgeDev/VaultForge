@@ -44,6 +44,8 @@ pub struct RelockSpec {
     pub timeout_secs: u64,
     #[serde(default)]
     pub delete_protected: bool,
+    #[serde(default)]
+    pub reuse_recovery_key: bool,
 }
 
 pub fn relock_queue_path(db_path: &Path) -> PathBuf {
@@ -114,6 +116,17 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
     notify_agent_state(true);
 }
 
+/// Stores an encrypted relock recipe for `Lock on Close` / `Lock All Now` without adding an idle timer.
+pub fn save_manual_relock(db_path: &Path, spec: &RelockSpec) {
+    let mut specs = load_all_specs(db_path);
+    specs.insert(spec.id.clone(), spec.clone());
+    let _ = save_all_specs(db_path, &specs);
+}
+
+pub fn pending_relock_count(db_path: &Path) -> usize {
+    load_all_specs(db_path).len()
+}
+
 pub fn cancel_relock(db_path: &Path, record_id: &str) {
     let _ = delete_relock_spec(record_id);
     let mut specs = load_all_specs(db_path);
@@ -144,6 +157,17 @@ pub fn notify_agent_state(needs_running: bool) {
     }
 }
 
+pub fn relock_all_pending(db_path: &Path) -> usize {
+    let ids: Vec<String> = load_all_specs(db_path).into_keys().collect();
+    let mut locked = 0usize;
+    for id in ids {
+        if perform_auto_relock(&id).is_ok() {
+            locked += 1;
+        }
+    }
+    locked
+}
+
 pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     let platform = vault_platform::current_platform();
     let paths = platform.app_paths().map_err(|e| e.to_string())?;
@@ -170,6 +194,13 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         ));
     }
 
+    let mut existing_recovery_keys = HashMap::new();
+    if spec.create_recovery
+        && spec.reuse_recovery_key
+        && let Ok(Some(rk)) = vault_platform::load_recovery_key(&spec.id)
+    {
+        existing_recovery_keys.insert(spec.restored_path.clone(), rk);
+    }
     let job = LockJob {
         paths: vec![spec.restored_path.clone()],
         skipped_already_locked: 0,
@@ -184,6 +215,11 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         quick_header_bytes: spec.quick_header_bytes,
         progress: vault_core::ProgressTracker::new(),
         delete_protected: spec.delete_protected,
+        clear_recent_on_lock: PublicPresets::load(&presets_dir_from_db(&paths.db_path))
+            .settings
+            .clear_recent_on_lock,
+        reuse_recovery_key: spec.reuse_recovery_key,
+        existing_recovery_keys,
     };
 
     // On failure (e.g. file open in Word/VLC), keep the spec so the agent retries after cooldown.
@@ -204,9 +240,12 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
                 delete_protected: rec.delete_protected,
+                reuse_recovery_key: rec.reuse_recovery_key,
+                record_id: Some(spec.id.clone()),
             },
             &dir,
         );
+        presets.mark_locked(&rec.original_path, &rec.vault_path, &dir);
     }
 
     if let Some((rec, new_rk)) = outcome.new_records.into_iter().next() {

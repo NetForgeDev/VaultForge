@@ -26,6 +26,7 @@ pub struct LockOptions<'a> {
     pub remove_source: bool,
     pub chunk_size: usize,
     pub quick_header_bytes: u64,
+    pub fixed_recovery_key: Option<&'a str>,
 }
 
 impl<'a> LockOptions<'a> {
@@ -38,6 +39,7 @@ impl<'a> LockOptions<'a> {
             remove_source: false,
             chunk_size: DEFAULT_CHUNK_SIZE,
             quick_header_bytes: DEFAULT_QUICK_HEADER_BYTES,
+            fixed_recovery_key: None,
         }
     }
 }
@@ -60,6 +62,18 @@ pub struct UnlockResult {
 /// Resolves a file, locked folder, or locked drive root (`Drive.vfg`) to its unlock target.
 pub fn resolve_vault_target(path: &Path) -> Option<PathBuf> {
     if is_vault_file(path) {
+        return Some(path.to_path_buf());
+    }
+    // Single-file Shield Lock on NTFS denies read access; still recognize locked .vfg containers.
+    let is_vfg_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(crate::format::VAULT_EXTENSION));
+    if is_vfg_ext
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && let Err(err) = File::open(path)
+        && err.kind() == io::ErrorKind::PermissionDenied
+    {
         return Some(path.to_path_buf());
     }
     if crate::sealed::is_drive_root(path) {
@@ -218,6 +232,7 @@ pub fn lock_bundle_with_progress(
         remove_source: opts.remove_source,
         chunk_size: opts.chunk_size,
         quick_header_bytes: opts.quick_header_bytes,
+        fixed_recovery_key: opts.fixed_recovery_key,
     };
 
     let display_name = match (kind, sources) {
@@ -631,6 +646,7 @@ fn build_header(
         stream_nonce_prefix: random_bytes::<8>()?,
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
+        fixed_recovery_key: opts.fixed_recovery_key,
     };
     seal_public_header(dek, spec, &meta, metadata_aad)
 }
@@ -901,6 +917,7 @@ mod tests {
             remove_source: false,
             chunk_size: 16,
             quick_header_bytes: 32,
+            fixed_recovery_key: None,
         }
     }
 

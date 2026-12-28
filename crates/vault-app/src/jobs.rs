@@ -38,6 +38,7 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
         remove_source: true,
         chunk_size: vault_core::format::DEFAULT_CHUNK_SIZE,
         quick_header_bytes: job.quick_header_bytes,
+        fixed_recovery_key: None,
     };
 
     let skipped_note = if job.skipped_already_locked > 0 {
@@ -73,13 +74,21 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
             }
         };
 
+        let item_opts = LockOptions {
+            fixed_recovery_key: if job.create_recovery {
+                job.existing_recovery_keys.get(&src).map(|k| k.as_str())
+            } else {
+                None
+            },
+            ..opts
+        };
         let (res, record_vault_path) = match dispatch_lock_single(
             platform.as_ref(),
             &src,
             &vault_path,
             &target,
             &job,
-            &opts,
+            &item_opts,
         ) {
             Ok(pair) => pair,
             Err(VaultError::Paused {
@@ -115,6 +124,9 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
             job.hide_mode,
             job.delete_protected,
         );
+        if job.clear_recent_on_lock {
+            let _ = platform.clear_recent_entries(&src);
+        }
         let item_rk = res.recovery_key.clone();
         if let Some(rk) = res.recovery_key {
             generated_keys.push((display_name.clone(), rk));
@@ -228,6 +240,7 @@ pub fn execute_unlock_batch(job: UnlockBatchJob) -> Result<UnlockBatchOutcome, S
 pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
     let platform = current_platform();
     let _ = platform.set_delete_protected(&job.vault_path, false);
+    let _ = platform.set_access_denied(&job.vault_path, false);
     let _ = platform.set_hidden_flags(&job.vault_path, false, false);
     let dest_dir = unlock_destination(&job.vault_path);
     let make_secret = || make_unlock_secret(&job.secret, job.use_recovery);
@@ -283,6 +296,9 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         ) {
             Ok(res) => (res, LockMode::ShieldAcl),
             Err(err) => {
+                if platform.supports_ntfs_acl(&job.vault_path) {
+                    let _ = platform.set_access_denied(&job.vault_path, true);
+                }
                 restore_delete_protection(&job.vault_path);
                 return Err(err.to_string());
             }
@@ -410,6 +426,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
                         hide_mode: job.hide_mode,
                         obfuscate_name: job.obfuscate_name,
                         create_recovery: job.create_recovery,
+                        reuse_recovery_key: job.reuse_recovery_key,
                         delete_protected: job.delete_protected,
                         resume_path: None,
                     },
@@ -532,6 +549,11 @@ fn execute_bundle_lock(
         job.hide_mode,
         job.delete_protected,
     );
+    if job.clear_recent_on_lock {
+        for p in &job.paths {
+            let _ = platform.clear_recent_entries(p);
+        }
+    }
     let item_rk = res.recovery_key.clone();
     let first_vault_path = Some(res.vault_path.clone());
     let rec = build_record(
@@ -605,6 +627,9 @@ fn dispatch_lock_single(
         (LockTarget::File, LockMode::ShieldAcl) => {
             let lock_res = lock_shield_file_in_place(src, vault_path, opts)?;
             let vp = lock_res.vault_path.clone();
+            if platform.supports_ntfs_acl(&vp) {
+                let _ = platform.set_access_denied(&vp, true);
+            }
             Ok((lock_res, vp))
         }
         (LockTarget::File, LockMode::FullStream) => {
@@ -679,6 +704,7 @@ fn build_record(
         hide_mode: job.hide_mode,
         obfuscate_name: job.obfuscate_name,
         create_recovery: job.create_recovery,
+        reuse_recovery_key: job.reuse_recovery_key,
         delete_protected: job.delete_protected,
         resume_path,
     }

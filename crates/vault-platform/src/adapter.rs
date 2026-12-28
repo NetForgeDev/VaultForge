@@ -111,6 +111,10 @@ pub trait PlatformAdapter {
     fn set_folder_sealed_lock(&self, _folder: &Path, _locked: bool) -> PlatformResult<()> {
         Ok(())
     }
+
+    fn clear_recent_entries(&self, _target: &Path) -> PlatformResult<usize> {
+        Ok(0)
+    }
 }
 
 pub fn xml_escape(input: &str) -> String {
