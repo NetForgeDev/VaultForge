@@ -46,6 +46,7 @@ impl fmt::Debug for PasswordProfile {
 pub enum ItemState {
     Locked,
     Unlocked,
+    Paused,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,15 +86,22 @@ pub struct VaultRecord {
     pub obfuscate_name: bool,
     #[serde(default = "default_true")]
     pub create_recovery: bool,
+    #[serde(default)]
+    pub delete_protected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_path: Option<PathBuf>,
 }
 
 impl VaultRecord {
     pub fn check_availability(&self) -> ItemAvailability {
-        let active_path = match self.state {
-            ItemState::Locked => &self.vault_path,
-            ItemState::Unlocked => &self.original_path,
+        let ok = match self.state {
+            ItemState::Locked => self.vault_path.exists(),
+            ItemState::Unlocked => self.original_path.exists(),
+            ItemState::Paused => {
+                self.original_path.exists() && self.resume_path.as_ref().is_some_and(|p| p.exists())
+            }
         };
-        if active_path.exists() {
+        if ok {
             ItemAvailability::Present
         } else {
             ItemAvailability::Missing
@@ -120,6 +128,8 @@ pub struct AppSettings {
     pub quick_header_mb: u64,
     #[serde(default)]
     pub auto_close_after_action: bool,
+    #[serde(default)]
+    pub default_delete_protection: bool,
 }
 
 fn default_true() -> bool {
@@ -145,6 +155,7 @@ impl Default for AppSettings {
             obfuscate_vault_names: false,
             quick_header_mb: 4,
             auto_close_after_action: false,
+            default_delete_protection: false,
         }
     }
 }
@@ -182,6 +193,8 @@ mod tests {
             hide_mode: HideMode::None,
             obfuscate_name: false,
             create_recovery: true,
+            delete_protected: false,
+            resume_path: None,
         }
     }
 

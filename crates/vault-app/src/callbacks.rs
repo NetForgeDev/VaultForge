@@ -4,13 +4,14 @@ use std::sync::Arc;
 use slint::ComponentHandle;
 
 use crate::app_state::{
-    AppController, LockRequest, SettingsUpdate, execute_lock_job, execute_unlock_job,
+    AppController, LockRequest, SettingsUpdate, UnlockActionMode, execute_lock_job,
+    execute_resume_job, execute_rollback_job, execute_unlock_job,
 };
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
     UiContext, auto_clear_toast, auto_lock_from_ui, hide_mode_from_index, lock_mode_from_index,
-    open_lock_view, open_unlock_view, refresh_lists, refresh_ui, resize_and_center, set_status,
-    spawn_job_with_progress,
+    open_lock_view, open_paused_action_view, open_unlock_view, refresh_lists, refresh_ui,
+    resize_and_center, set_status, spawn_job_with_progress,
 };
 use crate::updater;
 
@@ -36,6 +37,34 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             && let Some(tracker) = slot.as_ref()
         {
             tracker.cancel();
+        }
+    });
+
+    let weak = window.as_weak();
+    let active_prog = Arc::clone(&ctx.active_progress);
+    window.on_toggle_pause(move || {
+        if let Ok(slot) = active_prog.lock()
+            && let Some(tracker) = slot.as_ref()
+        {
+            let next = !tracker.is_paused();
+            tracker.set_paused(next);
+            if let Some(w) = weak.upgrade() {
+                w.set_is_paused(next);
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    let active_prog = Arc::clone(&ctx.active_progress);
+    window.on_save_and_pause(move || {
+        if let Ok(slot) = active_prog.lock()
+            && let Some(tracker) = slot.as_ref()
+        {
+            tracker.request_save_pause();
+            if let Some(w) = weak.upgrade() {
+                w.set_is_paused(false);
+                w.set_progress_label("Saving resume checkpoint...".into());
+            }
         }
     });
 
@@ -144,6 +173,7 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
             obfuscate_name: w.get_obfuscate_names(),
             auto_lock_secs,
+            delete_protected: w.get_delete_protected(),
         };
         let job = match job_ctx.state.borrow().prepare_lock_job(&req) {
             Ok(j) => j,
@@ -167,6 +197,7 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                         win.set_recovery_key_output(key.as_str().into());
                     }
                     let msg = done.message.clone();
+                    let is_paused = done.is_paused;
                     let has_recovery = done.recovery_key.is_some();
                     let first_vault = done.first_vault_path.clone();
                     st_done.borrow_mut().commit_lock_outcome(done);
@@ -174,7 +205,11 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                         st_done.borrow_mut().pending_unlock_path = Some(vp);
                     }
                     set_status(win, timer_done, &msg, false);
-                    if win.get_auto_close_after_action() && !has_recovery {
+                    if is_paused {
+                        if win.get_auto_close_after_action() {
+                            let _ = win.hide();
+                        }
+                    } else if win.get_auto_close_after_action() && !has_recovery {
                         let _ = win.hide();
                     } else if !has_recovery && st_done.borrow().pending_unlock_path.is_some() {
                         win.set_view_mode("unlock".into());
@@ -192,52 +227,128 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
         let Some(w) = weak.upgrade() else {
             return;
         };
-        let auto_lock_secs = match auto_lock_from_ui(&w) {
-            Ok(v) => v,
-            Err(e) => {
-                set_status(&w, &job_ctx.status_timer, &e, true);
-                return;
-            }
-        };
+        let mode = job_ctx.state.borrow().unlock_action_mode;
         let secret = w.get_password_input();
-        let job = match job_ctx.state.borrow().prepare_unlock_job(
-            secret.as_str(),
-            w.get_unlock_with_recovery(),
-            auto_lock_secs,
-        ) {
-            Ok(j) => j,
-            Err(e) => {
-                set_status(&w, &job_ctx.status_timer, &e, true);
-                return;
-            }
-        };
+        let use_rec = w.get_unlock_with_recovery();
 
-        let tracker = Arc::clone(&job.progress);
-        spawn_job_with_progress(
-            &w,
-            &job_ctx,
-            tracker,
-            "Unlocking...",
-            move || execute_unlock_job(job),
-            |win, st_done, timer_done, outcome| match outcome {
-                Ok(done) => {
-                    win.set_password_input("".into());
-                    let restored = done.restored_path.clone();
-                    st_done.borrow_mut().commit_unlock_outcome(&done);
-                    set_status(win, timer_done, &done.message, false);
-                    if win.get_auto_close_after_action() {
-                        let _ = win.hide();
-                    } else {
-                        st_done.borrow_mut().pending_lock_paths = vec![restored];
-                        st_done.borrow_mut().pending_unlock_path = None;
-                        win.set_recovery_key_output("".into());
-                        win.set_view_mode("lock".into());
-                        resize_and_center(win, &st_done.borrow(), "lock");
+        match mode {
+            UnlockActionMode::Resume => {
+                let job = match job_ctx
+                    .state
+                    .borrow()
+                    .prepare_resume_job(secret.as_str(), use_rec)
+                {
+                    Ok(j) => j,
+                    Err(e) => {
+                        set_status(&w, &job_ctx.status_timer, &e, true);
+                        return;
                     }
-                }
-                Err(e) => set_status(win, timer_done, &e, true),
-            },
-        );
+                };
+                let tracker = Arc::clone(&job.progress);
+                spawn_job_with_progress(
+                    &w,
+                    &job_ctx,
+                    tracker,
+                    "Resuming lock...",
+                    move || execute_resume_job(job),
+                    |win, st_done, timer_done, outcome| match outcome {
+                        Ok(done) => {
+                            win.set_password_input("".into());
+                            let msg = done.message.clone();
+                            let paused = done.is_paused;
+                            if !paused {
+                                st_done.borrow_mut().commit_lock_outcome(done);
+                                st_done.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
+                                win.set_view_mode("dashboard".into());
+                                resize_and_center(win, &st_done.borrow(), "dashboard");
+                            }
+                            set_status(win, timer_done, &msg, false);
+                        }
+                        Err(e) => set_status(win, timer_done, &e, true),
+                    },
+                );
+            }
+            UnlockActionMode::Rollback => {
+                let job = match job_ctx
+                    .state
+                    .borrow()
+                    .prepare_rollback_job(secret.as_str(), use_rec)
+                {
+                    Ok(j) => j,
+                    Err(e) => {
+                        set_status(&w, &job_ctx.status_timer, &e, true);
+                        return;
+                    }
+                };
+                let record_id = job.record_id.clone();
+                let tracker = vault_core::ProgressTracker::new();
+                spawn_job_with_progress(
+                    &w,
+                    &job_ctx,
+                    tracker,
+                    "Rolling back...",
+                    move || execute_rollback_job(job),
+                    move |win, st_done, timer_done, outcome| match outcome {
+                        Ok(msg) => {
+                            win.set_password_input("".into());
+                            st_done.borrow_mut().commit_rollback_outcome(&record_id);
+                            st_done.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
+                            win.set_view_mode("dashboard".into());
+                            resize_and_center(win, &st_done.borrow(), "dashboard");
+                            set_status(win, timer_done, &msg, false);
+                        }
+                        Err(e) => set_status(win, timer_done, &e, true),
+                    },
+                );
+            }
+            UnlockActionMode::Unlock => {
+                let auto_lock_secs = match auto_lock_from_ui(&w) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        set_status(&w, &job_ctx.status_timer, &e, true);
+                        return;
+                    }
+                };
+                let job = match job_ctx.state.borrow().prepare_unlock_job(
+                    secret.as_str(),
+                    use_rec,
+                    auto_lock_secs,
+                ) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        set_status(&w, &job_ctx.status_timer, &e, true);
+                        return;
+                    }
+                };
+
+                let tracker = Arc::clone(&job.progress);
+                spawn_job_with_progress(
+                    &w,
+                    &job_ctx,
+                    tracker,
+                    "Unlocking...",
+                    move || execute_unlock_job(job),
+                    |win, st_done, timer_done, outcome| match outcome {
+                        Ok(done) => {
+                            win.set_password_input("".into());
+                            let restored = done.restored_path.clone();
+                            st_done.borrow_mut().commit_unlock_outcome(&done);
+                            set_status(win, timer_done, &done.message, false);
+                            if win.get_auto_close_after_action() {
+                                let _ = win.hide();
+                            } else {
+                                st_done.borrow_mut().pending_lock_paths = vec![restored];
+                                st_done.borrow_mut().pending_unlock_path = None;
+                                win.set_recovery_key_output("".into());
+                                win.set_view_mode("lock".into());
+                                resize_and_center(win, &st_done.borrow(), "lock");
+                            }
+                        }
+                        Err(e) => set_status(win, timer_done, &e, true),
+                    },
+                );
+            }
+        }
     });
 }
 
@@ -352,6 +463,24 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
+    window.on_resume_record(move |id| {
+        if let Some(w) = weak.upgrade() {
+            open_paused_action_view(&w, &st, &timer, id.to_string(), UnlockActionMode::Resume);
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_rollback_record(move |id| {
+        if let Some(w) = weak.upgrade() {
+            open_paused_action_view(&w, &st, &timer, id.to_string(), UnlockActionMode::Rollback);
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
     window.on_reveal_record(move |id| {
         if let Some(w) = weak.upgrade()
             && let Err(e) = st.borrow().reveal_record(id.as_str())
@@ -423,6 +552,7 @@ fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 quick_header_mb_text: quick_mb_text.as_str(),
                 check_updates: w.get_check_updates_startup(),
                 auto_close: w.get_auto_close_after_action(),
+                delete_protection: w.get_default_delete_protection(),
             };
             // Auto-save runs on every edit/toggle; ignore incomplete numeric text while typing.
             if let Err(e) = st.borrow_mut().save_settings(&update)

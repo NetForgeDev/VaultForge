@@ -40,6 +40,8 @@ pub struct NewRecord {
     pub hide_mode: crate::models::HideMode,
     pub obfuscate_name: bool,
     pub create_recovery: bool,
+    pub delete_protected: bool,
+    pub resume_path: Option<PathBuf>,
 }
 
 struct MasterAuth {
@@ -335,6 +337,8 @@ impl VaultStore {
             hide_mode: req.hide_mode,
             obfuscate_name: req.obfuscate_name,
             create_recovery: req.create_recovery,
+            delete_protected: req.delete_protected,
+            resume_path: req.resume_path,
         });
         Ok(id)
     }
@@ -358,6 +362,8 @@ impl VaultStore {
             existing.hide_mode = req.hide_mode;
             existing.obfuscate_name = req.obfuscate_name;
             existing.create_recovery = req.create_recovery;
+            existing.delete_protected = req.delete_protected;
+            existing.resume_path = req.resume_path;
             return Ok(existing.id.clone());
         }
         self.add_record(req)
@@ -366,7 +372,19 @@ impl VaultStore {
     pub fn set_record_state(&mut self, id: &str, state: ItemState) -> DbResult<()> {
         let rec = self.find_record_mut(id)?;
         rec.state = state;
+        if state != ItemState::Paused {
+            rec.resume_path = None;
+        }
         rec.unlocked_at_unix = (state == ItemState::Unlocked).then(unix_now);
+        rec.updated_at_unix = unix_now();
+        Ok(())
+    }
+
+    pub fn set_record_paused(&mut self, id: &str, resume_path: PathBuf) -> DbResult<()> {
+        let rec = self.find_record_mut(id)?;
+        rec.state = ItemState::Paused;
+        rec.resume_path = Some(resume_path);
+        rec.unlocked_at_unix = None;
         rec.updated_at_unix = unix_now();
         Ok(())
     }
@@ -537,6 +555,8 @@ mod tests {
             hide_mode: crate::models::HideMode::None,
             obfuscate_name: false,
             create_recovery: true,
+            delete_protected: false,
+            resume_path: None,
         })?;
         assert!(!store.needs_background_agent());
 

@@ -89,8 +89,22 @@ pub fn collect_multi_select(
     initial_paths: Vec<PathBuf>,
     debounce: Duration,
 ) -> IpcResult<CollectOutcome> {
+    collect_multi_select_with_ready(endpoint, initial_paths, debounce, None)
+}
+
+fn collect_multi_select_with_ready(
+    endpoint: &str,
+    initial_paths: Vec<PathBuf>,
+    debounce: Duration,
+    on_bound: Option<std::sync::mpsc::Sender<()>>,
+) -> IpcResult<CollectOutcome> {
     let listener = match IpcServer::bind(endpoint) {
-        Ok(server) => server,
+        Ok(server) => {
+            if let Some(tx) = on_bound {
+                let _ = tx.send(());
+            }
+            server
+        }
         Err(IpcError::Io(err))
             if matches!(
                 err.kind(),
@@ -250,16 +264,18 @@ mod tests {
         let ep = unique_endpoint("collect");
         let ep_secondary = ep.clone();
 
+        let (tx, rx) = std::sync::mpsc::channel();
         let primary = thread::spawn(move || {
-            collect_multi_select(
+            collect_multi_select_with_ready(
                 &ep,
                 vec![PathBuf::from("one.txt"), PathBuf::from("two.txt")],
-                Duration::from_millis(200),
+                Duration::from_millis(250),
+                Some(tx),
             )
         });
 
-        // Allow the primary collector to bind before secondary forwards.
-        thread::sleep(Duration::from_millis(40));
+        rx.recv()
+            .map_err(|_| IpcError::InvalidName("primary collector failed to bind".to_owned()))?;
         let secondary = collect_multi_select(
             &ep_secondary,
             vec![PathBuf::from("two.txt"), PathBuf::from("three.txt")],

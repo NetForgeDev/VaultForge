@@ -9,6 +9,7 @@ export struct RecordRow {
     status: string,
     is-locked: bool,
     has-recovery: bool,
+    is-paused-row: bool,
 }
 
 export struct ProfileRow {
@@ -59,6 +60,7 @@ export component MainWindow inherits Window {
 
     // Unlock popup state
     in-out property <bool> unlock-with-recovery: false;
+    in-out property <string> unlock-action-label: "Unlock Now";
     in-out property <int> item-auto-lock-index: 0;
     in-out property <string> item-auto-lock-custom: "120";
 
@@ -75,6 +77,9 @@ export component MainWindow inherits Window {
     in-out property <bool> lock-picker-open: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
+    in-out property <bool> delete-protected: false;
+    in-out property <bool> default-delete-protection: false;
+    in-out property <bool> is-paused: false;
     in-out property <string> quick-header-mb-text: "4";
     in-out property <string> backup-password-input: "";
     in-out property <string> backup-text-input: "";
@@ -111,6 +116,10 @@ export component MainWindow inherits Window {
     callback dismiss-status();
     callback copied-recovery-key();
     callback cancel-operation();
+    callback toggle-pause();
+    callback save-and-pause();
+    callback resume-record(string);
+    callback rollback-record(string);
     callback confirm-action(string, string);
     callback copy-record-recovery(string);
     callback browse-lock-file();
@@ -332,6 +341,10 @@ export component MainWindow inherits Window {
                     text: "Obfuscate .vfg filename with random hex ID";
                     checked <=> root.obfuscate-names;
                 }
+                CheckBox {
+                    text: "Prevent deleting while locked (NTFS / macOS)";
+                    checked <=> root.delete-protected;
+                }
                 VfAutoLockRow {
                     selected-index <=> root.item-auto-lock-index;
                     custom-secs <=> root.item-auto-lock-custom;
@@ -377,6 +390,14 @@ export component MainWindow inherits Window {
                     alignment: end;
                     spacing: 8px;
                     if root.is-busy: VfButton {
+                        text: root.is-paused ? "Resume" : "Pause";
+                        clicked => { root.toggle-pause(); }
+                    }
+                    if root.is-busy && root.lock-mode-index == 0: VfButton {
+                        text: "Save & Exit";
+                        clicked => { root.save-and-pause(); }
+                    }
+                    if root.is-busy: VfButton {
                         text: "Cancel";
                         danger: true;
                         clicked => { root.cancel-operation(); }
@@ -387,7 +408,7 @@ export component MainWindow inherits Window {
                         clicked => { root.switch-to-unlock(); }
                     }
                     if root.recovery-key-output == "" || root.is-busy: VfButton {
-                        text: root.is-busy ? "Locking..." : "Lock Now";
+                        text: root.is-paused ? "Paused" : root.is-busy ? "Locking..." : "Lock Now";
                         primary: true;
                         clicked => {
                             if !root.is-busy {
@@ -433,7 +454,7 @@ export component MainWindow inherits Window {
                         }
                     }
                     VfButton {
-                        text: root.is-busy ? "Unlocking..." : "Unlock Now";
+                        text: root.is-busy ? "Working..." : root.unlock-action-label;
                         primary: true;
                         clicked => {
                             if !root.is-busy {
@@ -449,6 +470,23 @@ export component MainWindow inherits Window {
                 if root.is-busy: VfProgressBar {
                     value: root.progress-value;
                     label: root.progress-label;
+                }
+                if root.is-busy: HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    VfButton {
+                        text: root.is-paused ? "Resume" : "Pause";
+                        clicked => { root.toggle-pause(); }
+                    }
+                    if root.unlock-action-label == "Resume Lock": VfButton {
+                        text: "Save & Exit";
+                        clicked => { root.save-and-pause(); }
+                    }
+                    VfButton {
+                        text: "Cancel";
+                        danger: true;
+                        clicked => { root.cancel-operation(); }
+                    }
                 }
             }
         }
@@ -584,16 +622,32 @@ export component MainWindow inherits Window {
                                         alignment: center;
                                         VfBadge {
                                             text: row.status;
-                                            bg-color: row.status == "Missing" ? Theme.danger-bg : row.is-locked ? #172554 : Theme.success-bg;
-                                            fg-color: row.status == "Missing" ? Theme.danger-text : row.is-locked ? #93c5fd : Theme.success-text;
+                                            bg-color: row.status == "Missing" ? Theme.danger-bg
+                                                : row.is-paused-row ? #451a03
+                                                : row.is-locked ? #172554 : Theme.success-bg;
+                                            fg-color: row.status == "Missing" ? Theme.danger-text
+                                                : row.is-paused-row ? Theme.warning-text
+                                                : row.is-locked ? #93c5fd : Theme.success-text;
                                         }
-                                        if row.is-locked: VfButton {
+                                        if row.is-paused-row: VfButton {
+                                            text: "Resume";
+                                            primary: true;
+                                            compact: true;
+                                            clicked => { root.resume-record(row.id); }
+                                        }
+                                        if row.is-paused-row: VfButton {
+                                            text: "Rollback";
+                                            danger: true;
+                                            compact: true;
+                                            clicked => { root.rollback-record(row.id); }
+                                        }
+                                        if row.is-locked && !row.is-paused-row: VfButton {
                                             text: "Unlock";
                                             primary: true;
                                             compact: true;
                                             clicked => { root.unlock-record(row.id); }
                                         }
-                                        if !row.is-locked && row.status != "Missing": VfButton {
+                                        if !row.is-locked && !row.is-paused-row && row.status != "Missing": VfButton {
                                             text: "Lock";
                                             primary: true;
                                             compact: true;
@@ -793,6 +847,11 @@ export component MainWindow inherits Window {
                         CheckBox {
                             text: "Obfuscate .vfg filenames with random hex IDs by default";
                             checked <=> root.obfuscate-names;
+                            toggled => { root.save-settings(); }
+                        }
+                        CheckBox {
+                            text: "Prevent deleting locked files and folders by default (NTFS / macOS)";
+                            checked <=> root.default-delete-protection;
                             toggled => { root.save-settings(); }
                         }
                         CheckBox {

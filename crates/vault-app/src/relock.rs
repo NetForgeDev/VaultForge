@@ -32,6 +32,8 @@ pub struct RelockSpec {
     pub quick_header_bytes: u64,
     pub password: String,
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub delete_protected: bool,
 }
 
 pub fn relock_queue_path(db_path: &Path) -> PathBuf {
@@ -147,6 +149,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         obfuscate_name: spec.obfuscate_name,
         quick_header_bytes: spec.quick_header_bytes,
         progress: vault_core::ProgressTracker::new(),
+        delete_protected: spec.delete_protected,
     };
 
     // On failure (e.g. file open in Word/VLC), keep the spec so the agent retries after cooldown.
@@ -166,6 +169,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
                 obfuscate_name: rec.obfuscate_name,
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
+                delete_protected: rec.delete_protected,
             },
             &dir,
         );

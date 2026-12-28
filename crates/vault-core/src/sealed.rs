@@ -27,6 +27,8 @@ pub struct ProgressTracker {
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
     pub cancelled: AtomicBool,
+    pub paused: AtomicBool,
+    pub save_requested: AtomicBool,
 }
 
 impl ProgressTracker {
@@ -38,26 +40,55 @@ impl ProgressTracker {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn is_save_requested(&self) -> bool {
+        self.save_requested.load(Ordering::Relaxed)
+    }
+
+    pub fn request_save_pause(&self) {
+        self.save_requested.store(true, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    /// Blocks cleanly while paused and returns `true` if cancelled.
+    pub fn wait_while_paused(&self) -> bool {
+        while self.is_paused() && !self.is_cancelled() && !self.is_save_requested() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        self.is_cancelled()
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SealedFileEntry {
-    rel_path: String,
-    head_len: usize,
-    tag: [u8; TAG_LEN],
-    file_index: u32,
+pub(crate) struct SealedFileEntry {
+    pub(crate) rel_path: String,
+    pub(crate) head_len: usize,
+    pub(crate) tag: [u8; TAG_LEN],
+    pub(crate) file_index: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SealedManifest {
-    meta: SecretMetadata,
-    store_id: String,
-    files: Vec<SealedFileEntry>,
+pub(crate) struct SealedManifest {
+    pub(crate) meta: SecretMetadata,
+    pub(crate) store_id: String,
+    pub(crate) files: Vec<SealedFileEntry>,
     #[serde(default)]
-    drive_root: bool,
+    pub(crate) drive_root: bool,
+    #[serde(default)]
+    pub(crate) in_place: bool,
+    #[serde(default)]
+    pub(crate) drive_subdirs: Vec<String>,
 }
 
 pub struct SealedLockOutput {
@@ -144,6 +175,8 @@ pub fn lock_sealed_path(
         store_id,
         files: sealed_files,
         drive_root: false,
+        in_place: false,
+        drive_subdirs: Vec::new(),
     };
 
     let write_res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -211,17 +244,44 @@ pub fn unlock_sealed_path(
         p.bytes_total.store(total_head, Ordering::Relaxed);
     }
 
-    for entry in &manifest.files {
+    for (idx, entry) in manifest.files.iter().enumerate() {
+        if progress.is_some_and(ProgressTracker::wait_while_paused) {
+            for prev in &manifest.files[..idx] {
+                if let Ok(prev_rel) = validate_rel_path(&prev.rel_path) {
+                    let _ = seal_file_header(
+                        &data_path.join(prev_rel),
+                        prev.head_len,
+                        &dek,
+                        &header.stream_nonce_prefix,
+                        prev.file_index,
+                    );
+                }
+            }
+            return Err(VaultError::Cancelled);
+        }
         let rel = validate_rel_path(&entry.rel_path)?;
         let full_path = data_path.join(rel);
-        unseal_file_header(
+        if let Err(err) = unseal_file_header(
             &full_path,
             entry.head_len,
             &entry.tag,
             &dek,
             &header.stream_nonce_prefix,
             entry.file_index,
-        )?;
+        ) {
+            for prev in &manifest.files[..idx] {
+                if let Ok(prev_rel) = validate_rel_path(&prev.rel_path) {
+                    let _ = seal_file_header(
+                        &data_path.join(prev_rel),
+                        prev.head_len,
+                        &dek,
+                        &header.stream_nonce_prefix,
+                        prev.file_index,
+                    );
+                }
+            }
+            return Err(err);
+        }
         if let Some(p) = progress {
             p.files_done.fetch_add(1, Ordering::Relaxed);
             p.bytes_done
@@ -389,6 +449,8 @@ fn lock_drive_contents(
         store_id,
         files: sealed_files,
         drive_root: true,
+        in_place: false,
+        drive_subdirs: Vec::new(),
     };
 
     let write_res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -411,7 +473,7 @@ fn lock_drive_contents(
     })
 }
 
-fn seal_headers_in_dir(
+pub(crate) fn seal_headers_in_dir(
     data_path: &Path,
     dek: &[u8; KEY_LEN],
     stream_nonce_prefix: &[u8; 8],
@@ -430,7 +492,7 @@ fn seal_headers_in_dir(
 
     let mut sealed_files = Vec::with_capacity(targets.len());
     for (idx, (rel_path, file_len)) in targets.into_iter().enumerate() {
-        if progress.is_some_and(ProgressTracker::is_cancelled) {
+        if progress.is_some_and(ProgressTracker::wait_while_paused) {
             rollback_headers(data_path, dek, stream_nonce_prefix, &sealed_files);
             return Err(VaultError::Cancelled);
         }
@@ -459,7 +521,7 @@ fn seal_headers_in_dir(
     Ok(sealed_files)
 }
 
-fn is_reserved_drive_entry(path: &Path, name: &str) -> bool {
+pub(crate) fn is_reserved_drive_entry(path: &Path, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
@@ -483,7 +545,7 @@ fn is_reserved_drive_entry(path: &Path, name: &str) -> bool {
     path.is_file() && crate::engine::is_vault_file(path)
 }
 
-fn write_stub_file(
+pub(crate) fn write_stub_file(
     vault_path: &Path,
     manifest: &SealedManifest,
     dek: &[u8; KEY_LEN],
@@ -509,7 +571,7 @@ fn write_stub_file(
     Ok(recovery_key)
 }
 
-fn read_stub(
+pub(crate) fn read_stub(
     vault_path: &Path,
     secret: UnlockSecret<'_>,
 ) -> VaultResult<(PublicHeader, SealedManifest, Zeroizing<[u8; KEY_LEN]>)> {
@@ -532,7 +594,7 @@ fn read_stub(
     Ok((header, manifest, dek))
 }
 
-fn seal_file_header(
+pub(crate) fn seal_file_header(
     path: &Path,
     head_len: usize,
     dek: &[u8; KEY_LEN],
@@ -558,7 +620,7 @@ fn seal_file_header(
     Ok(tag)
 }
 
-fn unseal_file_header(
+pub(crate) fn unseal_file_header(
     path: &Path,
     head_len: usize,
     tag: &[u8; TAG_LEN],
@@ -583,7 +645,7 @@ fn unseal_file_header(
     Ok(())
 }
 
-fn rollback_headers(
+pub(crate) fn rollback_headers(
     data_path: &Path,
     dek: &[u8; KEY_LEN],
     prefix: &[u8; 8],
@@ -626,6 +688,11 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResu
             .file_name()
             .into_string()
             .map_err(|_| VaultError::InvalidPath(path.display().to_string()))?;
+        if name.eq_ignore_ascii_case("desktop.ini")
+            || name.eq_ignore_ascii_case(crate::format::FOLDER_META_FILE)
+        {
+            continue;
+        }
         let rel = if prefix.is_empty() {
             name
         } else {
@@ -640,7 +707,7 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResu
     Ok(())
 }
 
-fn validate_rel_path(raw: &str) -> VaultResult<PathBuf> {
+pub(crate) fn validate_rel_path(raw: &str) -> VaultResult<PathBuf> {
     if raw.is_empty() {
         return Ok(PathBuf::new());
     }
@@ -672,7 +739,7 @@ fn stub_aad(header: &PublicHeader) -> Vec<u8> {
     aad
 }
 
-fn random_id() -> VaultResult<String> {
+pub(crate) fn random_id() -> VaultResult<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let bytes = random_bytes::<8>()?;
     let mut out = String::with_capacity(16);

@@ -4,6 +4,22 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-28
+
+### Added
+- **Self-contained locking without `.vaultforge-data` (`shield.rs`):**
+  - Single-file **Shield Lock** now appends a compact `VFGSHD1\0` trailer directly to the file with zero copying and zero hidden storage folders.
+  - **Quick Vault** and **Shield Lock** folders lock in-place inside the folder itself (`.vaultforge-meta.vfg`, `desktop.ini` gold padlock icon, and NTFS `icacls` `(IO)` + `(WD,AD)` blocking browsing and adding new files while keeping the icon visible).
+  - Whole-drive locking now operates in-place at the drive root (`Drive.vfg`) without moving top-level items into a subfolder.
+  - Legacy `.vaultforge-data` containers remain fully unlockable; `Stealth` visibility mode remains opt-in.
+- **Delete protection (`Prevent deleting while locked`):** Blocks accidental deletion or renaming on Windows NTFS (`icacls (DE)/(DE,DC)` while preserving owner `WRITE_DAC`) and macOS (`chflags uchg`). Configurable globally in `Settings` and per item in `Lock`, remembered per item, and preserved across Auto-Lock.
+- **NTFS vs. FAT32/exFAT detection:** Uses `GetVolumeInformationW` on Windows to reject `Shield Lock` folder/drive ACLs and delete protection cleanly on non-NTFS drives.
+- **Full `Pause / Resume` & `Cancel` with rollback across all lock modes:** Added `Pause/Resume` and `Cancel` buttons to both **Lock** and **Unlock** popups, live progress reporting for `Full AES` folders (`pack_paths_with_progress` / `unpack_archive_with_progress`), and automatic rollback on cancellation.
+- **Power-loss-safe persistent `Pause & Save` (`resume.rs`, `VFGRES1\0`):** Uses a compact journal with a 1-chunk atomic shadow buffer (~1 MB + 16 B/MB overhead) for `In-Place Full AES` files. Interrupted items appear automatically in the Dashboard `Items` tab as **`Paused (X%)`** with **`Resume`** and **`Rollback`** actions.
+
+### Fixed
+- Made `vault-ipc`'s `collector_merges_and_deduplicates_multi_select` test deterministic using a bound-ready channel instead of `thread::sleep`.
+
 ## [1.5.0] - 2026-12-27
 
 ### Changed

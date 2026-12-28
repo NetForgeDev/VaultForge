@@ -157,6 +157,18 @@ impl PlatformAdapter for WindowsAdapter {
     fn pick_folder(&self, title: &str) -> Option<PathBuf> {
         pick_folder_dialog(title)
     }
+
+    fn supports_ntfs_acl(&self, path: &Path) -> bool {
+        is_ntfs_volume(path)
+    }
+
+    fn set_delete_protected(&self, path: &Path, protected: bool) -> PlatformResult<()> {
+        apply_delete_protection(path, protected)
+    }
+
+    fn set_folder_sealed_lock(&self, folder: &Path, locked: bool) -> PlatformResult<()> {
+        apply_folder_sealed_lock(folder, locked)
+    }
 }
 
 fn register_context_menu(
@@ -346,6 +358,200 @@ fn run_hidden_ps(script: &str) -> Option<PathBuf> {
     }
     let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+}
+
+fn apply_delete_protection(path: &Path, protected: bool) -> PlatformResult<()> {
+    if !is_ntfs_volume(path) {
+        if !protected {
+            return Ok(());
+        }
+        return Err(PlatformError::Unsupported(
+            "Delete protection requires an NTFS drive (not supported on FAT32/exFAT)",
+        ));
+    }
+
+    let target = path.display().to_string();
+    let status = if protected {
+        let perm = if path.is_dir() {
+            "*S-1-1-0:(OI)(CI)(DE,DC)"
+        } else {
+            "*S-1-1-0:(DE)"
+        };
+        Command::new("icacls")
+            .args([&target, "/deny", perm])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?
+    } else {
+        Command::new("icacls")
+            .args([&target, "/remove:d", "*S-1-1-0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?
+    };
+    if !status.success() {
+        return Err(PlatformError::Os(format!(
+            "icacls delete protection failed with status {status}"
+        )));
+    }
+    Ok(())
+}
+
+fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformResult<()> {
+    if !is_ntfs_volume(folder) {
+        if !locked {
+            return Ok(());
+        }
+        return Err(PlatformError::Unsupported(
+            "Folder access lock requires an NTFS drive (use Quick Vault on FAT32/exFAT)",
+        ));
+    }
+
+    let target = folder.display().to_string();
+    let desktop_ini = folder.join("desktop.ini");
+
+    if !locked {
+        let status = Command::new("icacls")
+            .args([&target, "/remove:d", "*S-1-1-0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?;
+        if !status.success() {
+            return Err(PlatformError::Os(format!(
+                "icacls unlock failed with status {status}"
+            )));
+        }
+        if desktop_ini.exists() {
+            let _ = apply_hidden_flags(&desktop_ini, false, false);
+            let _ = std::fs::remove_file(&desktop_ini);
+        }
+        let _ = set_readonly_flag(folder, false);
+        return Ok(());
+    }
+
+    if let Some(icon) = resolve_locked_icon_string() {
+        let ini_content = format!("[.ShellClassInfo]\r\nIconResource={icon}\r\n");
+        std::fs::write(&desktop_ini, ini_content)?;
+        let _ = apply_hidden_flags(&desktop_ini, true, true);
+        let _ = set_readonly_flag(folder, true);
+    }
+
+    let s1 = Command::new("icacls")
+        .args([
+            &target,
+            "/deny",
+            "*S-1-1-0:(OI)(CI)(IO)(RD,WD,AD,REA,WEA,X,DE)",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    let s2 = Command::new("icacls")
+        .args([&target, "/deny", "*S-1-1-0:(WD,AD)"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if !s1.success() || !s2.success() {
+        let _ = Command::new("icacls")
+            .args([&target, "/remove:d", "*S-1-1-0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        return Err(PlatformError::Os(
+            "failed to lock folder permissions".to_owned(),
+        ));
+    }
+
+    // Explicit Allow Read overrides inherited Deny so Explorer reads desktop.ini and VaultForge inspects .vaultforge-meta.vfg.
+    for readable in [desktop_ini, folder.join(".vaultforge-meta.vfg")] {
+        if readable.exists() {
+            let _ = apply_hidden_flags(&readable, true, true);
+            let _ = Command::new("icacls")
+                .args([&readable.display().to_string(), "/grant", "*S-1-1-0:R"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    }
+    Ok(())
+}
+
+fn resolve_locked_icon_string() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let sibling = exe
+        .parent()
+        .map(|d| d.join("assets").join("vaultforge-locked.ico"))
+        .filter(|p| p.exists());
+    Some(match sibling {
+        Some(ico) => format!("{},0", ico.display()),
+        None => format!("{},0", exe.display()),
+    })
+}
+
+#[allow(unsafe_code)]
+fn set_readonly_flag(path: &Path, readonly: bool) -> PlatformResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_READONLY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is null-terminated UTF-16 living for both Win32 calls.
+    let current = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if current == INVALID_FILE_ATTRIBUTES {
+        return Err(PlatformError::Os("GetFileAttributesW failed".to_owned()));
+    }
+    let attrs = if readonly {
+        current | FILE_ATTRIBUTE_READONLY
+    } else {
+        current & !FILE_ATTRIBUTE_READONLY
+    };
+    // SAFETY: `wide` is valid and null-terminated.
+    let ok = unsafe { SetFileAttributesW(wide.as_ptr(), attrs) };
+    if ok == 0 {
+        return Err(PlatformError::Os("SetFileAttributesW failed".to_owned()));
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
+fn is_ntfs_volume(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Component;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = match abs.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            let s = prefix.as_os_str().to_string_lossy();
+            let clean = s.trim_start_matches(r"\\?\");
+            format!("{clean}\\")
+        }
+        _ => return false,
+    };
+    let wide_root: Vec<u16> = std::ffi::OsStr::new(&root)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut fs_name = [0u16; 32];
+    // SAFETY: `wide_root` is null-terminated UTF-16 and `fs_name` has 32 u16 elements.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide_root.as_ptr(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
+    String::from_utf16_lossy(&fs_name[..len]).eq_ignore_ascii_case("NTFS")
 }
 
 #[cfg(test)]

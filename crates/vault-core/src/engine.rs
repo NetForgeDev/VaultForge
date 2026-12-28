@@ -58,6 +58,9 @@ pub struct UnlockResult {
 }
 
 pub fn is_vault_file(path: &Path) -> bool {
+    if crate::shield::is_locked_folder(path) {
+        return true;
+    }
     let Ok(mut file) = File::open(path) else {
         return false;
     };
@@ -65,7 +68,7 @@ pub fn is_vault_file(path: &Path) -> bool {
     if file.read_exact(&mut magic).is_ok() && has_magic(&magic) {
         return true;
     }
-    if crate::inplace_full::is_full_in_place_footer(path) {
+    if crate::inplace_full::is_full_in_place_footer(path) || crate::shield::is_shield_footer(path) {
         return true;
     }
     let Ok(meta) = file.metadata() else {
@@ -183,7 +186,16 @@ pub fn lock_bundle(
     kind: ItemKind,
     opts: &LockOptions<'_>,
 ) -> VaultResult<LockResult> {
-    // Directories and multi-file bundles always use FullStream to hide structure.
+    lock_bundle_with_progress(sources, vault_path, kind, opts, None)
+}
+
+pub fn lock_bundle_with_progress(
+    sources: &[&Path],
+    vault_path: &Path,
+    kind: ItemKind,
+    opts: &LockOptions<'_>,
+    progress: Option<&crate::sealed::ProgressTracker>,
+) -> VaultResult<LockResult> {
     let mut effective_opts = LockOptions {
         password: opts.password,
         mode: LockMode::FullStream,
@@ -238,7 +250,7 @@ pub fn lock_bundle(
             header.stream_nonce_prefix,
             effective_opts.chunk_size,
         );
-        archive::pack_paths(&pack_refs, &mut enc)?;
+        archive::pack_paths_with_progress(&pack_refs, &mut enc, progress)?;
         let mut out = enc.finish()?;
         out.flush()?;
         out.get_ref().sync_all()?;
@@ -297,11 +309,46 @@ pub fn unlock_vault_with_options(
     secret: UnlockSecret<'_>,
     remove_vault: bool,
 ) -> VaultResult<UnlockResult> {
+    unlock_vault_with_progress(vault_path, dest_dir, secret, remove_vault, None)
+}
+
+pub fn unlock_vault_with_progress(
+    vault_path: &Path,
+    dest_dir: &Path,
+    secret: UnlockSecret<'_>,
+    remove_vault: bool,
+    progress: Option<&crate::sealed::ProgressTracker>,
+) -> VaultResult<UnlockResult> {
+    if crate::shield::is_locked_folder(vault_path)
+        || vault_path
+            .file_name()
+            .is_some_and(|n| n == crate::format::FOLDER_META_FILE)
+    {
+        return crate::shield::unlock_folder_in_place(vault_path, secret, progress);
+    }
+    if crate::shield::is_shield_footer(vault_path) {
+        return crate::shield::unlock_shield_file_in_place(
+            vault_path,
+            dest_dir,
+            secret,
+            remove_vault,
+        );
+    }
     if is_quick_v2_footer(vault_path)? {
         return unlock_quick_in_place(vault_path, dest_dir, secret, remove_vault);
     }
     if crate::sealed::is_sealed_stub(vault_path) {
-        return crate::sealed::unlock_sealed_path(vault_path, dest_dir, secret, None);
+        if let Ok(res) = crate::shield::unlock_drive_in_place(
+            vault_path,
+            match secret {
+                UnlockSecret::Password(s) => UnlockSecret::Password(s),
+                UnlockSecret::RecoveryKey(s) => UnlockSecret::RecoveryKey(s),
+            },
+            progress,
+        ) {
+            return Ok(res);
+        }
+        return crate::sealed::unlock_sealed_path(vault_path, dest_dir, secret, progress);
     }
     if crate::inplace_full::is_full_in_place_footer(vault_path) {
         return crate::inplace_full::unlock_file_in_place(
@@ -309,7 +356,7 @@ pub fn unlock_vault_with_options(
             dest_dir,
             secret,
             remove_vault,
-            None,
+            progress,
         );
     }
 
@@ -383,10 +430,12 @@ pub fn unlock_vault_with_options(
                 header.stream_nonce_prefix,
                 header.chunk_size as usize,
             );
-            archive::unpack_archive(&mut dec, dest_dir).map_err(|e| match e {
-                VaultError::Io(io_err) => dec.take_error(io_err),
-                other => other,
-            })?;
+            archive::unpack_archive_with_progress(&mut dec, dest_dir, progress).map_err(
+                |e| match e {
+                    VaultError::Io(io_err) => dec.take_error(io_err),
+                    other => other,
+                },
+            )?;
             drop(dec);
             if remove_vault {
                 fs::remove_file(vault_path)?;
@@ -564,6 +613,14 @@ fn read_any_header(path: &Path) -> VaultResult<(PublicHeader, Vec<u8>)> {
     if crate::inplace_full::is_full_in_place_footer(path) {
         let (header, _, _) = crate::inplace_full::read_full_footer(path)?;
         return Ok((header, Vec::new()));
+    }
+    if crate::shield::is_shield_footer(path) {
+        let (header, _) = crate::shield::read_shield_footer(path)?;
+        return Ok((header, Vec::new()));
+    }
+    if crate::shield::is_locked_folder(path) {
+        let mut reader = BufReader::new(File::open(crate::shield::folder_meta_path(path))?);
+        return read_header(&mut reader);
     }
     let mut reader = BufReader::new(File::open(path)?);
     read_header(&mut reader)

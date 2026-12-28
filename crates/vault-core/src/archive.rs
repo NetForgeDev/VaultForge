@@ -1,8 +1,11 @@
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{VaultError, VaultResult};
+use std::sync::atomic::Ordering;
+
+use crate::sealed::ProgressTracker;
 
 const ENTRY_END: u8 = 0;
 const ENTRY_DIR: u8 = 1;
@@ -11,14 +14,35 @@ const COPY_BUF_SIZE: usize = 64 * 1024;
 const MAX_PATH_BYTES: usize = 4096;
 
 pub fn pack_paths<W: Write>(roots: &[&Path], writer: &mut W) -> VaultResult<u64> {
+    pack_paths_with_progress(roots, writer, None)
+}
+
+pub fn pack_paths_with_progress<W: Write>(
+    roots: &[&Path],
+    writer: &mut W,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<u64> {
     if roots.is_empty() {
         return Err(VaultError::InvalidPath(
             "no input paths provided".to_owned(),
         ));
     }
 
+    if let Some(p) = progress {
+        let estimated = roots
+            .iter()
+            .map(|r| measure_bytes(r))
+            .fold(0u64, u64::saturating_add);
+        p.files_total.store(1, Ordering::Relaxed);
+        p.bytes_total.store(estimated, Ordering::Relaxed);
+    }
+
+    let mut buf = vec![0u8; COPY_BUF_SIZE];
     let mut total_bytes = 0u64;
     for root in roots {
+        if progress.is_some_and(ProgressTracker::wait_while_paused) {
+            return Err(VaultError::Cancelled);
+        }
         let name = root
             .file_name()
             .and_then(|n| n.to_str())
@@ -32,9 +56,11 @@ pub fn pack_paths<W: Write>(roots: &[&Path], writer: &mut W) -> VaultResult<u64>
         }
 
         if meta.is_dir() {
-            total_bytes = total_bytes.saturating_add(write_dir_recursive(root, name, writer)?);
+            total_bytes = total_bytes
+                .saturating_add(write_dir_recursive(root, name, writer, &mut buf, progress)?);
         } else if meta.is_file() {
-            total_bytes = total_bytes.saturating_add(write_file_entry(root, name, writer)?);
+            total_bytes = total_bytes
+                .saturating_add(write_file_entry(root, name, writer, &mut buf, progress)?);
         }
     }
 
@@ -43,35 +69,73 @@ pub fn pack_paths<W: Write>(roots: &[&Path], writer: &mut W) -> VaultResult<u64>
 }
 
 pub fn unpack_archive<R: Read>(reader: &mut R, dest_dir: &Path) -> VaultResult<()> {
-    fs::create_dir_all(dest_dir)?;
-    let mut buf = vec![0u8; COPY_BUF_SIZE];
-
-    loop {
-        let mut kind = [0u8; 1];
-        reader.read_exact(&mut kind)?;
-        match kind[0] {
-            ENTRY_END => return Ok(()),
-            ENTRY_DIR => {
-                let rel = read_safe_rel_path(reader)?;
-                fs::create_dir_all(dest_dir.join(rel))?;
-            }
-            ENTRY_FILE => {
-                let rel = read_safe_rel_path(reader)?;
-                let target = dest_dir.join(rel);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let len = read_u64(reader)?;
-                let mut file = File::create(target)?;
-                copy_exact(reader, &mut file, len, &mut buf)?;
-                file.sync_all()?;
-            }
-            _ => return Err(VaultError::InvalidFormat),
-        }
-    }
+    unpack_archive_with_progress(reader, dest_dir, None)
 }
 
-fn write_dir_recursive<W: Write>(dir: &Path, rel: &str, writer: &mut W) -> VaultResult<u64> {
+pub fn unpack_archive_with_progress<R: Read>(
+    reader: &mut R,
+    dest_dir: &Path,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<()> {
+    fs::create_dir_all(dest_dir)?;
+    let mut buf = vec![0u8; COPY_BUF_SIZE];
+    let mut created_roots: Vec<PathBuf> = Vec::new();
+
+    let res = (|| -> VaultResult<()> {
+        loop {
+            if progress.is_some_and(ProgressTracker::wait_while_paused) {
+                return Err(VaultError::Cancelled);
+            }
+            let mut kind = [0u8; 1];
+            reader.read_exact(&mut kind)?;
+            match kind[0] {
+                ENTRY_END => return Ok(()),
+                ENTRY_DIR => {
+                    let rel = read_safe_rel_path(reader)?;
+                    let full = dest_dir.join(&rel);
+                    if rel.components().count() == 1 && !full.exists() {
+                        created_roots.push(full.clone());
+                    }
+                    fs::create_dir_all(full)?;
+                }
+                ENTRY_FILE => {
+                    let rel = read_safe_rel_path(reader)?;
+                    let target = dest_dir.join(&rel);
+                    if rel.components().count() == 1 && !target.exists() {
+                        created_roots.push(target.clone());
+                    }
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let len = read_u64(reader)?;
+                    let mut file = File::create(&target)?;
+                    copy_exact_with_progress(reader, &mut file, len, &mut buf, progress)?;
+                    file.sync_all()?;
+                }
+                _ => return Err(VaultError::InvalidFormat),
+            }
+        }
+    })();
+
+    if matches!(res, Err(VaultError::Cancelled)) {
+        for p in created_roots {
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(p);
+            } else {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    res
+}
+
+fn write_dir_recursive<W: Write>(
+    dir: &Path,
+    rel: &str,
+    writer: &mut W,
+    buf: &mut [u8],
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<u64> {
     write_entry_header(writer, ENTRY_DIR, rel)?;
     let mut total = 0u64;
 
@@ -79,6 +143,9 @@ fn write_dir_recursive<W: Write>(dir: &Path, rel: &str, writer: &mut W) -> Vault
     entries.sort_by_key(|e| e.file_name());
 
     for entry in entries {
+        if progress.is_some_and(ProgressTracker::wait_while_paused) {
+            return Err(VaultError::Cancelled);
+        }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
@@ -91,27 +158,97 @@ fn write_dir_recursive<W: Write>(dir: &Path, rel: &str, writer: &mut W) -> Vault
         let child_rel = format!("{rel}/{name}");
 
         if meta.is_dir() {
-            total = total.saturating_add(write_dir_recursive(&path, &child_rel, writer)?);
+            total = total.saturating_add(write_dir_recursive(
+                &path, &child_rel, writer, buf, progress,
+            )?);
         } else if meta.is_file() {
-            total = total.saturating_add(write_file_entry(&path, &child_rel, writer)?);
+            total =
+                total.saturating_add(write_file_entry(&path, &child_rel, writer, buf, progress)?);
         }
     }
 
     Ok(total)
 }
 
-fn write_file_entry<W: Write>(path: &Path, rel: &str, writer: &mut W) -> VaultResult<u64> {
+fn write_file_entry<W: Write>(
+    path: &Path,
+    rel: &str,
+    writer: &mut W,
+    buf: &mut [u8],
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<u64> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     write_entry_header(writer, ENTRY_FILE, rel)?;
     writer.write_all(&len.to_le_bytes())?;
 
     let mut reader = BufReader::new(file);
-    let copied = io::copy(&mut reader, writer)?;
+    let mut copied = 0u64;
+    loop {
+        if progress.is_some_and(ProgressTracker::wait_while_paused) {
+            return Err(VaultError::Cancelled);
+        }
+        let n = reader.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+        copied += n as u64;
+        if let Some(p) = progress {
+            p.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
     if copied != len {
         return Err(VaultError::InvalidFormat);
     }
     Ok(len)
+}
+
+fn measure_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| measure_bytes(&e.path()))
+        .fold(0u64, u64::saturating_add)
+}
+
+fn copy_exact_with_progress<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    mut remaining: u64,
+    buf: &mut [u8],
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<()> {
+    while remaining > 0 {
+        if progress.is_some_and(ProgressTracker::wait_while_paused) {
+            return Err(VaultError::Cancelled);
+        }
+        let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let read = reader.read(&mut buf[..want])?;
+        if read == 0 {
+            return Err(VaultError::InvalidFormat);
+        }
+        writer.write_all(&buf[..read])?;
+        remaining -= read as u64;
+        if let Some(p) = progress {
+            p.bytes_done.fetch_add(read as u64, Ordering::Relaxed);
+        }
+    }
+    Ok(())
 }
 
 fn write_entry_header<W: Write>(writer: &mut W, kind: u8, rel: &str) -> VaultResult<()> {
@@ -151,24 +288,6 @@ fn read_safe_rel_path<R: Read>(reader: &mut R) -> VaultResult<PathBuf> {
         return Err(VaultError::InvalidFormat);
     }
     Ok(safe)
-}
-
-fn copy_exact<R: Read, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    mut remaining: u64,
-    buf: &mut [u8],
-) -> VaultResult<()> {
-    while remaining > 0 {
-        let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
-        let read = reader.read(&mut buf[..want])?;
-        if read == 0 {
-            return Err(VaultError::InvalidFormat);
-        }
-        writer.write_all(&buf[..read])?;
-        remaining -= read as u64;
-    }
-    Ok(())
 }
 
 fn read_u32<R: Read>(reader: &mut R) -> VaultResult<u32> {

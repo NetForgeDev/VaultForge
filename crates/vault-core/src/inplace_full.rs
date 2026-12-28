@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::atomic::Ordering;
 
 use zeroize::Zeroizing;
@@ -10,15 +10,14 @@ use crate::engine::{LockOptions, LockResult, UnlockResult, UnlockSecret};
 use crate::error::{VaultError, VaultResult};
 use crate::format::{
     FULL_FOOTER_MAGIC, FULL_FOOTER_TRAILER_LEN, ItemKind, LockMode, MAGIC, PublicHeader,
-    SecretMetadata, has_full_footer_magic, read_header, write_header,
+    SecretMetadata, has_full_footer_magic, read_header,
 };
 use crate::header_ops::{
     HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
 };
 use crate::sealed::ProgressTracker;
 
-const TAG_LEN: usize = 16;
-const JOURNAL_MAGIC: [u8; 8] = *b"VFGJRN1\0";
+pub(crate) const TAG_LEN: usize = 16;
 
 pub fn is_full_in_place_footer(path: &Path) -> bool {
     let Ok(mut file) = File::open(path) else {
@@ -80,81 +79,16 @@ pub fn lock_file_in_place(
         p.bytes_total.store(payload_size, Ordering::Relaxed);
     }
 
-    let journal_path = journal_sibling_path(source);
-    let mut file = fs::OpenOptions::new().read(true).write(true).open(source)?;
-    let mut tags = Vec::with_capacity((num_chunks as usize) * TAG_LEN);
-    let mut buf = vec![0u8; chunk_size];
-
-    for idx in 0..num_chunks {
-        if progress.is_some_and(ProgressTracker::is_cancelled) {
-            rollback_encrypted(
-                &mut file,
-                &dek,
-                &header.stream_nonce_prefix,
-                chunk_size,
-                payload_size,
-                &tags,
-            );
-            let _ = fs::remove_file(&journal_path);
-            return Err(VaultError::Cancelled);
-        }
-
-        let offset = (idx as u64) * (chunk_size as u64);
-        let len = (payload_size - offset).min(chunk_size as u64) as usize;
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(&mut buf[..len])?;
-
-        let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, idx);
-        let sealed = encrypt_bytes(&dek, &nonce, &buf[..len], &chunk_aad(idx, payload_size))?;
-        if sealed.len() != len + TAG_LEN {
-            rollback_encrypted(
-                &mut file,
-                &dek,
-                &header.stream_nonce_prefix,
-                chunk_size,
-                payload_size,
-                &tags,
-            );
-            let _ = fs::remove_file(&journal_path);
-            return Err(VaultError::InvalidFormat);
-        }
-
-        file.seek(SeekFrom::Start(offset))?;
-        file.write_all(&sealed[..len])?;
-        tags.extend_from_slice(&sealed[len..]);
-
-        // Persist lightweight progress marker so interrupted locks remain diagnosable.
-        if idx % 16 == 0 || idx + 1 == num_chunks {
-            let _ = write_journal(&journal_path, idx + 1, payload_size);
-        }
-        if let Some(p) = progress {
-            p.bytes_done.fetch_add(len as u64, Ordering::Relaxed);
-        }
-    }
-
-    let mut footer = Vec::with_capacity(512 + tags.len());
-    write_header(&mut footer, &header)?;
-    footer.extend_from_slice(&tags);
-    let footer_len = u32::try_from(footer.len()).map_err(|_| VaultError::InvalidFormat)?;
-    footer.extend_from_slice(&footer_len.to_le_bytes());
-    footer.extend_from_slice(&FULL_FOOTER_MAGIC);
-
-    file.seek(SeekFrom::End(0))?;
-    file.write_all(&footer)?;
-    file.flush()?;
-    file.sync_all()?;
-    drop(file);
-    let _ = fs::remove_file(&journal_path);
-
-    if let Some(p) = progress {
-        p.files_done.store(1, Ordering::Relaxed);
-    }
-    if source != vault_path {
-        fs::rename(source, vault_path)?;
-    }
-    Ok(LockResult {
-        vault_path: vault_path.to_path_buf(),
+    crate::resume::run_new_in_place_lock(crate::resume::NewInPlaceLock {
+        source,
+        vault_path,
+        header: &header,
+        dek: &dek,
+        payload_size,
+        chunk_size,
+        num_chunks,
         recovery_key,
+        progress,
     })
 }
 
@@ -316,7 +250,7 @@ pub fn read_full_footer(path: &Path) -> VaultResult<(PublicHeader, Vec<u8>, u64)
     Ok((header, tags, payload_size))
 }
 
-fn rollback_encrypted(
+pub(crate) fn rollback_encrypted(
     file: &mut File,
     dek: &[u8; KEY_LEN],
     prefix: &[u8; 8],
@@ -376,24 +310,7 @@ fn rollback_decrypted(
     let _ = file.flush();
 }
 
-fn write_journal(path: &Path, next_chunk: u32, payload_size: u64) -> VaultResult<()> {
-    let mut data = Vec::with_capacity(20);
-    data.extend_from_slice(&JOURNAL_MAGIC);
-    data.extend_from_slice(&next_chunk.to_le_bytes());
-    data.extend_from_slice(&payload_size.to_le_bytes());
-    let mut f = File::create(path)?;
-    f.write_all(&data)?;
-    f.flush()?;
-    Ok(())
-}
-
-fn journal_sibling_path(source: &Path) -> PathBuf {
-    let mut name = source.file_name().unwrap_or_default().to_os_string();
-    name.push(".vfg-journal");
-    source.with_file_name(name)
-}
-
-fn build_header(
+pub(crate) fn build_header(
     dek: &[u8; KEY_LEN],
     original_name: String,
     payload_size: u64,
@@ -419,7 +336,7 @@ fn build_header(
     seal_public_header(dek, spec, &meta, meta_aad)
 }
 
-fn unlock_dek(
+pub(crate) fn unlock_dek(
     header: &PublicHeader,
     secret: UnlockSecret<'_>,
 ) -> VaultResult<Zeroizing<[u8; KEY_LEN]>> {
@@ -441,7 +358,7 @@ fn meta_aad(header: &PublicHeader) -> Vec<u8> {
     aad
 }
 
-fn chunk_aad(index: u32, payload_size: u64) -> [u8; 12] {
+pub(crate) fn chunk_aad(index: u32, payload_size: u64) -> [u8; 12] {
     let mut aad = [0u8; 12];
     aad[..4].copy_from_slice(&index.to_le_bytes());
     aad[4..].copy_from_slice(&payload_size.to_le_bytes());
@@ -461,6 +378,7 @@ fn sanitize_file_name(name: &str) -> VaultResult<&str> {
 mod tests {
     use super::*;
     use crate::format::KdfParams;
+    use std::path::PathBuf;
 
     fn test_opts(password: &str) -> LockOptions<'_> {
         LockOptions {

@@ -23,6 +23,10 @@ pub struct PendingRecordData {
     pub obfuscate_name: bool,
     pub create_recovery: bool,
     pub recovery_key: Option<String>,
+    #[serde(default)]
+    pub delete_protected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_path: Option<PathBuf>,
 }
 
 impl PendingRecordData {
@@ -39,6 +43,8 @@ impl PendingRecordData {
             obfuscate_name: rec.obfuscate_name,
             create_recovery: rec.create_recovery,
             recovery_key: recovery_key.map(|k| k.to_string()),
+            delete_protected: rec.delete_protected,
+            resume_path: rec.resume_path.clone(),
         }
     }
 
@@ -54,6 +60,8 @@ impl PendingRecordData {
             hide_mode: self.hide_mode,
             obfuscate_name: self.obfuscate_name,
             create_recovery: self.create_recovery,
+            delete_protected: self.delete_protected,
+            resume_path: self.resume_path,
         };
         (rec, self.recovery_key.map(Zeroizing::new))
     }

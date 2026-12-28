@@ -12,7 +12,7 @@ use slint::{
 use vault_core::{LockMode, ProgressTracker};
 use vault_db::{HideMode, ItemState};
 
-use crate::app_state::AppController;
+use crate::app_state::{AppController, UnlockActionMode};
 use crate::ui::{MainWindow, ProfileRow, RecordRow};
 use crate::updater;
 
@@ -50,6 +50,37 @@ pub(crate) fn open_unlock_view(
 ) {
     state.borrow_mut().pending_unlock_path = Some(path);
     state.borrow_mut().pending_lock_paths.clear();
+    state.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
+    state.borrow_mut().pending_paused_record_id = None;
+    window.set_unlock_action_label("Unlock Now".into());
+    window.set_recovery_key_output("".into());
+    window.set_password_input("".into());
+    window.set_view_mode("unlock".into());
+    set_status(window, timer, "", false);
+    refresh_ui(window, &state.borrow());
+    resize_and_center(window, &state.borrow(), "unlock");
+    focus_password_soon(window);
+}
+
+pub(crate) fn open_paused_action_view(
+    window: &MainWindow,
+    state: &Rc<RefCell<AppController>>,
+    timer: &Timer,
+    record_id: String,
+    mode: UnlockActionMode,
+) {
+    {
+        let mut ctrl = state.borrow_mut();
+        ctrl.pending_paused_record_id = Some(record_id);
+        ctrl.pending_lock_paths.clear();
+        ctrl.pending_unlock_path = None;
+        ctrl.unlock_action_mode = mode;
+    }
+    window.set_unlock_action_label(match mode {
+        UnlockActionMode::Resume => "Resume Lock".into(),
+        UnlockActionMode::Rollback => "Rollback & Restore".into(),
+        UnlockActionMode::Unlock => "Unlock Now".into(),
+    });
     window.set_recovery_key_output("".into());
     window.set_password_input("".into());
     window.set_view_mode("unlock".into());
@@ -76,6 +107,7 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
     }
 
     window.set_is_busy(true);
+    window.set_is_paused(false);
     window.set_progress_value(0.0);
     window.set_progress_label(initial_label.into());
     set_status(window, &ctx.status_timer, "", false);
@@ -108,6 +140,7 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
             return;
         };
         win.set_is_busy(false);
+        win.set_is_paused(false);
         win.set_progress_value(0.0);
         win.set_progress_label("".into());
         if let Some(cb) = on_done.take() {
@@ -158,6 +191,16 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
         window.set_target_summary(summary.into());
     } else if let Some(path) = &ctrl.pending_unlock_path {
         window.set_target_summary(format!("Container: {}", path.display()).into());
+    } else if let Some(id) = &ctrl.pending_paused_record_id
+        && let Some(store) = ctrl.store.as_ref()
+        && let Some(rec) = store.records().iter().find(|r| &r.id == id)
+    {
+        let verb = if ctrl.unlock_action_mode == UnlockActionMode::Rollback {
+            "Rollback"
+        } else {
+            "Resume"
+        };
+        window.set_target_summary(format!("{verb}: {}", rec.original_path.display()).into());
     }
 
     let settings = ctrl
@@ -178,6 +221,8 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     );
     window.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
     window.set_obfuscate_names(settings.obfuscate_vault_names);
+    window.set_default_delete_protection(settings.default_delete_protection);
+    window.set_delete_protected(settings.default_delete_protection);
     window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
     window.set_check_updates_startup(settings.check_updates_on_startup);
     window.set_auto_close_after_action(settings.auto_close_after_action);
@@ -191,6 +236,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
             window.set_obfuscate_names(defaults.obfuscate_name);
             window.set_create_recovery(defaults.create_recovery);
+            window.set_delete_protected(defaults.delete_protected);
             apply_auto_lock_to_ui(window, defaults.auto_lock_secs);
         } else {
             window.set_selected_profile_index(0);
@@ -249,7 +295,14 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
         .records()
         .iter()
         .filter_map(|r| {
-            let status = AppController::record_status(r);
+            let status_owned = if r.state == ItemState::Paused
+                && let Some(rp) = &r.resume_path
+                && let Ok(summary) = vault_core::inspect_resume(rp)
+            {
+                format!("Paused ({:.0}%)", summary.percent())
+            } else {
+                AppController::record_status(r).to_owned()
+            };
             let meta = format!(
                 "{:?} | {:?} | {}",
                 r.item_kind,
@@ -259,7 +312,7 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
             if !item_q.is_empty()
                 && !r.display_name.to_ascii_lowercase().contains(&item_q)
                 && !meta.to_ascii_lowercase().contains(&item_q)
-                && !status.to_ascii_lowercase().contains(&item_q)
+                && !status_owned.to_ascii_lowercase().contains(&item_q)
             {
                 return None;
             }
@@ -267,9 +320,10 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                 id: r.id.as_str().into(),
                 name: r.display_name.as_str().into(),
                 meta: meta.into(),
-                status: status.into(),
+                status: status_owned.into(),
                 is_locked: r.state == ItemState::Locked,
                 has_recovery: AppController::record_has_recovery_key(&r.id),
+                is_paused_row: r.state == ItemState::Paused,
             })
         })
         .collect();

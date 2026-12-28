@@ -24,6 +24,8 @@ pub struct ItemLockPreset {
     pub obfuscate_name: bool,
     pub create_recovery: bool,
     pub auto_lock_secs: Option<u64>,
+    #[serde(default)]
+    pub delete_protected: bool,
 }
 
 /// Non-sensitive settings and SHA-256-keyed per-item defaults so right-click locking works
@@ -74,6 +76,7 @@ impl PublicPresets {
                 obfuscate_name: rec.obfuscate_name,
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
+                delete_protected: rec.delete_protected,
             };
             self.item_defaults_by_hash
                 .insert(hash_path(&rec.original_path), preset.clone());

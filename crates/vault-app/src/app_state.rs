@@ -2,12 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use vault_core::crypto::random_bytes;
-use vault_core::engine::unlock_vault_with_options;
 use vault_core::format::VAULT_EXTENSION;
 use vault_core::{
     ItemKind, KdfParams, LockMode, LockOptions, ProgressTracker, SealedLockOutput, UnlockSecret,
-    is_drive_root, is_sealed_stub, is_vault_file, lock_bundle, lock_drive_root, lock_path,
-    lock_sealed_path, peek_sealed_storage_dir, unlock_sealed_path,
+    is_drive_root, is_locked_folder, is_sealed_stub, is_shield_footer, is_vault_file,
+    lock_bundle_with_progress, lock_drive_in_place, lock_folder_in_place, lock_path,
+    lock_sealed_path, lock_shield_file_in_place, peek_in_place_drive_subdirs,
+    peek_sealed_storage_dir, unlock_drive_in_place, unlock_folder_in_place, unlock_sealed_path,
+    unlock_vault_with_progress,
 };
 use vault_db::{
     HideMode, ItemAvailability, ItemState, NewProfile, NewRecord, PasswordProfile, VaultRecord,
@@ -34,6 +36,7 @@ pub struct LockRequest<'a> {
     pub hide_mode: HideMode,
     pub obfuscate_name: bool,
     pub auto_lock_secs: Option<u64>,
+    pub delete_protected: bool,
 }
 
 pub struct LockJob {
@@ -49,6 +52,7 @@ pub struct LockJob {
     pub obfuscate_name: bool,
     pub quick_header_bytes: u64,
     pub progress: Arc<ProgressTracker>,
+    pub delete_protected: bool,
 }
 
 pub struct LockJobOutcome {
@@ -56,6 +60,7 @@ pub struct LockJobOutcome {
     pub recovery_key: Option<Zeroizing<String>>,
     pub new_records: Vec<(NewRecord, Option<Zeroizing<String>>)>,
     pub first_vault_path: Option<PathBuf>,
+    pub is_paused: bool,
 }
 
 pub struct UnlockJob {
@@ -77,6 +82,32 @@ pub struct UnlockJobOutcome {
     pub lock_mode: LockMode,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnlockActionMode {
+    #[default]
+    Unlock,
+    Resume,
+    Rollback,
+}
+
+pub struct ResumeJob {
+    pub source_path: PathBuf,
+    pub resume_path: PathBuf,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+    pub hide_mode: HideMode,
+    pub delete_protected: bool,
+    pub progress: Arc<ProgressTracker>,
+}
+
+pub struct RollbackJob {
+    pub record_id: String,
+    pub source_path: PathBuf,
+    pub resume_path: PathBuf,
+    pub secret: Zeroizing<String>,
+    pub use_recovery: bool,
+}
+
 pub struct SettingsUpdate<'a> {
     pub auto_lock: bool,
     pub timeout_text: &'a str,
@@ -86,6 +117,7 @@ pub struct SettingsUpdate<'a> {
     pub quick_header_mb_text: &'a str,
     pub check_updates: bool,
     pub auto_close: bool,
+    pub delete_protection: bool,
 }
 
 pub struct LastLockDefaults {
@@ -95,6 +127,7 @@ pub struct LastLockDefaults {
     pub obfuscate_name: bool,
     pub create_recovery: bool,
     pub auto_lock_secs: Option<u64>,
+    pub delete_protected: bool,
 }
 
 struct ResolvedLockSecret {
@@ -110,6 +143,8 @@ pub struct AppController {
     pub pending_lock_paths: Vec<PathBuf>,
     pub pending_unlock_path: Option<PathBuf>,
     pub presets: PublicPresets,
+    pub unlock_action_mode: UnlockActionMode,
+    pub pending_paused_record_id: Option<String>,
 }
 
 impl AppController {
@@ -134,6 +169,8 @@ impl AppController {
             pending_lock_paths: Vec::new(),
             pending_unlock_path: None,
             presets,
+            unlock_action_mode: UnlockActionMode::Unlock,
+            pending_paused_record_id: None,
         };
         ctrl.flush_pending_sync();
         Ok(ctrl)
@@ -149,6 +186,7 @@ impl AppController {
         self.store = Some(store);
         self.sync_presets();
         self.flush_pending_sync();
+        self.scan_interrupted_journals();
         Ok(())
     }
 
@@ -207,7 +245,11 @@ impl AppController {
             match event {
                 PendingSyncEvent::Locked(data) => {
                     let (rec, recovery_key) = data.into_parts();
+                    let paused_rp = rec.resume_path.clone();
                     if let Ok(id) = store.upsert_record(rec) {
+                        if let Some(rp) = paused_rp {
+                            let _ = store.set_record_paused(&id, rp);
+                        }
                         match recovery_key {
                             Some(key) => {
                                 let _ = store_recovery_key(&id, key.as_str());
@@ -246,6 +288,8 @@ impl AppController {
                                 hide_mode: HideMode::None,
                                 obfuscate_name: false,
                                 create_recovery: true,
+                                delete_protected: false,
+                                resume_path: None,
                             })
                             .ok()
                     };
@@ -260,6 +304,30 @@ impl AppController {
         self.sync_presets();
     }
 
+    /// Promotes any tracked record whose sibling `.vfg-resume` exists on disk (e.g. after power loss).
+    pub fn scan_interrupted_journals(&mut self) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        let mut updates = Vec::new();
+        for rec in store.records() {
+            if rec.state != ItemState::Paused {
+                let candidate = vault_core::resume_sibling_path(&rec.original_path);
+                if candidate.exists() && vault_core::inspect_resume(&candidate).is_ok() {
+                    updates.push((rec.id.clone(), candidate));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for (id, rp) in updates {
+            let _ = store.set_record_paused(&id, rp);
+        }
+        let _ = store.save();
+        self.sync_presets();
+    }
+
     pub fn prepare_lock_job(&self, req: &LockRequest<'_>) -> Result<LockJob, String> {
         if self.pending_lock_paths.is_empty() {
             return Err("No items selected to lock.".to_owned());
@@ -269,7 +337,7 @@ impl AppController {
         let mut unlocked_paths = Vec::new();
         let mut skipped = 0usize;
         for p in &self.pending_lock_paths {
-            if p.is_file() && is_vault_file(p) {
+            if is_vault_file(p) {
                 skipped += 1;
             } else {
                 unlocked_paths.push(p.clone());
@@ -304,6 +372,7 @@ impl AppController {
             obfuscate_name: req.obfuscate_name,
             quick_header_bytes: quick_mb * 1024 * 1024,
             progress: ProgressTracker::new(),
+            delete_protected: req.delete_protected,
         })
     }
 
@@ -318,12 +387,18 @@ impl AppController {
                 obfuscate_name: rec.obfuscate_name,
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
+                delete_protected: rec.delete_protected,
             };
             self.presets
                 .record_item_preset(&rec.original_path, &rec.vault_path, preset, &dir);
+            let paused_rp = rec.resume_path.clone();
             if let Some(store) = self.store.as_mut() {
                 if let Ok(id) = store.upsert_record(rec) {
-                    crate::relock::cancel_relock(&self.db_path, &id);
+                    if let Some(rp) = paused_rp {
+                        let _ = store.set_record_paused(&id, rp);
+                    } else {
+                        crate::relock::cancel_relock(&self.db_path, &id);
+                    }
                     match recovery_key {
                         Some(key) => {
                             let _ = store_recovery_key(&id, key.as_str());
@@ -368,7 +443,7 @@ impl AppController {
     }
 
     pub fn commit_unlock_outcome(&mut self, outcome: &UnlockJobOutcome) {
-        let mut relock_info: Option<(String, LockMode, HideMode, bool, bool)> = None;
+        let mut relock_info: Option<(String, LockMode, HideMode, bool, bool, bool)> = None;
         if let Some(store) = self.store.as_mut() {
             let found = store
                 .records()
@@ -381,13 +456,23 @@ impl AppController {
                         r.hide_mode,
                         r.obfuscate_name,
                         r.create_recovery,
+                        r.delete_protected,
                     )
                 });
-            if let Some((id, mode, hide_mode, obfuscate_name, create_recovery)) = found {
+            if let Some((id, mode, hide_mode, obfuscate_name, create_recovery, delete_protected)) =
+                found
+            {
                 let _ = store.set_record_auto_lock(&id, outcome.auto_lock_secs);
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
-                relock_info = Some((id, mode, hide_mode, obfuscate_name, create_recovery));
+                relock_info = Some((
+                    id,
+                    mode,
+                    hide_mode,
+                    obfuscate_name,
+                    create_recovery,
+                    delete_protected,
+                ));
             } else if let Ok(id) = store.upsert_record(NewRecord {
                 display_name: outcome.display_name.clone(),
                 item_kind: outcome.item_kind,
@@ -399,10 +484,12 @@ impl AppController {
                 hide_mode: HideMode::None,
                 obfuscate_name: false,
                 create_recovery: true,
+                delete_protected: false,
+                resume_path: None,
             }) {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = store.save();
-                relock_info = Some((id, outcome.lock_mode, HideMode::None, false, true));
+                relock_info = Some((id, outcome.lock_mode, HideMode::None, false, true, false));
             }
         } else {
             enqueue_event(
@@ -425,6 +512,7 @@ impl AppController {
                     preset.hide_mode,
                     preset.obfuscate_name,
                     preset.create_recovery,
+                    preset.delete_protected,
                 ));
             }
         }
@@ -443,7 +531,9 @@ impl AppController {
             None => None,
         };
 
-        if let Some((id, mode, hide_mode, obfuscate_name, create_recovery)) = relock_info {
+        if let Some((id, mode, hide_mode, obfuscate_name, create_recovery, delete_protected)) =
+            relock_info
+        {
             if let Some(timeout_secs) = effective_timeout
                 && let Some(pw) = &outcome.relock_password
             {
@@ -459,6 +549,7 @@ impl AppController {
                     quick_header_bytes: quick_mb * 1024 * 1024,
                     password: pw.to_string(),
                     timeout_secs,
+                    delete_protected,
                 };
                 crate::relock::schedule_relock(&self.db_path, &spec);
             } else {
@@ -467,7 +558,6 @@ impl AppController {
         } else if let Some(timeout_secs) = effective_timeout
             && let Some(pw) = &outcome.relock_password
         {
-            // Support per-item Auto-Lock even for untracked .vfg files unlocked via double-click.
             let id = format!("ad-hoc-{:016x}", simple_path_hash(&outcome.restored_path));
             let quick_mb = settings.quick_header_mb.clamp(1, 64);
             let spec = crate::relock::RelockSpec {
@@ -481,6 +571,7 @@ impl AppController {
                 quick_header_bytes: quick_mb * 1024 * 1024,
                 password: pw.to_string(),
                 timeout_secs,
+                delete_protected: settings.default_delete_protection,
             };
             crate::relock::schedule_relock(&self.db_path, &spec);
         }
@@ -584,7 +675,7 @@ impl AppController {
             .ok_or("Record not found.")?;
         let path = match rec.state {
             ItemState::Locked => &rec.vault_path,
-            ItemState::Unlocked => &rec.original_path,
+            ItemState::Unlocked | ItemState::Paused => &rec.original_path,
         };
         self.platform
             .reveal_in_file_manager(path)
@@ -614,6 +705,7 @@ impl AppController {
         s.quick_header_mb = quick_mb;
         s.check_updates_on_startup = update.check_updates;
         s.auto_close_after_action = update.auto_close;
+        s.default_delete_protection = update.delete_protection;
         store.save().map_err(|e| e.to_string())?;
 
         if let Ok(exe) = std::env::current_exe() {
@@ -736,10 +828,84 @@ impl AppController {
     pub fn record_status(rec: &VaultRecord) -> &'static str {
         if rec.check_availability() == ItemAvailability::Missing {
             "Missing"
+        } else if rec.state == ItemState::Paused {
+            "Paused"
         } else if rec.state == ItemState::Locked {
             "Locked"
         } else {
             "Unlocked"
+        }
+    }
+
+    pub fn prepare_resume_job(
+        &self,
+        secret_text: &str,
+        use_recovery: bool,
+    ) -> Result<ResumeJob, String> {
+        if secret_text.is_empty() {
+            return Err("Password or Recovery Key cannot be empty.".to_owned());
+        }
+        let id = self
+            .pending_paused_record_id
+            .as_deref()
+            .ok_or_else(|| "No paused item selected.".to_owned())?;
+        let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
+        let rec = store
+            .records()
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("Paused record not found.")?;
+        let resume_path = rec
+            .resume_path
+            .clone()
+            .unwrap_or_else(|| vault_core::resume_sibling_path(&rec.original_path));
+        Ok(ResumeJob {
+            source_path: rec.original_path.clone(),
+            resume_path,
+            secret: Zeroizing::new(secret_text.to_owned()),
+            use_recovery,
+            hide_mode: rec.hide_mode,
+            delete_protected: rec.delete_protected,
+            progress: ProgressTracker::new(),
+        })
+    }
+
+    pub fn prepare_rollback_job(
+        &self,
+        secret_text: &str,
+        use_recovery: bool,
+    ) -> Result<RollbackJob, String> {
+        if secret_text.is_empty() {
+            return Err("Password or Recovery Key cannot be empty.".to_owned());
+        }
+        let id = self
+            .pending_paused_record_id
+            .as_deref()
+            .ok_or_else(|| "No paused item selected.".to_owned())?;
+        let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
+        let rec = store
+            .records()
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("Paused record not found.")?;
+        let resume_path = rec
+            .resume_path
+            .clone()
+            .unwrap_or_else(|| vault_core::resume_sibling_path(&rec.original_path));
+        Ok(RollbackJob {
+            record_id: rec.id.clone(),
+            source_path: rec.original_path.clone(),
+            resume_path,
+            secret: Zeroizing::new(secret_text.to_owned()),
+            use_recovery,
+        })
+    }
+
+    pub fn commit_rollback_outcome(&mut self, record_id: &str) {
+        if let Some(store) = self.store.as_mut() {
+            let _ = store.set_record_state(record_id, ItemState::Unlocked);
+            let _ = store.save();
+            self.sync_presets();
         }
     }
 
@@ -780,6 +946,7 @@ impl AppController {
                 obfuscate_name: rec.obfuscate_name,
                 create_recovery: rec.create_recovery,
                 auto_lock_secs: rec.auto_lock_secs,
+                delete_protected: rec.delete_protected,
             });
         }
 
@@ -796,6 +963,7 @@ impl AppController {
             obfuscate_name: preset.obfuscate_name,
             create_recovery: preset.create_recovery,
             auto_lock_secs: preset.auto_lock_secs,
+            delete_protected: preset.delete_protected,
         })
     }
 
@@ -876,8 +1044,23 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         quick_header_bytes: job.quick_header_bytes,
     };
 
-    if job.paths.iter().any(|p| is_drive_root(p)) && job.mode == LockMode::FullStream {
-        return Err("Whole-drive locking requires Quick Vault or Shield Lock (Full AES needs 2x drive space).".to_owned());
+    if let Some(first) = job.paths.first() {
+        if job.delete_protected && cfg!(target_os = "windows") && !platform.supports_ntfs_acl(first)
+        {
+            return Err(
+                "Delete protection requires an NTFS drive (not supported on FAT32/exFAT)."
+                    .to_owned(),
+            );
+        }
+        if is_drive_root(first) && job.mode == LockMode::FullStream {
+            return Err("Whole-drive locking requires Quick Vault or Shield Lock (Full AES needs 2x drive space).".to_owned());
+        }
+        if job.mode == LockMode::ShieldAcl
+            && (is_drive_root(first) || (first.is_dir() && job.hide_mode != HideMode::Stealth))
+            && !platform.supports_ntfs_acl(first)
+        {
+            return Err("Shield Lock on folders/drives requires an NTFS drive (use Quick Vault or Full AES here).".to_owned());
+        }
     }
     if job.mode == LockMode::FullStream
         && (job.bundle_multi || job.paths.iter().any(|p| p.is_dir()))
@@ -912,9 +1095,18 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             chunk_size: vault_core::format::DEFAULT_CHUNK_SIZE,
             quick_header_bytes: job.quick_header_bytes,
         };
-        let res = lock_bundle(&refs, &vault_path, ItemKind::Bundle, &bundle_opts)
-            .map_err(|e| e.to_string())?;
+        let res = lock_bundle_with_progress(
+            &refs,
+            &vault_path,
+            ItemKind::Bundle,
+            &bundle_opts,
+            Some(&job.progress),
+        )
+        .map_err(|e| e.to_string())?;
         apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+        if job.delete_protected {
+            let _ = platform.set_delete_protected(&res.vault_path, true);
+        }
         let item_rk = res.recovery_key.clone();
         last_recovery = res.recovery_key;
         new_records.push((
@@ -929,6 +1121,8 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
                 hide_mode: job.hide_mode,
                 obfuscate_name: job.obfuscate_name,
                 create_recovery: job.create_recovery,
+                delete_protected: job.delete_protected,
+                resume_path: None,
             },
             item_rk,
         ));
@@ -938,6 +1132,7 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             recovery_key: last_recovery,
             new_records,
             first_vault_path,
+            is_paused: false,
         });
     }
 
@@ -978,27 +1173,109 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
             job.obfuscate_name,
         )?;
 
-        let res = if drive_mode {
-            let sealed = lock_drive_root(&src, &vault_path, &opts, Some(&job.progress))
-                .map_err(|e| e.to_string())?;
-            protect_sealed_output(platform.as_ref(), sealed)
-        } else if job.mode == LockMode::ShieldAcl || (job.mode == LockMode::QuickHeader && is_dir) {
+        let (res, record_vault_path) = if drive_mode {
+            let (lock_res, subdirs) =
+                lock_drive_in_place(&src, &vault_path, &opts, Some(&job.progress))
+                    .map_err(|e| e.to_string())?;
+            if platform.supports_ntfs_acl(&src) {
+                for sub in &subdirs {
+                    let _ = platform.set_folder_sealed_lock(sub, true);
+                }
+            }
+            let vp = lock_res.vault_path.clone();
+            (lock_res, vp)
+        } else if is_dir && job.hide_mode == HideMode::Stealth {
             let sealed = lock_sealed_path(&src, &vault_path, &opts, Some(&job.progress))
                 .map_err(|e| e.to_string())?;
-            protect_sealed_output(platform.as_ref(), sealed)
-        } else if job.mode == LockMode::FullStream && !is_dir {
-            vault_core::inplace_full::lock_file_in_place(
+            let lr = protect_sealed_output(platform.as_ref(), sealed);
+            let vp = lr.vault_path.clone();
+            (lr, vp)
+        } else if is_dir && matches!(job.mode, LockMode::ShieldAcl | LockMode::QuickHeader) {
+            let lock_res = lock_folder_in_place(&src, &opts, Some(&job.progress))
+                .map_err(|e| e.to_string())?;
+            if platform.supports_ntfs_acl(&src) {
+                platform
+                    .set_folder_sealed_lock(&src, true)
+                    .map_err(|e| e.to_string())?;
+            }
+            (lock_res, src.clone())
+        } else if is_dir {
+            let lock_res = lock_bundle_with_progress(
+                &[src.as_path()],
+                &vault_path,
+                ItemKind::Directory,
+                &opts,
+                Some(&job.progress),
+            )
+            .map_err(|e| e.to_string())?;
+            let vp = lock_res.vault_path.clone();
+            (lock_res, vp)
+        } else if job.mode == LockMode::ShieldAcl {
+            let lock_res =
+                lock_shield_file_in_place(&src, &vault_path, &opts).map_err(|e| e.to_string())?;
+            let vp = lock_res.vault_path.clone();
+            (lock_res, vp)
+        } else if job.mode == LockMode::FullStream {
+            match vault_core::inplace_full::lock_file_in_place(
                 &src,
                 &vault_path,
                 &opts,
                 Some(&job.progress),
-            )
-            .map_err(|e| e.to_string())?
+            ) {
+                Ok(lock_res) => {
+                    let vp = lock_res.vault_path.clone();
+                    (lock_res, vp)
+                }
+                Err(vault_core::VaultError::Paused {
+                    resume_path,
+                    completed_chunks,
+                    total_chunks,
+                }) => {
+                    let _ = platform.set_hidden_flags(&src, true, true);
+                    let _ = platform.set_hidden_flags(&resume_path, true, true);
+                    if job.delete_protected {
+                        let _ = platform.set_delete_protected(&src, true);
+                        let _ = platform.set_delete_protected(&resume_path, true);
+                    }
+                    new_records.push((
+                        NewRecord {
+                            display_name,
+                            item_kind: kind,
+                            lock_mode: job.mode,
+                            original_path: src,
+                            vault_path,
+                            profile_id: job.profile_id.clone(),
+                            auto_lock_secs: job.auto_lock_secs,
+                            hide_mode: job.hide_mode,
+                            obfuscate_name: job.obfuscate_name,
+                            create_recovery: job.create_recovery,
+                            delete_protected: job.delete_protected,
+                            resume_path: Some(resume_path),
+                        },
+                        None,
+                    ));
+                    return Ok(LockJobOutcome {
+                        message: format!(
+                            "Paused & saved ({completed_chunks}/{total_chunks} chunks). Resume anytime from Dashboard."
+                        ),
+                        recovery_key: None,
+                        new_records,
+                        first_vault_path: None,
+                        is_paused: true,
+                    });
+                }
+                Err(err) => return Err(err.to_string()),
+            }
         } else {
-            lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?
+            let lock_res = lock_path(&src, &vault_path, &opts).map_err(|e| e.to_string())?;
+            let vp = lock_res.vault_path.clone();
+            (lock_res, vp)
         };
 
-        apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+        apply_hide_mode(platform.as_ref(), &record_vault_path, job.hide_mode);
+        if job.delete_protected {
+            let _ = platform.set_delete_protected(&record_vault_path, true);
+        }
         let item_rk = res.recovery_key.clone();
         last_recovery = res.recovery_key.or(last_recovery);
         new_records.push((
@@ -1007,12 +1284,14 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
                 item_kind: kind,
                 lock_mode: job.mode,
                 original_path: src,
-                vault_path: res.vault_path,
+                vault_path: record_vault_path,
                 profile_id: job.profile_id.clone(),
                 auto_lock_secs: job.auto_lock_secs,
                 hide_mode: job.hide_mode,
                 obfuscate_name: job.obfuscate_name,
                 create_recovery: job.create_recovery,
+                delete_protected: job.delete_protected,
+                resume_path: None,
             },
             item_rk,
         ));
@@ -1024,46 +1303,218 @@ pub fn execute_lock_job(job: LockJob) -> Result<LockJobOutcome, String> {
         recovery_key: last_recovery,
         new_records,
         first_vault_path,
+        is_paused: false,
     })
 }
 
-pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
+pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
     let platform = current_platform();
-    let _ = platform.set_hidden_flags(&job.vault_path, false, false);
-    let dest_dir = unlock_destination(&job.vault_path);
+    let _ = platform.set_delete_protected(&job.source_path, false);
+    let _ = platform.set_delete_protected(&job.resume_path, false);
+    let _ = platform.set_hidden_flags(&job.source_path, false, false);
+    let _ = platform.set_hidden_flags(&job.resume_path, false, false);
+
     let secret = if job.use_recovery {
         UnlockSecret::RecoveryKey(&job.secret)
     } else {
         UnlockSecret::Password(&job.secret)
     };
 
-    let (unlocked, lock_mode) = if is_sealed_stub(&job.vault_path) {
-        let storage_dir = peek_sealed_storage_dir(
+    match vault_core::resume_lock_file(
+        &job.source_path,
+        &job.resume_path,
+        secret,
+        Some(&job.progress),
+    ) {
+        Ok(res) => {
+            apply_hide_mode(platform.as_ref(), &res.vault_path, job.hide_mode);
+            if job.delete_protected {
+                let _ = platform.set_delete_protected(&res.vault_path, true);
+            }
+            let vp = res.vault_path.clone();
+            let stem = job
+                .source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("resumed_item")
+                .to_owned();
+            Ok(LockJobOutcome {
+                message: format!("Resumed and locked {}.", vp.display()),
+                recovery_key: None,
+                new_records: vec![(
+                    NewRecord {
+                        display_name: stem,
+                        item_kind: ItemKind::File,
+                        lock_mode: LockMode::FullStream,
+                        original_path: job.source_path,
+                        vault_path: vp.clone(),
+                        profile_id: None,
+                        auto_lock_secs: None,
+                        hide_mode: job.hide_mode,
+                        obfuscate_name: false,
+                        create_recovery: true,
+                        delete_protected: job.delete_protected,
+                        resume_path: None,
+                    },
+                    None,
+                )],
+                first_vault_path: Some(vp),
+                is_paused: false,
+            })
+        }
+        Err(vault_core::VaultError::Paused {
+            resume_path,
+            completed_chunks,
+            total_chunks,
+        }) => {
+            let _ = platform.set_hidden_flags(&job.source_path, true, true);
+            let _ = platform.set_hidden_flags(&resume_path, true, true);
+            if job.delete_protected {
+                let _ = platform.set_delete_protected(&job.source_path, true);
+                let _ = platform.set_delete_protected(&resume_path, true);
+            }
+            Ok(LockJobOutcome {
+                message: format!("Paused & saved ({completed_chunks}/{total_chunks} chunks)."),
+                recovery_key: None,
+                new_records: Vec::new(),
+                first_vault_path: None,
+                is_paused: true,
+            })
+        }
+        Err(err) => {
+            // Re-protect paused artifacts if password was wrong or user cancelled mid-resume.
+            if job.resume_path.exists() {
+                let _ = platform.set_hidden_flags(&job.source_path, true, true);
+                let _ = platform.set_hidden_flags(&job.resume_path, true, true);
+            }
+            Err(err.to_string())
+        }
+    }
+}
+
+pub fn execute_rollback_job(job: RollbackJob) -> Result<String, String> {
+    let platform = current_platform();
+    let _ = platform.set_delete_protected(&job.source_path, false);
+    let _ = platform.set_delete_protected(&job.resume_path, false);
+    let _ = platform.set_hidden_flags(&job.source_path, false, false);
+    let _ = platform.set_hidden_flags(&job.resume_path, false, false);
+
+    let secret = if job.use_recovery {
+        UnlockSecret::RecoveryKey(&job.secret)
+    } else {
+        UnlockSecret::Password(&job.secret)
+    };
+    if let Err(err) = vault_core::rollback_resumed_lock(&job.source_path, &job.resume_path, secret)
+    {
+        let _ = platform.set_hidden_flags(&job.source_path, true, true);
+        let _ = platform.set_hidden_flags(&job.resume_path, true, true);
+        return Err(err.to_string());
+    }
+    Ok(format!("Rolled back to {}", job.source_path.display()))
+}
+
+pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
+    let platform = current_platform();
+    let _ = platform.set_delete_protected(&job.vault_path, false);
+    let _ = platform.set_hidden_flags(&job.vault_path, false, false);
+    let dest_dir = unlock_destination(&job.vault_path);
+
+    let make_secret = || -> UnlockSecret<'_> {
+        if job.use_recovery {
+            UnlockSecret::RecoveryKey(&job.secret)
+        } else {
+            UnlockSecret::Password(&job.secret)
+        }
+    };
+
+    let (unlocked, lock_mode) = if is_locked_folder(&job.vault_path)
+        || job
+            .vault_path
+            .file_name()
+            .is_some_and(|n| n == vault_core::format::FOLDER_META_FILE)
+    {
+        let folder = if job.vault_path.is_dir() {
+            job.vault_path.clone()
+        } else {
+            job.vault_path.parent().unwrap_or(&dest_dir).to_path_buf()
+        };
+        let _ = platform.set_delete_protected(&folder, false);
+        let _ = platform.set_folder_sealed_lock(&folder, false);
+        let _ = platform.set_hidden_flags(&folder, false, false);
+        match unlock_folder_in_place(&folder, make_secret(), Some(&job.progress)) {
+            Ok(res) => (res, LockMode::QuickHeader),
+            Err(err) => {
+                if platform.supports_ntfs_acl(&folder) {
+                    let _ = platform.set_folder_sealed_lock(&folder, true);
+                }
+                return Err(err.to_string());
+            }
+        }
+    } else if is_shield_footer(&job.vault_path) {
+        let res = unlock_vault_with_progress(
             &job.vault_path,
-            match secret {
-                UnlockSecret::Password(s) => UnlockSecret::Password(s),
-                UnlockSecret::RecoveryKey(s) => UnlockSecret::RecoveryKey(s),
-            },
+            &dest_dir,
+            make_secret(),
+            true,
+            Some(&job.progress),
         )
         .map_err(|e| e.to_string())?;
-        let _ = platform.set_access_denied(&storage_dir, false);
-        let _ = platform.set_hidden_flags(&storage_dir, false, false);
-        let res = unlock_sealed_path(&job.vault_path, &dest_dir, secret, Some(&job.progress))
+        (res, LockMode::ShieldAcl)
+    } else if is_sealed_stub(&job.vault_path) {
+        if let Ok(subdirs) = peek_in_place_drive_subdirs(&job.vault_path, make_secret())
+            && !subdirs.is_empty()
+        {
+            for sub in &subdirs {
+                let _ = platform.set_folder_sealed_lock(sub, false);
+            }
+            match unlock_drive_in_place(&job.vault_path, make_secret(), Some(&job.progress)) {
+                Ok(res) => (res, LockMode::QuickHeader),
+                Err(err) => {
+                    if platform.supports_ntfs_acl(&job.vault_path) {
+                        for sub in &subdirs {
+                            let _ = platform.set_folder_sealed_lock(sub, true);
+                        }
+                    }
+                    return Err(err.to_string());
+                }
+            }
+        } else if let Ok(res) =
+            unlock_drive_in_place(&job.vault_path, make_secret(), Some(&job.progress))
+        {
+            (res, LockMode::QuickHeader)
+        } else {
+            let storage_dir = peek_sealed_storage_dir(&job.vault_path, make_secret())
+                .map_err(|e| e.to_string())?;
+            let _ = platform.set_access_denied(&storage_dir, false);
+            let _ = platform.set_hidden_flags(&storage_dir, false, false);
+            let res = unlock_sealed_path(
+                &job.vault_path,
+                &dest_dir,
+                make_secret(),
+                Some(&job.progress),
+            )
             .map_err(|e| e.to_string())?;
-        (res, LockMode::QuickHeader)
+            (res, LockMode::QuickHeader)
+        }
     } else if vault_core::inplace_full::is_full_in_place_footer(&job.vault_path) {
         let res = vault_core::inplace_full::unlock_file_in_place(
             &job.vault_path,
             &dest_dir,
-            secret,
+            make_secret(),
             true,
             Some(&job.progress),
         )
         .map_err(|e| e.to_string())?;
         (res, LockMode::FullStream)
     } else {
-        let res = unlock_vault_with_options(&job.vault_path, &dest_dir, secret, true)
-            .map_err(|e| e.to_string())?;
+        let res = unlock_vault_with_progress(
+            &job.vault_path,
+            &dest_dir,
+            make_secret(),
+            true,
+            Some(&job.progress),
+        )
+        .map_err(|e| e.to_string())?;
         (res, LockMode::FullStream)
     };
 

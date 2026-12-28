@@ -35,6 +35,13 @@ pub enum VaultError {
     #[error("operation cancelled by user")]
     Cancelled,
 
+    #[error("operation paused and saved ({completed_chunks}/{total_chunks} chunks)")]
+    Paused {
+        resume_path: std::path::PathBuf,
+        completed_chunks: u32,
+        total_chunks: u32,
+    },
+
     #[error("not enough free disk space (need {needed} bytes, available {available} bytes)")]
     InsufficientSpace { needed: u64, available: u64 },
 }

@@ -5,15 +5,26 @@ pub mod error;
 pub mod format;
 mod header_ops;
 pub mod inplace_full;
+pub mod resume;
 pub mod sealed;
+pub mod shield;
 
 pub use engine::{
     LockOptions, LockResult, UnlockResult, UnlockSecret, inspect_vault, is_vault_file, lock_bundle,
-    lock_path, unlock_vault,
+    lock_bundle_with_progress, lock_path, unlock_vault, unlock_vault_with_progress,
 };
 pub use error::{VaultError, VaultResult};
 pub use format::{ItemKind, KdfParams, LockMode, PublicHeader, SecretMetadata};
+pub use resume::{
+    RESUME_EXTENSION, ResumeSummary, inspect_resume, resume_lock_file, resume_sibling_path,
+    rollback_resumed_lock,
+};
 pub use sealed::{
     ProgressTracker, SEALED_STORAGE_DIR, SealedLockOutput, is_drive_root, is_os_drive,
     is_sealed_stub, lock_drive_root, lock_sealed_path, peek_sealed_storage_dir, unlock_sealed_path,
+};
+pub use shield::{
+    folder_meta_path, is_locked_folder, is_shield_footer, lock_drive_in_place,
+    lock_folder_in_place, lock_shield_file_in_place, peek_in_place_drive_subdirs,
+    unlock_drive_in_place, unlock_folder_in_place, unlock_shield_file_in_place,
 };

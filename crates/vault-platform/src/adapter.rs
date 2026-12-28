@@ -97,6 +97,20 @@ pub trait PlatformAdapter {
     fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
         None
     }
+
+    fn supports_ntfs_acl(&self, _path: &Path) -> bool {
+        false
+    }
+
+    fn set_delete_protected(&self, _path: &Path, _protected: bool) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported(
+            "delete protection is not supported on this platform",
+        ))
+    }
+
+    fn set_folder_sealed_lock(&self, _folder: &Path, _locked: bool) -> PlatformResult<()> {
+        Ok(())
+    }
 }
 
 pub fn xml_escape(input: &str) -> String {

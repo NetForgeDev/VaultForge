@@ -20,7 +20,8 @@ Before finishing any change to Rust code, run `cargo test` and `cargo clippy` fo
 - Rust `edition = "2024"`, MSRV `1.95`
 - UI: `slint = "1.19"` (native, low-memory, cross-platform)
 - Networking & updates: `ureq = "3"` (sync rustls HTTPS), `sha2 = "0.11"`, `semver = "1"`
-- Crypto: `aes-gcm = "0.11"`, `argon2 = "0.5"`, `getrandom = "0.4"`, `zeroize = "1.8"`
+- Keyring: `keyring-core = "1.0"` with `windows-native-keyring-store`, `apple-native-keyring-store`, and pure-Rust `zbus-secret-service-keyring-store` (`crypto-rust`)
+- Crypto: `aes-gcm = "0.11"`, `argon2 = "0.6"`, `getrandom = "0.4"`, `zeroize = "1.8"`
 - License: `GPL-3.0-or-later` (required for open-source Slint use)
 - Targets: Windows, macOS, Linux
 
@@ -35,7 +36,7 @@ Keep strict one-way dependencies:
 - `crates/vault-agent` — headless on-demand user-session background agent for Auto-Lock; exits when no unlocked item awaits relock.
 - `crates/vault-app` — CLI entry, Slint unlock/lock popup, and management dashboard.
   - Includes `ui/components.slint` (custom design system), `About` tab, GitHub Releases updater (`updater.rs` with mandatory `SHA256SUMS.txt` verification), and encrypted backup/restore (`VFBAK1:` / `.vfbak`).
-  - Organized into `main.rs`, `app_state.rs`, `ui_helpers.rs`, `callbacks.rs`, `cli.rs`, and `updater.rs`.
+  - Organized into `main.rs`, `app_state.rs`, `ui_helpers.rs`, `callbacks.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, and `updater.rs`.
 - `.github/workflows/` — cross-platform `ci.yml` and tag-triggered `release.yml` generating `SHA256SUMS.txt`.
 
 ## Core Design Invariants
@@ -46,8 +47,9 @@ Keep strict one-way dependencies:
 - **Mandatory update checksums:** Never accept or execute a downloaded release asset without verifying its SHA-256 against `SHA256SUMS.txt` over HTTPS.
 - **Hide modes vs. encryption:** OS hiding (`Hidden`, `SuperHidden`, `Stealth`) is strictly layered on top of `.vfg` encryption; `Stealth` always stays on the source volume.
 - **Sealed folder vaults (`QuickHeader` / `ShieldAcl`):** Store payloads inside `<parent>/.vaultforge-data/<id>/data` (same volume, `Hidden + System` + ACL deny without removing owner `WRITE_DAC`) and expose a single `.vfg` stub (`chunk_size = 0` sentinel).
-- **Whole-drive locks (`is_drive_root` / `lock_drive_root`):** MUST check `is_os_drive` first and refuse locking the OS volume; skip system root entries and support only `QuickHeader` / `ShieldAcl` (`FullStream` requires 2× space).
-- **Whole-drive locks (`is_drive_root` / `lock_drive_root`):** MUST check `is_os_drive` first and refuse locking the OS volume; skip system root entries and support only `QuickHeader` / `ShieldAcl` (`FullStream` requires 2× space).
+- **Whole-drive locks (`is_drive_root` / `lock_drive_in_place`):** MUST check `is_os_drive` first and refuse locking the OS volume; skip system root entries and support only `QuickHeader` / `ShieldAcl` (`FullStream` requires 2× space).
+- **Self-contained Shield / in-place folder & drive locks (`shield.rs`):** Avoid creating `.vaultforge-data` unless the user explicitly selects `HideMode::Stealth`; validate `supports_ntfs_acl` before applying Windows folder/drive ACLs or delete protection; keep legacy `.vaultforge-data` unlocking intact.
+- **Power-loss-safe resume journal (`resume.rs`):** Persist active chunk shadow + tag before overwriting main file data, verify `idx == completed_chunks` during shadow recovery, and promote interrupted `.vfg-resume` items to `ItemState::Paused` on startup.
 - **Coding style:** KISS, YAGNI, SRP (~150–400 lines per module), DRY (extract only truly shared logic), trait-based OS abstraction, flat early returns, explicit `thiserror` errors, and "why"-only comments.
 
 ## Boundaries

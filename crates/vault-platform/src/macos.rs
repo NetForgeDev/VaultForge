@@ -96,4 +96,15 @@ impl PlatformAdapter for MacosAdapter {
         Command::new("open").arg(url).spawn()?;
         Ok(())
     }
+
+    fn set_delete_protected(&self, path: &Path, protected: bool) -> PlatformResult<()> {
+        let flag = if protected { "uchg" } else { "nouchg" };
+        let status = Command::new("chflags").args([flag]).arg(path).status()?;
+        if !status.success() {
+            return Err(PlatformError::Os(format!(
+                "chflags {flag} failed with status {status}"
+            )));
+        }
+        Ok(())
+    }
 }
