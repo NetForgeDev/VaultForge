@@ -136,7 +136,11 @@ impl VaultStore {
     }
 
     pub fn save(&self) -> DbResult<()> {
-        if self.master.is_none() && self.has_cached_secrets() {
+        self.save_with_master(self.master.as_ref())
+    }
+
+    fn save_with_master(&self, master: Option<&MasterAuth>) -> DbResult<()> {
+        if master.is_none() && self.has_cached_secrets() {
             return Err(DbError::MasterPasswordRequiredForSecrets);
         }
 
@@ -153,7 +157,7 @@ impl VaultStore {
             out.write_all(&DB_MAGIC)?;
             out.write_all(&DB_VERSION.to_le_bytes())?;
 
-            match &self.master {
+            match master {
                 None => {
                     let len = u32::try_from(json.len()).map_err(|_| DbError::InvalidFormat)?;
                     out.write_all(&[FLAG_PLAIN])?;
@@ -205,8 +209,10 @@ impl VaultStore {
     pub fn set_master_password(&mut self, password: &str, kdf: KdfParams) -> DbResult<()> {
         let salt = random_bytes::<SALT_LEN>()?;
         let key = derive_kek(password.as_bytes(), &salt, &kdf)?;
-        self.master = Some(MasterAuth { salt, kdf, key });
-        self.save()
+        let next = MasterAuth { salt, kdf, key };
+        self.save_with_master(Some(&next))?;
+        self.master = Some(next);
+        Ok(())
     }
 
     pub fn disable_master_password(&mut self, clear_cached_secrets: bool) -> DbResult<()> {
@@ -218,8 +224,9 @@ impl VaultStore {
                 profile.cached_secret = None;
             }
         }
+        self.save_with_master(None)?;
         self.master = None;
-        self.save()
+        Ok(())
     }
 
     pub fn settings(&self) -> &AppSettings {

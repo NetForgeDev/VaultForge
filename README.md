@@ -36,7 +36,8 @@
 | Mode | Confidentiality | Speed | Best For |
 | :--- | :--- | :--- | :--- |
 | **Full Encryption (`FullStream`)** | High (entire payload encrypted & authenticated) | Fast on SSD (disk I/O bound) | Documents, archives, sensitive folders |
-| **Quick Lock (`QuickHeader`)** | Moderate (first N MB encrypted; tail bytes unencrypted) | Instant | Very large video/media backups |
+| **Quick Vault (`QuickHeader`)** | Moderate (first N MB encrypted in-place + ACL for folders) | Instant | Very large media files and folders |
+| **Shield Lock (`ShieldAcl`)** | Low–Moderate (zero-copy access lock + NTFS ACL; not forensic encryption) | Instant | Everyday privacy on NTFS drives |
 | **OS Hide Modes (`Hidden` / `SuperHidden` / `Stealth`)** | Low alone (obfuscation only) | Instant | Convenience layered on top of `.vfg` encryption |
 
 - Losing **both** the container password **and** its Recovery Key results in permanent, unrecoverable data loss—there are no backdoors.
@@ -54,7 +55,7 @@ Download the latest package for your platform from [GitHub Releases](https://git
 - **Linux:** `VaultForge-<version>-linux-x86_64.tar.gz`
 - **macOS (Apple Silicon):** `VaultForge-<version>-macos-aarch64.dmg`
 
-After extracting, run `vault-app` and click **Register Context Menu & .vfg Icon** under **Settings** to enable file associations and context menu integration.
+After extracting, run `VaultForge` and click **Register Context Menu & .vfg Icon** under **Settings** to enable file associations and context menu integration.
 
 ### Build from Source
 
@@ -66,17 +67,17 @@ cd VaultForge
 cargo build --release --workspace
 ```
 
-Release binaries will be placed in `target/release/vault-app` and `target/release/vault-agent`.
+The single release binary will be placed in `target/release/VaultForge` (`VaultForge.exe` on Windows); pass `--agent` for the headless Auto-Lock worker.
 
 ## CLI Usage
 
 | Command | Description |
 | :--- | :--- |
-| `vault-app` / `vault-app --dashboard` | Open the Management Dashboard |
-| `vault-app --unlock <file.vfg>` | Open the quick Unlock popup for a container |
-| `vault-app --context <path...>` | Context-menu entry point (batches multi-selection via IPC) |
-| `vault-app --register` | Register `.vfg` file association and context menu |
-| `vault-app --unregister` | Remove shell integration cleanly |
+| `VaultForge` / `VaultForge --dashboard` | Open the Management Dashboard |
+| `VaultForge --unlock <file.vfg>` | Open the quick Unlock popup for a container |
+| `VaultForge --context <path...>` | Context-menu entry point (batches multi-selection via IPC) |
+| `VaultForge --register` | Register `.vfg` file association and context menu |
+| `VaultForge --unregister` | Remove shell integration cleanly |
 
 ## Architecture
 

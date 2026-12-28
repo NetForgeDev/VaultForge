@@ -1,3 +1,6 @@
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -10,7 +13,7 @@ use crate::crypto::{
 };
 use crate::engine::UnlockSecret;
 use crate::error::{VaultError, VaultResult};
-use crate::format::{KdfParams, LockMode, PublicHeader};
+use crate::format::{KdfParams, LockMode, PublicHeader, read_header};
 
 pub(crate) struct HeaderBuildSpec<'a> {
     pub mode: LockMode,
@@ -120,4 +123,52 @@ pub(crate) fn unix_now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+pub(crate) fn has_footer_magic(path: &Path, magic: &[u8; 8], trailer_len: usize) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if meta.len() < trailer_len as u64 {
+        return false;
+    }
+    if file.seek(SeekFrom::End(-(magic.len() as i64))).is_err() {
+        return false;
+    }
+    let mut tail = [0u8; 8];
+    file.read_exact(&mut tail).is_ok() && tail == *magic
+}
+
+pub(crate) fn read_footer_parts(
+    path: &Path,
+    magic: &[u8; 8],
+    trailer_len: usize,
+) -> VaultResult<(PublicHeader, Vec<u8>, u64)> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < trailer_len as u64 {
+        return Err(VaultError::InvalidFormat);
+    }
+    file.seek(SeekFrom::End(-(trailer_len as i64)))?;
+    let mut trailer = vec![0u8; trailer_len];
+    file.read_exact(&mut trailer)?;
+    let footer_len = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]) as u64;
+    if &trailer[4..] != magic {
+        return Err(VaultError::InvalidFormat);
+    }
+    let total_footer = footer_len + trailer_len as u64;
+    if footer_len == 0 || total_footer > file_len {
+        return Err(VaultError::InvalidFormat);
+    }
+    let payload_len = file_len - total_footer;
+    file.seek(SeekFrom::Start(payload_len))?;
+    let mut footer_bytes = vec![0u8; footer_len as usize];
+    file.read_exact(&mut footer_bytes)?;
+    let mut cursor = io::Cursor::new(footer_bytes.as_slice());
+    let (header, _) = read_header(&mut cursor)?;
+    let pos = cursor.position() as usize;
+    Ok((header, footer_bytes[pos..].to_vec(), payload_len))
 }

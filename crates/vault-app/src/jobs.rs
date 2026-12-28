@@ -4,11 +4,11 @@ use vault_core::crypto::random_bytes;
 use vault_core::format::{FOLDER_META_FILE, VAULT_EXTENSION};
 use vault_core::{
     ItemKind, KdfParams, LockMode, LockOptions, LockResult, SealedLockOutput, UnlockSecret,
-    VaultError, inplace_full, is_drive_root, is_locked_folder, is_sealed_stub, is_shield_footer,
-    lock_bundle_with_progress, lock_drive_in_place, lock_folder_in_place, lock_path,
-    lock_sealed_path, lock_shield_file_in_place, peek_in_place_drive_subdirs,
-    peek_sealed_storage_dir, resume_lock_file, rollback_resumed_lock, unlock_drive_in_place,
-    unlock_folder_in_place, unlock_sealed_path, unlock_vault_with_progress,
+    VaultError, folder_meta_path, inplace_full, is_drive_root, is_locked_folder, is_sealed_stub,
+    is_shield_footer, lock_bundle_with_progress, lock_drive_in_place, lock_folder_in_place,
+    lock_path, lock_sealed_path, lock_shield_file_in_place, open_sealed_stub, resume_lock_file,
+    rollback_resumed_lock, unlock_folder_in_place, unlock_opened_drive_in_place,
+    unlock_opened_folder_in_place, unlock_opened_sealed_stub, unlock_vault_with_progress,
 };
 use vault_db::{HideMode, NewRecord};
 
@@ -127,6 +127,11 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
     let _ = platform.set_hidden_flags(&job.vault_path, false, false);
     let dest_dir = unlock_destination(&job.vault_path);
     let make_secret = || make_unlock_secret(&job.secret, job.use_recovery);
+    let restore_delete_protection = |path: &Path| {
+        if job.delete_protected {
+            let _ = platform.set_delete_protected(path, true);
+        }
+    };
 
     let (unlocked, lock_mode) = if is_locked_folder(&job.vault_path)
         || job
@@ -139,84 +144,113 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         } else {
             job.vault_path.parent().unwrap_or(&dest_dir).to_path_buf()
         };
+        let meta_path = folder_meta_path(&folder);
         let _ = platform.set_delete_protected(&folder, false);
         let _ = platform.set_folder_sealed_lock(&folder, false);
         let _ = platform.set_hidden_flags(&folder, false, false);
-        match unlock_folder_in_place(&folder, make_secret(), Some(&job.progress)) {
-            Ok(res) => (res, LockMode::QuickHeader),
+        let stub = match open_sealed_stub(&meta_path, make_secret()) {
+            Ok(s) => s,
             Err(err) => {
                 if platform.supports_ntfs_acl(&folder) {
                     let _ = platform.set_folder_sealed_lock(&folder, true);
                 }
+                restore_delete_protection(&folder);
+                return Err(err.to_string());
+            }
+        };
+        let mode = stub.lock_mode();
+        match unlock_opened_folder_in_place(&folder, stub, Some(&job.progress)) {
+            Ok(res) => (res, mode),
+            Err(err) => {
+                if platform.supports_ntfs_acl(&folder) {
+                    let _ = platform.set_folder_sealed_lock(&folder, true);
+                }
+                restore_delete_protection(&folder);
                 return Err(err.to_string());
             }
         }
     } else if is_shield_footer(&job.vault_path) {
-        let res = unlock_vault_with_progress(
+        match unlock_vault_with_progress(
             &job.vault_path,
             &dest_dir,
             make_secret(),
             true,
             Some(&job.progress),
-        )
-        .map_err(|e| e.to_string())?;
-        (res, LockMode::ShieldAcl)
+        ) {
+            Ok(res) => (res, LockMode::ShieldAcl),
+            Err(err) => {
+                restore_delete_protection(&job.vault_path);
+                return Err(err.to_string());
+            }
+        }
     } else if is_sealed_stub(&job.vault_path) {
-        if let Ok(subdirs) = peek_in_place_drive_subdirs(&job.vault_path, make_secret())
-            && !subdirs.is_empty()
-        {
+        let stub = match open_sealed_stub(&job.vault_path, make_secret()) {
+            Ok(s) => s,
+            Err(err) => {
+                restore_delete_protection(&job.vault_path);
+                return Err(err.to_string());
+            }
+        };
+        let mode = stub.lock_mode();
+        if stub.is_in_place() && stub.is_drive_root() {
+            let subdirs = stub.in_place_drive_subdirs();
             for sub in &subdirs {
                 let _ = platform.set_folder_sealed_lock(sub, false);
             }
-            match unlock_drive_in_place(&job.vault_path, make_secret(), Some(&job.progress)) {
-                Ok(res) => (res, LockMode::QuickHeader),
+            match unlock_opened_drive_in_place(stub, Some(&job.progress)) {
+                Ok(res) => (res, mode),
                 Err(err) => {
                     if platform.supports_ntfs_acl(&job.vault_path) {
                         for sub in &subdirs {
                             let _ = platform.set_folder_sealed_lock(sub, true);
                         }
                     }
+                    restore_delete_protection(&job.vault_path);
                     return Err(err.to_string());
                 }
             }
-        } else if let Ok(res) =
-            unlock_drive_in_place(&job.vault_path, make_secret(), Some(&job.progress))
-        {
-            (res, LockMode::QuickHeader)
         } else {
-            let storage_dir = peek_sealed_storage_dir(&job.vault_path, make_secret())
-                .map_err(|e| e.to_string())?;
+            let storage_dir = stub.storage_dir();
             let _ = platform.set_access_denied(&storage_dir, false);
             let _ = platform.set_hidden_flags(&storage_dir, false, false);
-            let res = unlock_sealed_path(
-                &job.vault_path,
-                &dest_dir,
-                make_secret(),
-                Some(&job.progress),
-            )
-            .map_err(|e| e.to_string())?;
-            (res, LockMode::QuickHeader)
+            match unlock_opened_sealed_stub(stub, &dest_dir, Some(&job.progress)) {
+                Ok(res) => (res, mode),
+                Err(err) => {
+                    let _ = platform.set_access_denied(&storage_dir, true);
+                    let _ = platform.set_hidden_flags(&storage_dir, true, true);
+                    restore_delete_protection(&job.vault_path);
+                    return Err(err.to_string());
+                }
+            }
         }
     } else if inplace_full::is_full_in_place_footer(&job.vault_path) {
-        let res = inplace_full::unlock_file_in_place(
+        match inplace_full::unlock_file_in_place(
             &job.vault_path,
             &dest_dir,
             make_secret(),
             true,
             Some(&job.progress),
-        )
-        .map_err(|e| e.to_string())?;
-        (res, LockMode::FullStream)
+        ) {
+            Ok(res) => (res, LockMode::FullStream),
+            Err(err) => {
+                restore_delete_protection(&job.vault_path);
+                return Err(err.to_string());
+            }
+        }
     } else {
-        let res = unlock_vault_with_progress(
+        match unlock_vault_with_progress(
             &job.vault_path,
             &dest_dir,
             make_secret(),
             true,
             Some(&job.progress),
-        )
-        .map_err(|e| e.to_string())?;
-        (res, LockMode::FullStream)
+        ) {
+            Ok(res) => (res, LockMode::FullStream),
+            Err(err) => {
+                restore_delete_protection(&job.vault_path);
+                return Err(err.to_string());
+            }
+        }
     };
 
     let relock_password = (!job.use_recovery).then(|| job.secret.clone());
@@ -267,11 +301,11 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
                         lock_mode: LockMode::FullStream,
                         original_path: job.source_path,
                         vault_path: vp.clone(),
-                        profile_id: None,
-                        auto_lock_secs: None,
+                        profile_id: job.profile_id,
+                        auto_lock_secs: job.auto_lock_secs,
                         hide_mode: job.hide_mode,
-                        obfuscate_name: false,
-                        create_recovery: true,
+                        obfuscate_name: job.obfuscate_name,
+                        create_recovery: job.create_recovery,
                         delete_protected: job.delete_protected,
                         resume_path: None,
                     },
@@ -431,10 +465,12 @@ fn dispatch_lock_single(
         }
         (LockTarget::Folder, LockMode::ShieldAcl | LockMode::QuickHeader) => {
             let lock_res = lock_folder_in_place(src, opts, Some(&job.progress))?;
-            if platform.supports_ntfs_acl(src) {
-                platform
-                    .set_folder_sealed_lock(src, true)
-                    .map_err(|e| VaultError::InvalidPath(e.to_string()))?;
+            if platform.supports_ntfs_acl(src)
+                && let Err(err) = platform.set_folder_sealed_lock(src, true)
+            {
+                // Roll back so the folder is never left half-locked without ACL protection.
+                let _ = unlock_folder_in_place(src, UnlockSecret::Password(opts.password), None);
+                return Err(VaultError::InvalidPath(err.to_string()));
             }
             Ok((lock_res, src.to_path_buf()))
         }
@@ -664,11 +700,7 @@ fn file_stem_or_default(path: &Path) -> String {
 }
 
 fn random_stem() -> vault_core::VaultResult<String> {
-    let bytes = random_bytes::<6>()?;
-    Ok(format!(
-        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
-    ))
+    Ok(vault_core::crypto::hex_encode(&random_bytes::<6>()?))
 }
 
 fn unique_vault_path(dir: &Path, stem: &str) -> PathBuf {

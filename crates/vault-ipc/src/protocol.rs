@@ -14,10 +14,6 @@ pub enum IpcRequest {
     EnqueuePaths { paths: Vec<PathBuf> },
     /// Checks whether the background Auto-Lock agent is running.
     AgentPing,
-    /// Signals the Auto-Lock agent to reload database state from disk.
-    AgentReload,
-    /// Requests the Auto-Lock agent to exit cleanly.
-    AgentShutdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

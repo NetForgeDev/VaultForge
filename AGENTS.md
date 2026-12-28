@@ -46,10 +46,11 @@ Keep strict one-way dependencies:
 - **Independent Master Password:** Panel Master Password encrypts the local DB only; it MUST NOT be required to unlock an individual `.vfg` file.
 - **Mandatory update checksums:** Never accept or execute a downloaded release asset without verifying its SHA-256 against `SHA256SUMS.txt` over HTTPS.
 - **Hide modes vs. encryption:** OS hiding (`Hidden`, `SuperHidden`, `Stealth`) is strictly layered on top of `.vfg` encryption; `Stealth` always stays on the source volume.
-- **Sealed folder vaults (`QuickHeader` / `ShieldAcl`):** Store payloads inside `<parent>/.vaultforge-data/<id>/data` (same volume, `Hidden + System` + ACL deny without removing owner `WRITE_DAC`) and expose a single `.vfg` stub (`chunk_size = 0` sentinel).
+- **Legacy / Stealth sealed folder vaults (`QuickHeader` / `ShieldAcl` + `HideMode::Stealth`):** Store payloads inside `<parent>/.vaultforge-data/<id>/data` (same volume, `Hidden + System` + ACL deny without removing owner `WRITE_DAC`) and expose a single `.vfg` stub (`chunk_size = 0` sentinel).
 - **Whole-drive locks (`is_drive_root` / `lock_drive_in_place`):** MUST check `is_os_drive` first and refuse locking the OS volume; skip system root entries and support only `QuickHeader` / `ShieldAcl` (`FullStream` requires 2× space).
 - **Self-contained Shield / in-place folder & drive locks (`shield.rs`):** Avoid creating `.vaultforge-data` unless the user explicitly selects `HideMode::Stealth`; validate `supports_ntfs_acl` before applying Windows folder/drive ACLs or delete protection; keep legacy `.vaultforge-data` unlocking intact.
 - **Power-loss-safe resume journal (`resume.rs`):** Persist active chunk shadow + tag before overwriting main file data, verify `idx == completed_chunks` during shadow recovery, and promote interrupted `.vfg-resume` items to `ItemState::Paused` on startup.
+- **Encrypted local queues (`pending-sync.enc` / `relock-specs.enc`):** Encrypt queue payloads with `AES-256-GCM` using a single 32-byte key stored in the OS keyring (`queue-key`) so long paths never hit OS credential-store size limits and zero plaintext metadata touches disk.
 - **Coding style:** KISS, YAGNI, SRP (~150–400 lines per module), DRY (extract only truly shared logic), trait-based OS abstraction, flat early returns, explicit `thiserror` errors, and "why"-only comments.
 
 ## Boundaries

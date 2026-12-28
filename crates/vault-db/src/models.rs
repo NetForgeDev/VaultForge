@@ -234,14 +234,7 @@ pub struct DbPayload {
 }
 
 pub fn new_id() -> VaultResult<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let bytes = random_bytes::<16>()?;
-    let mut out = String::with_capacity(32);
-    for b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    Ok(out)
+    Ok(vault_core::crypto::hex_encode(&random_bytes::<16>()?))
 }
 
 pub fn unix_now() -> u64 {

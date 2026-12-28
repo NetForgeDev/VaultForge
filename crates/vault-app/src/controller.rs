@@ -297,12 +297,24 @@ impl AppController {
         if secret_text.is_empty() {
             return Err("Password or Recovery Key cannot be empty.".to_owned());
         }
+        let delete_protected = self
+            .store
+            .as_ref()
+            .and_then(|s| s.records().iter().find(|r| r.vault_path == vault_path))
+            .map(|r| r.delete_protected)
+            .or_else(|| {
+                self.presets
+                    .find_for_path(&vault_path)
+                    .map(|p| p.delete_protected)
+            })
+            .unwrap_or(false);
         Ok(UnlockJob {
             vault_path,
             secret: Zeroizing::new(secret_text.to_owned()),
             use_recovery,
             progress: ProgressTracker::new(),
             auto_lock_secs,
+            delete_protected,
         })
     }
 
@@ -412,7 +424,7 @@ impl AppController {
                 obfuscate_name,
                 create_recovery,
                 quick_header_bytes: settings.quick_header_mb.clamp(1, 64) * 1024 * 1024,
-                password: pw.to_string(),
+                password: pw.clone(),
                 timeout_secs,
                 delete_protected,
             };
@@ -436,6 +448,10 @@ impl AppController {
             use_recovery,
             hide_mode: rec.hide_mode,
             delete_protected: rec.delete_protected,
+            profile_id: rec.profile_id.clone(),
+            auto_lock_secs: rec.auto_lock_secs,
+            obfuscate_name: rec.obfuscate_name,
+            create_recovery: rec.create_recovery,
             progress: ProgressTracker::new(),
         })
     }
@@ -499,7 +515,11 @@ impl AppController {
             let _ = store.remove_profile(&id);
             return Err(err.to_string());
         }
-        store.save().map_err(|e| e.to_string())?;
+        if let Err(err) = store.save() {
+            let _ = delete_profile_secret(&id);
+            let _ = store.remove_profile(&id);
+            return Err(err.to_string());
+        }
         self.sync_presets();
         Ok(())
     }
@@ -579,6 +599,8 @@ impl AppController {
             .clamp(1, 64);
 
         let store = self.store_mut()?;
+        let prev_auto_lock = store.settings().auto_lock_enabled;
+        let prev_timeout = store.settings().default_auto_lock_secs;
         let s = store.settings_mut();
         s.auto_lock_enabled = update.auto_lock;
         s.default_auto_lock_secs = timeout;
@@ -591,10 +613,14 @@ impl AppController {
         s.default_delete_protection = update.delete_protection;
         store.save().map_err(|e| e.to_string())?;
 
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = self.platform.set_autostart_agent(&exe, update.auto_lock);
+        if prev_auto_lock != update.auto_lock {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = self.platform.set_autostart_agent(&exe, update.auto_lock);
+            }
+            self.sync_agent();
+        } else if prev_timeout != timeout && update.auto_lock {
+            self.sync_agent();
         }
-        self.sync_agent();
         self.sync_presets();
         Ok(())
     }

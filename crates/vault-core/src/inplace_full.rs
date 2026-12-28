@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::Ordering;
 
@@ -10,7 +10,7 @@ use crate::engine::{LockOptions, LockResult, UnlockResult, UnlockSecret};
 use crate::error::{VaultError, VaultResult};
 use crate::format::{
     FULL_FOOTER_MAGIC, FULL_FOOTER_TRAILER_LEN, ItemKind, LockMode, MAGIC, PublicHeader,
-    SecretMetadata, has_full_footer_magic, read_header,
+    SecretMetadata,
 };
 use crate::header_ops::{
     HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
@@ -20,23 +20,7 @@ use crate::sealed::ProgressTracker;
 pub(crate) const TAG_LEN: usize = 16;
 
 pub fn is_full_in_place_footer(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    if meta.len() < FULL_FOOTER_TRAILER_LEN as u64 {
-        return false;
-    }
-    if file
-        .seek(SeekFrom::End(-(FULL_FOOTER_MAGIC.len() as i64)))
-        .is_err()
-    {
-        return false;
-    }
-    let mut tail = [0u8; FULL_FOOTER_MAGIC.len()];
-    file.read_exact(&mut tail).is_ok() && has_full_footer_magic(&tail)
+    crate::header_ops::has_footer_magic(path, &FULL_FOOTER_MAGIC, FULL_FOOTER_TRAILER_LEN)
 }
 
 pub fn lock_file_in_place(
@@ -131,10 +115,20 @@ pub fn unlock_file_in_place(
             .read(true)
             .write(true)
             .open(vault_path)?;
-        let mut completed_tags = Vec::with_capacity(tags.len());
         let mut sealed = vec![0u8; chunk_size + TAG_LEN];
 
         for idx in 0..num_chunks {
+            if progress.is_some_and(ProgressTracker::wait_while_paused) {
+                rollback_decrypted(
+                    &mut file,
+                    &dek,
+                    &header.stream_nonce_prefix,
+                    chunk_size,
+                    payload_size,
+                    idx,
+                );
+                return Err(VaultError::Cancelled);
+            }
             let offset = (idx as u64) * (chunk_size as u64);
             let len = (payload_size - offset).min(chunk_size as u64) as usize;
             let tag_start = (idx as usize) * TAG_LEN;
@@ -168,7 +162,6 @@ pub fn unlock_file_in_place(
 
             file.seek(SeekFrom::Start(offset))?;
             file.write_all(&plain)?;
-            completed_tags.extend_from_slice(tag);
 
             if let Some(p) = progress {
                 p.bytes_done.fetch_add(len as u64, Ordering::Relaxed);
@@ -186,28 +179,39 @@ pub fn unlock_file_in_place(
         let mut src = File::open(vault_path)?;
         let mut out = File::create(&restored_path)?;
         let mut sealed = vec![0u8; chunk_size + TAG_LEN];
-        for idx in 0..num_chunks {
-            let offset = (idx as u64) * (chunk_size as u64);
-            let len = (payload_size - offset).min(chunk_size as u64) as usize;
-            let tag_start = (idx as usize) * TAG_LEN;
-            src.seek(SeekFrom::Start(offset))?;
-            src.read_exact(&mut sealed[..len])?;
-            sealed[len..len + TAG_LEN].copy_from_slice(&tags[tag_start..tag_start + TAG_LEN]);
+        let copy_res = (|| -> VaultResult<()> {
+            for idx in 0..num_chunks {
+                if progress.is_some_and(ProgressTracker::wait_while_paused) {
+                    return Err(VaultError::Cancelled);
+                }
+                let offset = (idx as u64) * (chunk_size as u64);
+                let len = (payload_size - offset).min(chunk_size as u64) as usize;
+                let tag_start = (idx as usize) * TAG_LEN;
+                src.seek(SeekFrom::Start(offset))?;
+                src.read_exact(&mut sealed[..len])?;
+                sealed[len..len + TAG_LEN].copy_from_slice(&tags[tag_start..tag_start + TAG_LEN]);
 
-            let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, idx);
-            let plain = decrypt_bytes(
-                &dek,
-                &nonce,
-                &sealed[..len + TAG_LEN],
-                &chunk_aad(idx, payload_size),
-            )?;
-            out.write_all(&plain)?;
-            if let Some(p) = progress {
-                p.bytes_done.fetch_add(len as u64, Ordering::Relaxed);
+                let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, idx);
+                let plain = decrypt_bytes(
+                    &dek,
+                    &nonce,
+                    &sealed[..len + TAG_LEN],
+                    &chunk_aad(idx, payload_size),
+                )?;
+                out.write_all(&plain)?;
+                if let Some(p) = progress {
+                    p.bytes_done.fetch_add(len as u64, Ordering::Relaxed);
+                }
             }
+            out.flush()?;
+            out.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = copy_res {
+            drop(out);
+            let _ = fs::remove_file(&restored_path);
+            return Err(err);
         }
-        out.flush()?;
-        out.sync_all()?;
     }
 
     if let Some(p) = progress {
@@ -220,34 +224,7 @@ pub fn unlock_file_in_place(
 }
 
 pub fn read_full_footer(path: &Path) -> VaultResult<(PublicHeader, Vec<u8>, u64)> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < FULL_FOOTER_TRAILER_LEN as u64 {
-        return Err(VaultError::InvalidFormat);
-    }
-
-    file.seek(SeekFrom::End(-(FULL_FOOTER_TRAILER_LEN as i64)))?;
-    let mut trailer = [0u8; FULL_FOOTER_TRAILER_LEN];
-    file.read_exact(&mut trailer)?;
-    let footer_len = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]) as u64;
-    if !has_full_footer_magic(&trailer[4..]) {
-        return Err(VaultError::InvalidFormat);
-    }
-
-    let total_footer = footer_len + FULL_FOOTER_TRAILER_LEN as u64;
-    if footer_len == 0 || total_footer > file_len {
-        return Err(VaultError::InvalidFormat);
-    }
-    let payload_size = file_len - total_footer;
-    file.seek(SeekFrom::Start(payload_size))?;
-
-    let mut footer_bytes = vec![0u8; footer_len as usize];
-    file.read_exact(&mut footer_bytes)?;
-    let mut cursor = io::Cursor::new(footer_bytes.as_slice());
-    let (header, _) = read_header(&mut cursor)?;
-    let pos = cursor.position() as usize;
-    let tags = footer_bytes[pos..].to_vec();
-    Ok((header, tags, payload_size))
+    crate::header_ops::read_footer_parts(path, &FULL_FOOTER_MAGIC, FULL_FOOTER_TRAILER_LEN)
 }
 
 pub(crate) fn rollback_encrypted(
@@ -282,6 +259,7 @@ pub(crate) fn rollback_encrypted(
         }
     }
     let _ = file.flush();
+    let _ = file.sync_all();
 }
 
 fn rollback_decrypted(
@@ -308,6 +286,7 @@ fn rollback_decrypted(
         }
     }
     let _ = file.flush();
+    let _ = file.sync_all();
 }
 
 pub(crate) fn build_header(
@@ -471,6 +450,34 @@ mod tests {
         assert_eq!(fs::read(&unlocked.restored_path)?, b"original-locked");
         assert_ne!(unlocked.restored_path, src);
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn unlock_cancel_rolls_back_ciphertext() -> VaultResult<()> {
+        let dir = temp_dir("unlock_cancel")?;
+        let src = dir.join("keep.bin");
+        let original = vec![19u8; 80];
+        fs::write(&src, &original)?;
+        let vault = dir.join("keep.bin.vfg");
+        lock_file_in_place(&src, &vault, &test_opts("pw"), None)?;
+
+        let prog = ProgressTracker::new();
+        prog.cancel();
+        let err = unlock_file_in_place(
+            &vault,
+            &dir,
+            UnlockSecret::Password("pw"),
+            true,
+            Some(&prog),
+        );
+        assert!(matches!(err, Err(VaultError::Cancelled)));
+        assert!(vault.exists());
+
+        let unlocked =
+            unlock_file_in_place(&vault, &dir, UnlockSecret::Password("pw"), true, None)?;
+        assert_eq!(fs::read(&unlocked.restored_path)?, original);
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

@@ -319,10 +319,16 @@ fn finalize_or_abort(
             })
         }
         Err(err @ VaultError::Paused { .. }) => Err(err),
-        Err(err) => {
+        Err(err @ VaultError::Cancelled) => {
             drop(file);
             drop(journal);
             let _ = fs::remove_file(resume_path);
+            Err(err)
+        }
+        Err(err) => {
+            // Keep the journal intact on unexpected I/O errors so partial chunks stay recoverable.
+            let _ = journal.file.sync_all();
+            let _ = file.sync_all();
             Err(err)
         }
     }
@@ -541,6 +547,13 @@ fn read_resume_state(resume_path: &Path) -> VaultResult<(ParsedResumeState, Vec<
 
     let shadow_offset = file.stream_position()?;
     let tags_offset = shadow_offset + chunk_size as u64;
+    let expected_len = (num_chunks as u64)
+        .checked_mul(TAG_LEN as u64)
+        .and_then(|t| tags_offset.checked_add(t))
+        .ok_or(VaultError::InvalidFormat)?;
+    if file.metadata()?.len() < expected_len {
+        return Err(VaultError::InvalidFormat);
+    }
 
     Ok((
         ParsedResumeState {

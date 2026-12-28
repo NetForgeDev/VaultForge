@@ -55,6 +55,7 @@ pub struct UnlockJob {
     pub use_recovery: bool,
     pub progress: Arc<ProgressTracker>,
     pub auto_lock_secs: Option<u64>,
+    pub delete_protected: bool,
 }
 
 pub struct UnlockJobOutcome {
@@ -76,6 +77,10 @@ pub struct ResumeJob {
     pub hide_mode: HideMode,
     pub delete_protected: bool,
     pub progress: Arc<ProgressTracker>,
+    pub profile_id: Option<String>,
+    pub auto_lock_secs: Option<u64>,
+    pub obfuscate_name: bool,
+    pub create_recovery: bool,
 }
 
 pub struct RollbackJob {

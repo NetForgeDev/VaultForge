@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,12 @@ use vault_db::{HideMode, ItemState};
 use crate::app_state::{AppController, UnlockActionMode};
 use crate::ui::{MainWindow, ProfileRow, RecordRow};
 use crate::updater;
+
+static STATUS_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn bump_status_gen() -> u64 {
+    STATUS_GEN.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 #[derive(Clone)]
 pub(crate) struct UiContext {
@@ -341,6 +347,7 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
 }
 
 pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
+    let token = bump_status_gen();
     timer.stop();
     window.set_status_text(msg.into());
     window.set_is_error(is_error);
@@ -349,7 +356,9 @@ pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error
         let weak = window.as_weak();
         let delay = Duration::from_secs(if is_error { 9 } else { 5 });
         timer.start(TimerMode::SingleShot, delay, move || {
-            if let Some(w) = weak.upgrade() {
+            if STATUS_GEN.load(Ordering::Relaxed) == token
+                && let Some(w) = weak.upgrade()
+            {
                 w.set_status_text("".into());
             }
         });
@@ -357,9 +366,12 @@ pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error
 }
 
 pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
+    let token = bump_status_gen();
     let delay = Duration::from_secs(if is_error { 9 } else { 5 });
     Timer::single_shot(delay, move || {
-        if let Some(w) = weak.upgrade() {
+        if STATUS_GEN.load(Ordering::Relaxed) == token
+            && let Some(w) = weak.upgrade()
+        {
             w.set_status_text("".into());
         }
     });

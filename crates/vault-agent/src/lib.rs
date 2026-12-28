@@ -32,8 +32,27 @@ where
 
     // Bind only as a single-instance lock; if another agent is already alive, it polls the queue itself.
     let endpoint = endpoint_name(EndpointKind::Agent);
-    let Ok(_single_instance_lock) = IpcServer::bind(&endpoint) else {
-        return;
+    let _single_instance_lock = match IpcServer::bind(&endpoint) {
+        Ok(server) => server,
+        Err(_) => {
+            #[cfg(target_os = "macos")]
+            {
+                // Remove a stale Unix socket file left behind after a crash or SIGKILL.
+                let sock = std::env::temp_dir().join(format!("{endpoint}.sock"));
+                if sock.exists()
+                    && vault_ipc::send_request(&endpoint, &vault_ipc::IpcRequest::AgentPing)
+                        .is_err()
+                {
+                    let _ = std::fs::remove_file(&sock);
+                }
+                let Ok(server) = IpcServer::bind(&endpoint) else {
+                    return;
+                };
+                server
+            }
+            #[cfg(not(target_os = "macos"))]
+            return;
+        }
     };
 
     let mut state = AgentState::new(load_pending_items(&paths.db_path));

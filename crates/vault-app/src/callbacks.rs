@@ -9,9 +9,9 @@ use crate::app_state::{
 };
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
-    UiContext, auto_clear_toast, auto_lock_from_ui, hide_mode_from_index, lock_mode_from_index,
-    open_lock_view, open_paused_action_view, open_unlock_view, refresh_lists, refresh_ui,
-    resize_and_center, set_status, spawn_job_with_progress,
+    UiContext, auto_clear_toast, auto_lock_from_ui, bump_status_gen, hide_mode_from_index,
+    lock_mode_from_index, open_lock_view, open_paused_action_view, open_unlock_view, refresh_lists,
+    refresh_ui, resize_and_center, set_status, spawn_job_with_progress,
 };
 use crate::updater;
 
@@ -25,6 +25,7 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let timer = Rc::clone(&ctx.status_timer);
     window.on_dismiss_status(move || {
+        bump_status_gen();
         timer.stop();
         if let Some(w) = weak.upgrade() {
             w.set_status_text("".into());
@@ -681,6 +682,7 @@ fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
     let pending_cb = Arc::clone(&ctx.pending_update);
     window.on_check_updates(move || {
         if let Some(w) = weak.upgrade() {
+            bump_status_gen();
             w.set_is_error(false);
             w.set_status_text("Checking GitHub Releases for updates...".into());
         }
@@ -707,6 +709,7 @@ fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
                         if let Ok(mut slot) = pending_inner.lock() {
                             *slot = Some(info);
                         }
+                        bump_status_gen();
                         w.set_available_update(ver.as_str().into());
                         w.set_is_error(false);
                         w.set_status_text(
@@ -730,6 +733,7 @@ fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
             return;
         };
         if let Some(w) = weak.upgrade() {
+            bump_status_gen();
             w.set_is_error(false);
             w.set_status_text(
                 format!("Downloading & verifying v{} (SHA-256)...", info.version).into(),

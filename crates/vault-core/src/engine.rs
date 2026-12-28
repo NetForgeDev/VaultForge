@@ -196,7 +196,7 @@ pub fn lock_bundle_with_progress(
     opts: &LockOptions<'_>,
     progress: Option<&crate::sealed::ProgressTracker>,
 ) -> VaultResult<LockResult> {
-    let mut effective_opts = LockOptions {
+    let effective_opts = LockOptions {
         password: opts.password,
         mode: LockMode::FullStream,
         create_recovery_key: opts.create_recovery_key,
@@ -205,7 +205,6 @@ pub fn lock_bundle_with_progress(
         chunk_size: opts.chunk_size,
         quick_header_bytes: opts.quick_header_bytes,
     };
-    effective_opts.mode = LockMode::FullStream;
 
     let display_name = match (kind, sources) {
         (ItemKind::Directory, [single]) => file_name_utf8(single)?,
@@ -338,17 +337,11 @@ pub fn unlock_vault_with_progress(
         return unlock_quick_in_place(vault_path, dest_dir, secret, remove_vault);
     }
     if crate::sealed::is_sealed_stub(vault_path) {
-        if let Ok(res) = crate::shield::unlock_drive_in_place(
-            vault_path,
-            match secret {
-                UnlockSecret::Password(s) => UnlockSecret::Password(s),
-                UnlockSecret::RecoveryKey(s) => UnlockSecret::RecoveryKey(s),
-            },
-            progress,
-        ) {
-            return Ok(res);
+        let stub = crate::sealed::open_sealed_stub(vault_path, secret)?;
+        if stub.is_in_place() && stub.is_drive_root() {
+            return crate::shield::unlock_opened_drive_in_place(stub, progress);
         }
-        return crate::sealed::unlock_sealed_path(vault_path, dest_dir, secret, progress);
+        return crate::sealed::unlock_opened_sealed_stub(stub, dest_dir, progress);
     }
     if crate::inplace_full::is_full_in_place_footer(vault_path) {
         return crate::inplace_full::unlock_file_in_place(
@@ -430,18 +423,21 @@ pub fn unlock_vault_with_progress(
                 header.stream_nonce_prefix,
                 header.chunk_size as usize,
             );
-            archive::unpack_archive_with_progress(&mut dec, dest_dir, progress).map_err(
-                |e| match e {
-                    VaultError::Io(io_err) => dec.take_error(io_err),
-                    other => other,
-                },
-            )?;
+            let created_roots =
+                archive::unpack_archive_unique_with_progress(&mut dec, dest_dir, progress)
+                    .map_err(|e| match e {
+                        VaultError::Io(io_err) => dec.take_error(io_err),
+                        other => other,
+                    })?;
             drop(dec);
             if remove_vault {
                 fs::remove_file(vault_path)?;
             }
             let restored_path = if meta.item_kind == ItemKind::Directory {
-                dest_dir.join(sanitize_file_name(&meta.original_name)?)
+                match created_roots.into_iter().next() {
+                    Some(p) => p,
+                    None => dest_dir.join(sanitize_file_name(&meta.original_name)?),
+                }
             } else {
                 dest_dir.to_path_buf()
             };
@@ -561,47 +557,17 @@ fn unlock_quick_in_place(
 }
 
 fn is_quick_v2_footer(path: &Path) -> VaultResult<bool> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    if len < QUICK_FOOTER_TRAILER_LEN as u64 {
-        return Ok(false);
-    }
-    file.seek(SeekFrom::End(-(QUICK_FOOTER_MAGIC.len() as i64)))?;
-    let mut tail = [0u8; QUICK_FOOTER_MAGIC.len()];
-    file.read_exact(&mut tail)?;
-    Ok(has_quick_footer_magic(&tail))
+    Ok(crate::header_ops::has_footer_magic(
+        path,
+        &QUICK_FOOTER_MAGIC,
+        QUICK_FOOTER_TRAILER_LEN,
+    ))
 }
 
 fn read_quick_footer(path: &Path) -> VaultResult<(PublicHeader, [u8; TAG_LEN], u64)> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < (QUICK_FOOTER_TRAILER_LEN + TAG_LEN) as u64 {
-        return Err(VaultError::InvalidFormat);
-    }
-
-    file.seek(SeekFrom::End(-(QUICK_FOOTER_TRAILER_LEN as i64)))?;
-    let mut trailer = [0u8; QUICK_FOOTER_TRAILER_LEN];
-    file.read_exact(&mut trailer)?;
-    let footer_len = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]) as u64;
-    if !has_quick_footer_magic(&trailer[4..]) {
-        return Err(VaultError::InvalidFormat);
-    }
-
-    let total_footer = footer_len + QUICK_FOOTER_TRAILER_LEN as u64;
-    if footer_len <= TAG_LEN as u64 || total_footer > file_len {
-        return Err(VaultError::InvalidFormat);
-    }
-    let payload_len = file_len - total_footer;
-    file.seek(SeekFrom::Start(payload_len))?;
-
-    let mut footer_bytes = vec![0u8; footer_len as usize];
-    file.read_exact(&mut footer_bytes)?;
-    let tag_offset = footer_bytes.len() - TAG_LEN;
-    let mut cursor = io::Cursor::new(&footer_bytes[..tag_offset]);
-    let (header, _) = read_header(&mut cursor)?;
-    let tag: [u8; TAG_LEN] = footer_bytes[tag_offset..]
-        .try_into()
-        .map_err(|_| VaultError::InvalidFormat)?;
+    let (header, rest, payload_len) =
+        crate::header_ops::read_footer_parts(path, &QUICK_FOOTER_MAGIC, QUICK_FOOTER_TRAILER_LEN)?;
+    let tag: [u8; TAG_LEN] = rest.try_into().map_err(|_| VaultError::InvalidFormat)?;
     Ok((header, tag, payload_len))
 }
 

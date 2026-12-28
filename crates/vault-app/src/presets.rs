@@ -112,15 +112,8 @@ pub fn presets_dir_from_db(db_path: &Path) -> PathBuf {
 }
 
 fn hash_path(path: &Path) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let norm = path.to_string_lossy().to_ascii_lowercase();
-    let digest = Sha256::digest(norm.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    vault_core::crypto::hex_encode(&Sha256::digest(norm.as_bytes()))
 }
 
 #[cfg(test)]

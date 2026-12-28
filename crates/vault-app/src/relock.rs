@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -5,13 +6,21 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use vault_core::LockMode;
 use vault_db::{HideMode, ItemState, VaultStore};
-use vault_platform::{delete_relock_spec, load_relock_spec, store_relock_spec};
+use vault_platform::{
+    delete_recovery_key, delete_relock_spec, load_relock_spec, store_recovery_key,
+};
 use zeroize::Zeroizing;
 
 use crate::app_state::{LockJob, execute_lock_job};
+use crate::pending_sync::{
+    PendingRecordData, PendingSyncEvent, enqueue_event, load_encrypted_json, queue_dir,
+    save_encrypted_json, zeroizing_string,
+};
 use crate::presets::{ItemLockPreset, PublicPresets, presets_dir_from_db};
 
 pub const RELOCK_QUEUE_FILE: &str = "relock-queue.json";
+const RELOCK_SPECS_ENC_FILE: &str = "relock-specs.enc";
+const RELOCK_AAD: &[u8] = b"VF-RELOCK-SPECS-V1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
@@ -30,7 +39,8 @@ pub struct RelockSpec {
     pub obfuscate_name: bool,
     pub create_recovery: bool,
     pub quick_header_bytes: u64,
-    pub password: String,
+    #[serde(with = "zeroizing_string")]
+    pub password: Zeroizing<String>,
     pub timeout_secs: u64,
     #[serde(default)]
     pub delete_protected: bool,
@@ -64,16 +74,31 @@ pub fn save_queue(db_path: &Path, entries: &[QueueEntry]) {
     }
 }
 
+fn specs_path(db_path: &Path) -> PathBuf {
+    queue_dir(db_path).join(RELOCK_SPECS_ENC_FILE)
+}
+
+fn load_all_specs(db_path: &Path) -> HashMap<String, RelockSpec> {
+    load_encrypted_json(&specs_path(db_path), RELOCK_AAD).unwrap_or_default()
+}
+
+fn save_all_specs(db_path: &Path, specs: &HashMap<String, RelockSpec>) -> Result<(), String> {
+    let path = specs_path(db_path);
+    if specs.is_empty() {
+        let _ = fs::remove_file(path);
+        return Ok(());
+    }
+    save_encrypted_json(&path, RELOCK_AAD, specs)
+}
+
 pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
     if spec.timeout_secs == 0 {
         cancel_relock(db_path, &spec.id);
         return;
     }
-    let Ok(json) = serde_json::to_string(spec) else {
-        return;
-    };
-    let zero_json = Zeroizing::new(json);
-    if store_relock_spec(&spec.id, zero_json.as_str()).is_err() {
+    let mut specs = load_all_specs(db_path);
+    specs.insert(spec.id.clone(), spec.clone());
+    if save_all_specs(db_path, &specs).is_err() {
         return;
     }
 
@@ -91,6 +116,10 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
 
 pub fn cancel_relock(db_path: &Path, record_id: &str) {
     let _ = delete_relock_spec(record_id);
+    let mut specs = load_all_specs(db_path);
+    if specs.remove(record_id).is_some() {
+        let _ = save_all_specs(db_path, &specs);
+    }
     let mut entries = load_queue(db_path);
     let before = entries.len();
     entries.retain(|e| e.id != record_id);
@@ -103,6 +132,7 @@ pub fn clear_all_relocks(db_path: &Path) {
     for entry in load_queue(db_path) {
         let _ = delete_relock_spec(&entry.id);
     }
+    let _ = fs::remove_file(specs_path(db_path));
     save_queue(db_path, &[]);
 }
 
@@ -117,16 +147,20 @@ pub fn notify_agent_state(needs_running: bool) {
 pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     let platform = vault_platform::current_platform();
     let paths = platform.app_paths().map_err(|e| e.to_string())?;
-    let Some(raw) = load_relock_spec(record_id).map_err(|e| e.to_string())? else {
-        cancel_relock(&paths.db_path, record_id);
-        return Err("missing relock spec in OS keyring (removed stale queue entry)".to_owned());
-    };
-    let spec: RelockSpec = match serde_json::from_str(raw.as_str()) {
-        Ok(s) => s,
-        Err(err) => {
-            cancel_relock(&paths.db_path, record_id);
-            return Err(format!("invalid relock spec JSON: {err}"));
+    let spec = if let Some(s) = load_all_specs(&paths.db_path).remove(record_id) {
+        s
+    } else if let Some(raw) = load_relock_spec(record_id).map_err(|e| e.to_string())? {
+        // Backwards compatibility for relock specs queued by <= 1.7.0.
+        match serde_json::from_str::<RelockSpec>(raw.as_str()) {
+            Ok(s) => s,
+            Err(err) => {
+                cancel_relock(&paths.db_path, record_id);
+                return Err(format!("invalid legacy relock spec JSON: {err}"));
+            }
         }
+    } else {
+        cancel_relock(&paths.db_path, record_id);
+        return Err("missing relock spec (removed stale queue entry)".to_owned());
     };
     if !spec.restored_path.exists() {
         cancel_relock(&paths.db_path, record_id);
@@ -139,7 +173,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     let job = LockJob {
         paths: vec![spec.restored_path.clone()],
         skipped_already_locked: 0,
-        secret: Zeroizing::new(spec.password.clone()),
+        secret: spec.password.clone(),
         profile_id: None,
         auto_lock_secs: Some(spec.timeout_secs),
         mode: spec.mode,
@@ -155,7 +189,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     // On failure (e.g. file open in Word/VLC), keep the spec so the agent retries after cooldown.
     let outcome = execute_lock_job(job)?;
 
-    // Persist locked state and presets BEFORE clearing the queue.
+    // Persist locked state, presets, and fresh Recovery Key BEFORE clearing the queue.
     let dir = presets_dir_from_db(&paths.db_path);
     let mut presets = PublicPresets::load(&dir);
     for (rec, _) in &outcome.new_records {
@@ -175,13 +209,39 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         );
     }
 
-    if !VaultStore::is_encrypted(&paths.db_path).unwrap_or(true)
-        && let Ok(mut store) = VaultStore::open_or_create(&paths.db_path, None)
-        && let Some((rec, _)) = outcome.new_records.into_iter().next()
-    {
-        let _ = store.set_record_state(&spec.id, ItemState::Locked);
-        let _ = store.relocate_record(&spec.id, rec.vault_path);
-        let _ = store.save();
+    if let Some((rec, new_rk)) = outcome.new_records.into_iter().next() {
+        if !VaultStore::is_encrypted(&paths.db_path).unwrap_or(true)
+            && let Ok(mut store) = VaultStore::open_or_create(&paths.db_path, None)
+        {
+            let target_id = store
+                .records()
+                .iter()
+                .find(|r| r.id == spec.id || r.original_path == rec.original_path)
+                .map(|r| r.id.clone());
+            let saved_id = match target_id {
+                Some(id) => {
+                    let _ = store.set_record_state(&id, ItemState::Locked);
+                    let _ = store.relocate_record(&id, rec.vault_path);
+                    Some(id)
+                }
+                None => store.upsert_record(rec).ok(),
+            };
+            if let Some(id) = saved_id {
+                match new_rk {
+                    Some(key) => {
+                        let _ = store_recovery_key(&id, key.as_str());
+                    }
+                    None => {
+                        let _ = delete_recovery_key(&id);
+                    }
+                }
+            }
+            let _ = store.save();
+        } else {
+            // Queue the relocked record & its fresh Recovery Key for Dashboard unlock sync.
+            let data = PendingRecordData::from_new_record(&rec, new_rk.as_ref());
+            enqueue_event(&paths.db_path, &PendingSyncEvent::Locked(data));
+        }
     }
 
     cancel_relock(&paths.db_path, record_id);

@@ -1,14 +1,18 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use vault_core::crypto::random_bytes;
+use vault_core::crypto::{NONCE_LEN, decrypt_bytes, encrypt_bytes, hex_encode, random_bytes};
 use vault_core::{ItemKind, LockMode};
 use vault_db::{HideMode, NewRecord};
-use vault_platform::{delete_pending_sync, load_pending_sync, store_pending_sync};
+use vault_platform::{delete_pending_sync, load_or_create_queue_key, load_pending_sync};
 use zeroize::Zeroizing;
 
-const PENDING_INDEX_FILE: &str = "pending-sync.json";
+const LEGACY_PENDING_INDEX_FILE: &str = "pending-sync.json";
+const PENDING_SYNC_ENC_FILE: &str = "pending-sync.enc";
+const PENDING_AAD: &[u8] = b"VF-PENDING-SYNC-V1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingRecordData {
@@ -22,7 +26,12 @@ pub struct PendingRecordData {
     pub hide_mode: HideMode,
     pub obfuscate_name: bool,
     pub create_recovery: bool,
-    pub recovery_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_zeroizing_string"
+    )]
+    pub recovery_key: Option<Zeroizing<String>>,
     #[serde(default)]
     pub delete_protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,7 +51,7 @@ impl PendingRecordData {
             hide_mode: rec.hide_mode,
             obfuscate_name: rec.obfuscate_name,
             create_recovery: rec.create_recovery,
-            recovery_key: recovery_key.map(|k| k.to_string()),
+            recovery_key: recovery_key.cloned(),
             delete_protected: rec.delete_protected,
             resume_path: rec.resume_path.clone(),
         }
@@ -63,7 +72,7 @@ impl PendingRecordData {
             delete_protected: self.delete_protected,
             resume_path: self.resume_path,
         };
-        (rec, self.recovery_key.map(Zeroizing::new))
+        (rec, self.recovery_key)
     }
 }
 
@@ -80,74 +89,124 @@ pub enum PendingSyncEvent {
     },
 }
 
-/// Persists event payloads strictly inside the OS keyring and keeps only random IDs on disk.
+/// Persists event payloads in an AES-256-GCM encrypted file keyed by the OS keyring
+/// so large paths never hit OS credential-store blob size limits.
 pub fn enqueue_event(db_path: &Path, event: &PendingSyncEvent) {
-    let Ok(bytes) = random_bytes::<8>() else {
-        return;
-    };
-    let id = format!(
-        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]
-    );
-    let Ok(json) = serde_json::to_string(event) else {
-        return;
-    };
-    let zero_json = Zeroizing::new(json);
-    if store_pending_sync(&id, zero_json.as_str()).is_err() {
-        return;
-    }
-
-    let mut ids = load_index(db_path);
-    ids.push(id);
-    save_index(db_path, &ids);
+    let path = queue_dir(db_path).join(PENDING_SYNC_ENC_FILE);
+    let mut events: Vec<PendingSyncEvent> =
+        load_encrypted_json(&path, PENDING_AAD).unwrap_or_default();
+    events.push(event.clone());
+    let _ = save_encrypted_json(&path, PENDING_AAD, &events);
 }
 
 pub fn has_pending_events(db_path: &Path) -> bool {
-    index_path(db_path).exists()
+    let dir = queue_dir(db_path);
+    dir.join(PENDING_SYNC_ENC_FILE).exists() || dir.join(LEGACY_PENDING_INDEX_FILE).exists()
 }
 
 pub fn drain_events(db_path: &Path) -> Vec<PendingSyncEvent> {
-    let ids = load_index(db_path);
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    let mut events = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let Ok(Some(raw)) = load_pending_sync(&id)
-            && let Ok(event) = serde_json::from_str::<PendingSyncEvent>(raw.as_str())
-        {
-            events.push(event);
+    let dir = queue_dir(db_path);
+    let enc_path = dir.join(PENDING_SYNC_ENC_FILE);
+    let mut events: Vec<PendingSyncEvent> =
+        load_encrypted_json(&enc_path, PENDING_AAD).unwrap_or_default();
+    let _ = fs::remove_file(&enc_path);
+
+    // Drain any legacy keyring-backed entries left by <= 1.7.0 installs.
+    let legacy_index = dir.join(LEGACY_PENDING_INDEX_FILE);
+    if let Ok(bytes) = fs::read(&legacy_index)
+        && let Ok(ids) = serde_json::from_slice::<Vec<String>>(&bytes)
+    {
+        for id in ids {
+            if let Ok(Some(raw)) = load_pending_sync(&id)
+                && let Ok(ev) = serde_json::from_str::<PendingSyncEvent>(raw.as_str())
+            {
+                events.push(ev);
+            }
+            let _ = delete_pending_sync(&id);
         }
-        let _ = delete_pending_sync(&id);
+        let _ = fs::remove_file(&legacy_index);
     }
-    save_index(db_path, &[]);
     events
 }
 
-fn index_path(db_path: &Path) -> PathBuf {
+pub(crate) fn load_encrypted_json<T: DeserializeOwned>(path: &Path, aad: &[u8]) -> Option<T> {
+    let blob = fs::read(path).ok()?;
+    if blob.len() <= NONCE_LEN {
+        return None;
+    }
+    let key = load_or_create_queue_key().ok()?;
+    let nonce: [u8; NONCE_LEN] = blob[..NONCE_LEN].try_into().ok()?;
+    let plain = decrypt_bytes(&key, &nonce, &blob[NONCE_LEN..], aad).ok()?;
+    serde_json::from_slice(&plain).ok()
+}
+
+pub(crate) fn save_encrypted_json<T: Serialize>(
+    path: &Path,
+    aad: &[u8],
+    value: &T,
+) -> Result<(), String> {
+    let key = load_or_create_queue_key().map_err(|e| e.to_string())?;
+    let json = Zeroizing::new(serde_json::to_vec(value).map_err(|e| e.to_string())?);
+    let nonce = random_bytes::<NONCE_LEN>().map_err(|e| e.to_string())?;
+    let ct = encrypt_bytes(&key, &nonce, &json, aad).map_err(|e| e.to_string())?;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let suffix = random_bytes::<4>().map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("{}.tmp", hex_encode(&suffix)));
+    let res = (|| -> Result<(), String> {
+        let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(&nonce).map_err(|e| e.to_string())?;
+        file.write_all(&ct).map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(err) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+pub(crate) fn queue_dir(db_path: &Path) -> PathBuf {
     db_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(PENDING_INDEX_FILE)
+        .to_path_buf()
 }
 
-fn load_index(db_path: &Path) -> Vec<String> {
-    let Ok(bytes) = fs::read(index_path(db_path)) else {
-        return Vec::new();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+pub(crate) mod zeroizing_string {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    pub fn serialize<S: Serializer>(val: &Zeroizing<String>, ser: S) -> Result<S::Ok, S::Error> {
+        ser.serialize_str(val.as_str())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Zeroizing<String>, D::Error> {
+        Ok(Zeroizing::new(String::deserialize(de)?))
+    }
 }
 
-fn save_index(db_path: &Path, ids: &[String]) {
-    let path = index_path(db_path);
-    if ids.is_empty() {
-        let _ = fs::remove_file(path);
-        return;
+mod opt_zeroizing_string {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    pub fn serialize<S: Serializer>(
+        val: &Option<Zeroizing<String>>,
+        ser: S,
+    ) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(s) => ser.serialize_some(s.as_str()),
+            None => ser.serialize_none(),
+        }
     }
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_vec(ids) {
-        let _ = fs::write(path, json);
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<Zeroizing<String>>, D::Error> {
+        Ok(Option::<String>::deserialize(de)?.map(Zeroizing::new))
     }
 }

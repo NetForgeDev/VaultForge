@@ -14,8 +14,9 @@ pub use adapter::{
 };
 pub use keyring_store::{
     delete_pending_sync, delete_profile_secret, delete_recovery_key, delete_relock_spec,
-    load_pending_sync, load_profile_secret, load_recovery_key, load_relock_spec,
-    store_pending_sync, store_profile_secret, store_recovery_key, store_relock_spec,
+    load_or_create_queue_key, load_pending_sync, load_profile_secret, load_recovery_key,
+    load_relock_spec, store_pending_sync, store_profile_secret, store_recovery_key,
+    store_relock_spec,
 };
 
 pub fn current_platform() -> Box<dyn PlatformAdapter> {

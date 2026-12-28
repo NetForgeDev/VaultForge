@@ -97,6 +97,56 @@ pub struct SealedLockOutput {
     pub stealth_root: PathBuf,
 }
 
+pub struct UnlockedStub {
+    pub vault_path: PathBuf,
+    pub header: PublicHeader,
+    pub(crate) manifest: SealedManifest,
+    pub(crate) dek: Zeroizing<[u8; KEY_LEN]>,
+}
+
+impl UnlockedStub {
+    pub fn lock_mode(&self) -> LockMode {
+        self.header.mode
+    }
+
+    pub fn is_in_place(&self) -> bool {
+        self.manifest.in_place
+    }
+
+    pub fn is_drive_root(&self) -> bool {
+        self.manifest.drive_root
+    }
+
+    pub fn storage_dir(&self) -> PathBuf {
+        let parent = self.vault_path.parent().unwrap_or_else(|| Path::new("."));
+        parent
+            .join(SEALED_STORAGE_DIR)
+            .join(&self.manifest.store_id)
+    }
+
+    pub fn in_place_drive_subdirs(&self) -> Vec<PathBuf> {
+        if !self.manifest.in_place || !self.manifest.drive_root {
+            return Vec::new();
+        }
+        let root = self.vault_path.parent().unwrap_or_else(|| Path::new("."));
+        self.manifest
+            .drive_subdirs
+            .iter()
+            .filter_map(|name| validate_rel_path(name).ok().map(|rel| root.join(rel)))
+            .collect()
+    }
+}
+
+pub fn open_sealed_stub(vault_path: &Path, secret: UnlockSecret<'_>) -> VaultResult<UnlockedStub> {
+    let (header, manifest, dek) = read_stub(vault_path, secret)?;
+    Ok(UnlockedStub {
+        vault_path: vault_path.to_path_buf(),
+        header,
+        manifest,
+        dek,
+    })
+}
+
 pub fn lock_sealed_path(
     source: &Path,
     vault_path: &Path,
@@ -225,10 +275,18 @@ pub fn unlock_sealed_path(
     secret: UnlockSecret<'_>,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<UnlockResult> {
-    let (header, manifest, dek) = read_stub(vault_path, secret)?;
-    let parent = vault_path.parent().unwrap_or_else(|| Path::new("."));
+    let stub = open_sealed_stub(vault_path, secret)?;
+    unlock_opened_sealed_stub(stub, dest_dir, progress)
+}
+
+pub fn unlock_opened_sealed_stub(
+    stub: UnlockedStub,
+    dest_dir: &Path,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<UnlockResult> {
+    let parent = stub.vault_path.parent().unwrap_or_else(|| Path::new("."));
     let stealth_root = parent.join(SEALED_STORAGE_DIR);
-    let storage_dir = stealth_root.join(&manifest.store_id);
+    let storage_dir = stealth_root.join(&stub.manifest.store_id);
     let data_path = storage_dir.join(DATA_SUBDIR);
     if !data_path.exists() {
         return Err(VaultError::InvalidPath(format!(
@@ -237,60 +295,16 @@ pub fn unlock_sealed_path(
         )));
     }
 
-    if let Some(p) = progress {
-        p.files_total
-            .store(manifest.files.len() as u64, Ordering::Relaxed);
-        let total_head: u64 = manifest.files.iter().map(|f| f.head_len as u64).sum();
-        p.bytes_total.store(total_head, Ordering::Relaxed);
-    }
-
-    for (idx, entry) in manifest.files.iter().enumerate() {
-        if progress.is_some_and(ProgressTracker::wait_while_paused) {
-            for prev in &manifest.files[..idx] {
-                if let Ok(prev_rel) = validate_rel_path(&prev.rel_path) {
-                    let _ = seal_file_header(
-                        &data_path.join(prev_rel),
-                        prev.head_len,
-                        &dek,
-                        &header.stream_nonce_prefix,
-                        prev.file_index,
-                    );
-                }
-            }
-            return Err(VaultError::Cancelled);
-        }
-        let rel = validate_rel_path(&entry.rel_path)?;
-        let full_path = data_path.join(rel);
-        if let Err(err) = unseal_file_header(
-            &full_path,
-            entry.head_len,
-            &entry.tag,
-            &dek,
-            &header.stream_nonce_prefix,
-            entry.file_index,
-        ) {
-            for prev in &manifest.files[..idx] {
-                if let Ok(prev_rel) = validate_rel_path(&prev.rel_path) {
-                    let _ = seal_file_header(
-                        &data_path.join(prev_rel),
-                        prev.head_len,
-                        &dek,
-                        &header.stream_nonce_prefix,
-                        prev.file_index,
-                    );
-                }
-            }
-            return Err(err);
-        }
-        if let Some(p) = progress {
-            p.files_done.fetch_add(1, Ordering::Relaxed);
-            p.bytes_done
-                .fetch_add(entry.head_len as u64, Ordering::Relaxed);
-        }
-    }
+    unseal_manifest_entries(
+        &data_path,
+        &stub.manifest.files,
+        &stub.dek,
+        &stub.header.stream_nonce_prefix,
+        progress,
+    )?;
 
     fs::create_dir_all(dest_dir)?;
-    let restored_path = if manifest.drive_root {
+    let restored_path = if stub.manifest.drive_root {
         for entry in fs::read_dir(&data_path)? {
             let entry = entry?;
             let name = entry
@@ -303,7 +317,7 @@ pub fn unlock_sealed_path(
         let _ = fs::remove_dir_all(&data_path);
         dest_dir.to_path_buf()
     } else {
-        let safe_name = validate_rel_path(&manifest.meta.original_name)?;
+        let safe_name = validate_rel_path(&stub.manifest.meta.original_name)?;
         let target = crate::engine::unique_restored_path(dest_dir, &safe_name.to_string_lossy());
         fs::rename(&data_path, &target)?;
         target
@@ -311,12 +325,65 @@ pub fn unlock_sealed_path(
     let _ = fs::remove_dir_all(&storage_dir);
     // Clean up `.vaultforge-data` when no sealed containers remain on this folder.
     let _ = fs::remove_dir(&stealth_root);
-    let _ = fs::remove_file(vault_path);
+    let _ = fs::remove_file(&stub.vault_path);
 
     Ok(UnlockResult {
         restored_path,
-        metadata: manifest.meta,
+        metadata: stub.manifest.meta,
     })
+}
+
+pub(crate) fn unseal_manifest_entries(
+    root: &Path,
+    entries: &[SealedFileEntry],
+    dek: &[u8; KEY_LEN],
+    prefix: &[u8; 8],
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<()> {
+    if let Some(p) = progress {
+        p.files_total.store(entries.len() as u64, Ordering::Relaxed);
+        let total_head: u64 = entries.iter().map(|f| f.head_len as u64).sum();
+        p.bytes_total.store(total_head, Ordering::Relaxed);
+    }
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let cancel_or_err = if progress.is_some_and(ProgressTracker::wait_while_paused) {
+            Some(VaultError::Cancelled)
+        } else {
+            validate_rel_path(&entry.rel_path)
+                .and_then(|rel| {
+                    unseal_file_header(
+                        &root.join(rel),
+                        entry.head_len,
+                        &entry.tag,
+                        dek,
+                        prefix,
+                        entry.file_index,
+                    )
+                })
+                .err()
+        };
+        if let Some(err) = cancel_or_err {
+            for prev in &entries[..idx] {
+                if let Ok(prev_rel) = validate_rel_path(&prev.rel_path) {
+                    let _ = seal_file_header(
+                        &root.join(prev_rel),
+                        prev.head_len,
+                        dek,
+                        prefix,
+                        prev.file_index,
+                    );
+                }
+            }
+            return Err(err);
+        }
+        if let Some(p) = progress {
+            p.files_done.fetch_add(1, Ordering::Relaxed);
+            p.bytes_done
+                .fetch_add(entry.head_len as u64, Ordering::Relaxed);
+        }
+    }
+    Ok(())
 }
 
 pub fn is_drive_root(path: &Path) -> bool {
@@ -536,6 +603,11 @@ pub(crate) fn is_reserved_drive_entry(path: &Path, name: &str) -> bool {
             | "bootmgr"
             | "bootnxt"
             | ".vaultforge-data"
+            | ".spotlight-v100"
+            | ".trashes"
+            | ".fseventsd"
+            | ".temporaryitems"
+            | "lost+found"
     ) {
         return true;
     }
@@ -740,14 +812,7 @@ fn stub_aad(header: &PublicHeader) -> Vec<u8> {
 }
 
 pub(crate) fn random_id() -> VaultResult<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let bytes = random_bytes::<8>()?;
-    let mut out = String::with_capacity(16);
-    for b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    Ok(out)
+    Ok(crate::crypto::hex_encode(&random_bytes::<8>()?))
 }
 
 #[cfg(test)]

@@ -4,6 +4,24 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-28
+
+### Fixed
+- **Crash/error-safe resume journal (`resume.rs`):** Keep `.vfg-resume` intact and synced on unexpected I/O errors (instead of deleting it without rolling back partially encrypted chunks), and validate journal length before reading.
+- **Working `Pause/Resume` & `Cancel` on in-place `Full AES` unlocks (`inplace_full.rs`):** Added pause/cancel checks with rollback inside `unlock_file_in_place` (both in-place and copy modes), synced rollback writes to disk, and removed the unused `completed_tags` buffer.
+- **Collision-safe & tamper-clean archive extraction (`archive.rs`):** Unpacking `Full AES` folders/bundles now maps colliding roots to unique names (never overwriting existing files) and cleans up partial roots on *any* error, not only `Cancelled`.
+- **Single-`Argon2id` sealed stub unlocking & accurate `LockMode` (`sealed.rs`, `shield.rs`, `jobs.rs`):** Added `UnlockedStub` / `open_sealed_stub` so unlocking a sealed folder, drive, or legacy stub derives `Argon2id` only once (instead of 3–4×) and records its true `LockMode`.
+- **Encrypted local queues (`pending-sync.enc` / `relock-specs.enc`):** Replaced raw JSON storage in Windows Credential Manager (2,560-byte blob limit) with `AES-256-GCM` files keyed by a single 32-byte OS-keyring key (`queue-key`), with automatic migration/drain of legacy `<= 1.7.0` entries.
+- **Auto-Lock Recovery Key & Master Password sync (`relock.rs`):** Persists freshly generated Recovery Keys on auto-relock (preventing dead keys in `Copy Key`) and enqueues `PendingSyncEvent::Locked` when Master Password is enabled.
+- **Metadata & protection preservation (`jobs.rs`, `controller.rs`, `main.rs`):** Preserved `profile_id`, `auto_lock_secs`, `obfuscate_name`, and `create_recovery` across `Resume`; restored `delete_protected` and ACLs on failed unlocks; rolled back in-place folders if `icacls` fails; called `sync_presets` and `scan_interrupted_journals` inside `run_master_gate`; made `VaultStore::set_master_password` / `disable_master_password` atomic before updating in-memory auth state.
+- **Toast timer race & settings churn (`ui_helpers.rs`, `callbacks.rs`, `controller.rs`):** Guarded toast dismissal with a thread-safe atomic generation counter (`STATUS_GEN`) and stopped rewriting autostart/spawning `--agent` on every keystroke in `Settings`.
+- **Portable updater & macOS agent socket (`updater.rs`, `vault-agent`):** Selects `-portable.exe` automatically in Windows portable mode and cleans up stale Unix `.sock` files left by crashed macOS agents.
+- **UI & cross-platform polish:** Hid `Auto-lock` during `Resume`/`Rollback` and `Recovery Key` unlock, hid `Pause` during `Rollback`, and added macOS/Linux reserved drive entries (`.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `lost+found`).
+
+### Changed
+- **DRY & cleanup:** Extracted shared `hex_encode`, `header_ops::{has_footer_magic, read_footer_parts}`, and `sealed::unseal_manifest_entries`; removed unused `AgentReload`/`AgentShutdown` IPC variants; wrapped `RelockSpec.password` and `PendingRecordData.recovery_key` in `Zeroizing`.
+- **Docs & reproducibility:** Updated `README.md`, `AGENTS.md`, and Slint default versions, and stopped ignoring `Cargo.lock` for reproducible binary builds.
+
 ## [1.7.0] - 2026-12-28
 
 ### Changed

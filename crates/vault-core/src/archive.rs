@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -77,8 +78,17 @@ pub fn unpack_archive_with_progress<R: Read>(
     dest_dir: &Path,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<()> {
+    unpack_archive_unique_with_progress(reader, dest_dir, progress).map(|_| ())
+}
+
+pub(crate) fn unpack_archive_unique_with_progress<R: Read>(
+    reader: &mut R,
+    dest_dir: &Path,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<Vec<PathBuf>> {
     fs::create_dir_all(dest_dir)?;
     let mut buf = vec![0u8; COPY_BUF_SIZE];
+    let mut root_map: HashMap<String, String> = HashMap::new();
     let mut created_roots: Vec<PathBuf> = Vec::new();
 
     let res = (|| -> VaultResult<()> {
@@ -92,18 +102,15 @@ pub fn unpack_archive_with_progress<R: Read>(
                 ENTRY_END => return Ok(()),
                 ENTRY_DIR => {
                     let rel = read_safe_rel_path(reader)?;
-                    let full = dest_dir.join(&rel);
-                    if rel.components().count() == 1 && !full.exists() {
-                        created_roots.push(full.clone());
-                    }
-                    fs::create_dir_all(full)?;
+                    let mapped =
+                        map_safe_rel_path(&rel, dest_dir, &mut root_map, &mut created_roots)?;
+                    fs::create_dir_all(dest_dir.join(mapped))?;
                 }
                 ENTRY_FILE => {
                     let rel = read_safe_rel_path(reader)?;
-                    let target = dest_dir.join(&rel);
-                    if rel.components().count() == 1 && !target.exists() {
-                        created_roots.push(target.clone());
-                    }
+                    let mapped =
+                        map_safe_rel_path(&rel, dest_dir, &mut root_map, &mut created_roots)?;
+                    let target = dest_dir.join(mapped);
                     if let Some(parent) = target.parent() {
                         fs::create_dir_all(parent)?;
                     }
@@ -117,7 +124,8 @@ pub fn unpack_archive_with_progress<R: Read>(
         }
     })();
 
-    if matches!(res, Err(VaultError::Cancelled)) {
+    // Clean up partially extracted roots on any error so tampered streams leave nothing on disk.
+    if let Err(err) = res {
         for p in created_roots {
             if p.is_dir() {
                 let _ = fs::remove_dir_all(p);
@@ -125,8 +133,40 @@ pub fn unpack_archive_with_progress<R: Read>(
                 let _ = fs::remove_file(p);
             }
         }
+        return Err(err);
     }
-    res
+    Ok(created_roots)
+}
+
+fn map_safe_rel_path(
+    rel: &Path,
+    dest_dir: &Path,
+    root_map: &mut HashMap<String, String>,
+    created_roots: &mut Vec<PathBuf>,
+) -> VaultResult<PathBuf> {
+    let mut comps = rel.components();
+    let Some(Component::Normal(first)) = comps.next() else {
+        return Err(VaultError::InvalidFormat);
+    };
+    let first_str = first.to_str().ok_or(VaultError::InvalidFormat)?.to_owned();
+    let mapped = if let Some(existing) = root_map.get(&first_str) {
+        existing.clone()
+    } else {
+        let candidate = crate::engine::unique_restored_path(dest_dir, &first_str);
+        let mapped_name = candidate
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(VaultError::InvalidFormat)?
+            .to_owned();
+        created_roots.push(candidate);
+        root_map.insert(first_str, mapped_name.clone());
+        mapped_name
+    };
+    let mut out = PathBuf::from(mapped);
+    for rest in comps {
+        out.push(rest);
+    }
+    Ok(out)
 }
 
 fn write_dir_recursive<W: Write>(

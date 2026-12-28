@@ -234,6 +234,8 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
                         let mut ctrl = st_done.borrow_mut();
                         ctrl.store = Some(store);
                         ctrl.flush_pending_sync();
+                        ctrl.sync_presets();
+                        ctrl.scan_interrupted_journals();
                     }
                     ok_done.set(true);
                     let _ = d.hide();

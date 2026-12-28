@@ -20,11 +20,13 @@ pub use resume::{
     rollback_resumed_lock,
 };
 pub use sealed::{
-    ProgressTracker, SEALED_STORAGE_DIR, SealedLockOutput, is_drive_root, is_os_drive,
-    is_sealed_stub, lock_drive_root, lock_sealed_path, peek_sealed_storage_dir, unlock_sealed_path,
+    ProgressTracker, SEALED_STORAGE_DIR, SealedLockOutput, UnlockedStub, is_drive_root,
+    is_os_drive, is_sealed_stub, lock_drive_root, lock_sealed_path, open_sealed_stub,
+    peek_sealed_storage_dir, unlock_opened_sealed_stub, unlock_sealed_path,
 };
 pub use shield::{
     folder_meta_path, is_locked_folder, is_shield_footer, lock_drive_in_place,
     lock_folder_in_place, lock_shield_file_in_place, peek_in_place_drive_subdirs,
-    unlock_drive_in_place, unlock_folder_in_place, unlock_shield_file_in_place,
+    unlock_drive_in_place, unlock_folder_in_place, unlock_opened_drive_in_place,
+    unlock_opened_folder_in_place, unlock_shield_file_in_place,
 };

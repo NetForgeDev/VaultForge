@@ -10,35 +10,19 @@ use crate::engine::{LockOptions, LockResult, UnlockResult, UnlockSecret};
 use crate::error::{VaultError, VaultResult};
 use crate::format::{
     FOLDER_META_FILE, ItemKind, LockMode, MAGIC, PublicHeader, SHIELD_FOOTER_MAGIC,
-    SHIELD_FOOTER_TRAILER_LEN, SecretMetadata, has_shield_footer_magic, read_header, write_header,
+    SHIELD_FOOTER_TRAILER_LEN, SecretMetadata, write_header,
 };
 use crate::header_ops::{
     HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
 };
 use crate::sealed::{
-    ProgressTracker, SealedFileEntry, SealedManifest, is_os_drive, is_reserved_drive_entry,
-    random_id, read_stub, rollback_headers, seal_file_header, unseal_file_header,
-    validate_rel_path, write_stub_file,
+    ProgressTracker, SealedFileEntry, SealedManifest, UnlockedStub, is_os_drive,
+    is_reserved_drive_entry, open_sealed_stub, random_id, rollback_headers, seal_file_header,
+    unseal_manifest_entries, write_stub_file,
 };
 
 pub fn is_shield_footer(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    if meta.len() < SHIELD_FOOTER_TRAILER_LEN as u64 {
-        return false;
-    }
-    if file
-        .seek(SeekFrom::End(-(SHIELD_FOOTER_MAGIC.len() as i64)))
-        .is_err()
-    {
-        return false;
-    }
-    let mut tail = [0u8; SHIELD_FOOTER_MAGIC.len()];
-    file.read_exact(&mut tail).is_ok() && has_shield_footer_magic(&tail)
+    crate::header_ops::has_footer_magic(path, &SHIELD_FOOTER_MAGIC, SHIELD_FOOTER_TRAILER_LEN)
 }
 
 pub fn is_locked_folder(folder: &Path) -> bool {
@@ -151,28 +135,11 @@ pub fn unlock_shield_file_in_place(
 }
 
 pub fn read_shield_footer(path: &Path) -> VaultResult<(PublicHeader, u64)> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len < SHIELD_FOOTER_TRAILER_LEN as u64 {
-        return Err(VaultError::InvalidFormat);
-    }
-    file.seek(SeekFrom::End(-(SHIELD_FOOTER_TRAILER_LEN as i64)))?;
-    let mut trailer = [0u8; SHIELD_FOOTER_TRAILER_LEN];
-    file.read_exact(&mut trailer)?;
-    let footer_len = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]) as u64;
-    if !has_shield_footer_magic(&trailer[4..]) {
-        return Err(VaultError::InvalidFormat);
-    }
-    let total_footer = footer_len + SHIELD_FOOTER_TRAILER_LEN as u64;
-    if footer_len == 0 || total_footer > file_len {
-        return Err(VaultError::InvalidFormat);
-    }
-    let payload_len = file_len - total_footer;
-    file.seek(SeekFrom::Start(payload_len))?;
-    let mut footer_bytes = vec![0u8; footer_len as usize];
-    file.read_exact(&mut footer_bytes)?;
-    let mut cursor = io::Cursor::new(footer_bytes.as_slice());
-    let (header, _) = read_header(&mut cursor)?;
+    let (header, _, payload_len) = crate::header_ops::read_footer_parts(
+        path,
+        &SHIELD_FOOTER_MAGIC,
+        SHIELD_FOOTER_TRAILER_LEN,
+    )?;
     Ok((header, payload_len))
 }
 
@@ -260,22 +227,29 @@ pub fn unlock_folder_in_place(
         (parent.to_path_buf(), folder_or_meta.to_path_buf())
     };
 
-    let (header, manifest, dek) = read_stub(&meta_path, secret)?;
-    if !manifest.in_place || manifest.drive_root {
+    let stub = open_sealed_stub(&meta_path, secret)?;
+    unlock_opened_folder_in_place(&folder, stub, progress)
+}
+
+pub fn unlock_opened_folder_in_place(
+    folder: &Path,
+    stub: UnlockedStub,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<UnlockResult> {
+    if !stub.manifest.in_place || stub.manifest.drive_root {
         return Err(VaultError::InvalidFormat);
     }
-
-    unseal_manifest_files(
-        &folder,
-        &manifest.files,
-        &dek,
-        &header.stream_nonce_prefix,
+    unseal_manifest_entries(
+        folder,
+        &stub.manifest.files,
+        &stub.dek,
+        &stub.header.stream_nonce_prefix,
         progress,
     )?;
-    let _ = fs::remove_file(&meta_path);
+    let _ = fs::remove_file(&stub.vault_path);
     Ok(UnlockResult {
-        restored_path: folder,
-        metadata: manifest.meta,
+        restored_path: folder.to_path_buf(),
+        metadata: stub.manifest.meta,
     })
 }
 
@@ -428,18 +402,7 @@ pub fn peek_in_place_drive_subdirs(
     vault_path: &Path,
     secret: UnlockSecret<'_>,
 ) -> VaultResult<Vec<PathBuf>> {
-    let (_, manifest, _) = read_stub(vault_path, secret)?;
-    if !manifest.in_place || !manifest.drive_root {
-        return Ok(Vec::new());
-    }
-    let root = vault_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut dirs = Vec::with_capacity(manifest.drive_subdirs.len());
-    for name in &manifest.drive_subdirs {
-        if let Ok(rel) = validate_rel_path(name) {
-            dirs.push(root.join(rel));
-        }
-    }
-    Ok(dirs)
+    Ok(open_sealed_stub(vault_path, secret)?.in_place_drive_subdirs())
 }
 
 pub fn unlock_drive_in_place(
@@ -447,85 +410,34 @@ pub fn unlock_drive_in_place(
     secret: UnlockSecret<'_>,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<UnlockResult> {
-    let (header, manifest, dek) = read_stub(vault_path, secret)?;
-    if !manifest.in_place || !manifest.drive_root {
+    let stub = open_sealed_stub(vault_path, secret)?;
+    unlock_opened_drive_in_place(stub, progress)
+}
+
+pub fn unlock_opened_drive_in_place(
+    stub: UnlockedStub,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<UnlockResult> {
+    if !stub.manifest.in_place || !stub.manifest.drive_root {
         return Err(VaultError::InvalidFormat);
     }
-    let drive_root = vault_path
+    let drive_root = stub
+        .vault_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-    unseal_manifest_files(
+    unseal_manifest_entries(
         &drive_root,
-        &manifest.files,
-        &dek,
-        &header.stream_nonce_prefix,
+        &stub.manifest.files,
+        &stub.dek,
+        &stub.header.stream_nonce_prefix,
         progress,
     )?;
-    let _ = fs::remove_file(vault_path);
+    let _ = fs::remove_file(&stub.vault_path);
     Ok(UnlockResult {
         restored_path: drive_root,
-        metadata: manifest.meta,
+        metadata: stub.manifest.meta,
     })
-}
-
-fn unseal_manifest_files(
-    root: &Path,
-    entries: &[SealedFileEntry],
-    dek: &[u8; KEY_LEN],
-    prefix: &[u8; 8],
-    progress: Option<&ProgressTracker>,
-) -> VaultResult<()> {
-    if let Some(p) = progress {
-        p.files_total.store(entries.len() as u64, Ordering::Relaxed);
-        let total_head: u64 = entries.iter().map(|f| f.head_len as u64).sum();
-        p.bytes_total.store(total_head, Ordering::Relaxed);
-    }
-
-    for (idx, entry) in entries.iter().enumerate() {
-        if progress.is_some_and(ProgressTracker::wait_while_paused) {
-            for prev in &entries[..idx] {
-                if let Ok(rel) = validate_rel_path(&prev.rel_path) {
-                    let _ = seal_file_header(
-                        &root.join(rel),
-                        prev.head_len,
-                        dek,
-                        prefix,
-                        prev.file_index,
-                    );
-                }
-            }
-            return Err(VaultError::Cancelled);
-        }
-        let rel = validate_rel_path(&entry.rel_path)?;
-        if let Err(err) = unseal_file_header(
-            &root.join(rel),
-            entry.head_len,
-            &entry.tag,
-            dek,
-            prefix,
-            entry.file_index,
-        ) {
-            for prev in &entries[..idx] {
-                if let Ok(prev_rel) = validate_rel_path(&prev.rel_path) {
-                    let _ = seal_file_header(
-                        &root.join(prev_rel),
-                        prev.head_len,
-                        dek,
-                        prefix,
-                        prev.file_index,
-                    );
-                }
-            }
-            return Err(err);
-        }
-        if let Some(p) = progress {
-            p.files_done.fetch_add(1, Ordering::Relaxed);
-            p.bytes_done
-                .fetch_add(entry.head_len as u64, Ordering::Relaxed);
-        }
-    }
-    Ok(())
 }
 
 fn collect_drive_nested(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResult<()> {

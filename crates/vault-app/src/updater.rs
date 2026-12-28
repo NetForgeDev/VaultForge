@@ -146,6 +146,9 @@ pub fn current_asset_name(version: &str) -> String {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     match os {
+        "windows" if vault_platform::adapter::is_portable_mode() => {
+            format!("VaultForge-{version}-windows-{arch}-portable.exe")
+        }
         "windows" => format!("VaultForge-{version}-windows-{arch}-setup.exe"),
         "macos" => format!("VaultForge-{version}-macos-{arch}.dmg"),
         _ => format!("VaultForge-{version}-linux-{arch}.tar.gz"),
@@ -184,14 +187,7 @@ fn parse_sha256sums(content: &str, asset_name: &str) -> Option<String> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    vault_core::crypto::hex_encode(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]
