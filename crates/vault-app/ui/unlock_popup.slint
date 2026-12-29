@@ -30,7 +30,7 @@ export component UnlockPopup inherits VfCard {
         CheckBox { text: "Unlock with Recovery Key instead of password"; checked <=> root.unlock-with-recovery; }
         HorizontalLayout {
             spacing: 8px;
-            VfLineEdit {
+            unlock-pw := VfLineEdit {
                 horizontal-stretch: 1;
                 focus-trigger: root.focus-nonce;
                 init => { self.focus-input(); }
@@ -38,6 +38,10 @@ export component UnlockPopup inherits VfCard {
                 placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-..." : "Enter password";
                 text <=> root.password-input;
                 accepted => { if !root.is-busy { root.submit-unlock(); } }
+            }
+            VfButton {
+                text: "Paste";
+                clicked => { if !root.is-busy { unlock-pw.paste-all(); } }
             }
             VfButton {
                 text: root.is-busy ? "Working..." : root.unlock-action-label;

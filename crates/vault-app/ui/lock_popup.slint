@@ -1,4 +1,4 @@
-import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
+import { CheckBox, ComboBox } from "std-widgets.slint";
 import { Theme, VfAutoLockRow, VfButton, VfCard, VfLineEdit, VfProgressBar, VfTabButton, VfTabTrack } from "components.slint";
 
 export component LockPopup inherits VfCard {
@@ -45,15 +45,23 @@ export component LockPopup inherits VfCard {
             Text { text: "Password profile"; color: Theme.muted; font-size: 12px; }
             ComboBox { height: 34px; model: root.profile-names; current-index <=> root.selected-profile-index; }
         }
-        VfLineEdit {
-            is-password: true;
-            focus-trigger: root.focus-nonce;
-            init => { self.focus-input(); }
-            placeholder-text: root.selected-profile-index == 0
-                ? "Enter lock password"
-                : "Enter profile password (optional if cached)";
-            text <=> root.password-input;
-            accepted => { if !root.is-busy { root.submit-lock(); } }
+        HorizontalLayout {
+            spacing: 8px;
+            lock-pw := VfLineEdit {
+                horizontal-stretch: 1;
+                is-password: true;
+                focus-trigger: root.focus-nonce;
+                init => { self.focus-input(); }
+                placeholder-text: root.selected-profile-index == 0
+                    ? "Enter lock password"
+                    : "Enter profile password (optional if cached)";
+                text <=> root.password-input;
+                accepted => { if !root.is-busy { root.submit-lock(); } }
+            }
+            VfButton {
+                text: "Paste";
+                clicked => { if !root.is-busy { lock-pw.paste-all(); } }
+            }
         }
         VerticalLayout {
             spacing: 6px;
@@ -114,13 +122,12 @@ export component LockPopup inherits VfCard {
                 Text { text: root.multi-keys-generated ? "Recovery Keys (also saved individually in Dashboard / OS keyring):" : "Save this Recovery Key somewhere safe (shown once):"; color: Theme.warning-text; font-size: 11px; }
                 HorizontalLayout {
                     spacing: 6px;
-                    rk-input := LineEdit { height: 34px; horizontal-stretch: 1; text: root.recovery-key-output; read-only: true; }
+                    rk-input := VfLineEdit { horizontal-stretch: 1; text: root.recovery-key-output; read-only: true; }
                     VfButton {
                         text: "Copy";
                         compact: true;
                         clicked => {
-                            rk-input.select-all();
-                            rk-input.copy();
+                            rk-input.copy-all();
                             root.copied-recovery-key();
                         }
                     }

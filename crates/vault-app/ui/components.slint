@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit } from "std-widgets.slint";
+import { ComboBox } from "std-widgets.slint";
 
 export global Theme {
     in-out property <int> theme-index: 0;
@@ -212,6 +212,7 @@ export component VfLineEdit inherits Rectangle {
     }
 
     public function paste-all() {
+        input.focus();
         input.select-all();
         input.paste();
         root.edited(root.text);
@@ -237,24 +238,67 @@ export component VfLineEdit inherits Rectangle {
         overflow: elide;
     }
 
-    TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
-    }
-
-    input := TextInput {
-        x: 10px;
-        width: parent.width - 20px;
+    ContextMenuArea {
+        width: parent.width;
         height: parent.height;
-        text <=> root.text;
-        color: Theme.text;
-        font-size: 13px;
-        vertical-alignment: center;
-        single-line: true;
-        read-only: root.read-only;
-        input-type: root.is-password ? InputType.password : InputType.text;
-        accepted => { root.accepted(); }
-        edited => { root.edited(root.text); }
+
+        Menu {
+            MenuItem {
+                title: "Cut";
+                enabled: !root.read-only && !root.is-password && root.text != "";
+                activated => {
+                    input.focus();
+                    input.cut();
+                    root.edited(root.text);
+                }
+            }
+            MenuItem {
+                title: "Copy";
+                enabled: !root.is-password && root.text != "";
+                activated => {
+                    input.focus();
+                    input.copy();
+                }
+            }
+            MenuItem {
+                title: "Paste";
+                enabled: !root.read-only;
+                activated => {
+                    input.focus();
+                    input.paste();
+                    root.edited(root.text);
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Select All";
+                enabled: root.text != "";
+                activated => {
+                    input.focus();
+                    input.select-all();
+                }
+            }
+        }
+
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
+
+        input := TextInput {
+            x: 10px;
+            width: parent.width - 20px;
+            height: parent.height;
+            text <=> root.text;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            single-line: true;
+            read-only: root.read-only;
+            input-type: root.is-password ? InputType.password : InputType.text;
+            accepted => { root.accepted(); }
+            edited => { root.edited(root.text); }
+        }
     }
 }
 
@@ -282,8 +326,7 @@ export component VfAutoLockRow inherits HorizontalLayout {
         ];
         current-index <=> root.selected-index;
     }
-    if root.selected-index == 5: LineEdit {
-        height: 34px;
+    if root.selected-index == 5: VfLineEdit {
         width: 82px;
         placeholder-text: "Secs";
         text <=> root.custom-secs;

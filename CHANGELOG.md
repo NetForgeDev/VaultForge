@@ -4,6 +4,12 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-29
+
+### Added
+- **Native right-click context menu on all input fields (`VfLineEdit`):** Added `ContextMenuArea` (`Cut`, `Copy`, `Paste`, `Select All`) across every text/search/password box (with `Cut` and `Copy` disabled on masked password inputs for safety).
+- **Minimal `Paste` button in `Lock` & `Unlock` popups:** Quick 1-click paste directly beside the password/recovery input while keeping focus ready for `Enter`.
+
 ## [1.8.0] - 2026-12-28
 
 ### Added
