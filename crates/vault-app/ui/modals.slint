@@ -1,25 +1,29 @@
 import { Theme, VfButton, VfCard } from "components.slint";
 
-export component ToastOverlay inherits Rectangle {
+export component StatusBanner inherits Rectangle {
     in property <string> status-text: "";
     in property <bool> is-error: false;
     callback dismiss();
 
-    height: toast-layout.preferred-height;
+    height: banner-layout.preferred-height;
     background: root.is-error ? Theme.danger-bg : Theme.success-bg;
     border-color: root.is-error ? Theme.danger-border : Theme.success;
     border-width: 1px;
-    border-radius: 10px;
-    drop-shadow-blur: 16px;
-    drop-shadow-color: #00000099;
-    drop-shadow-offset-y: 4px;
+    border-radius: 9px;
 
-    toast-layout := HorizontalLayout {
-        padding-left: 14px;
+    banner-layout := HorizontalLayout {
+        padding-left: 12px;
         padding-right: 8px;
-        padding-top: 9px;
-        padding-bottom: 9px;
-        spacing: 10px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 8px;
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3.5px;
+            background: root.is-error ? Theme.danger-border : Theme.success;
+        }
         Text {
             horizontal-stretch: 1;
             min-width: 0px;
@@ -30,14 +34,15 @@ export component ToastOverlay inherits Rectangle {
             vertical-alignment: center;
         }
         Rectangle {
-            width: 22px;
-            height: 22px;
-            border-radius: 6px;
-            background: dismiss-touch.has-hover ? #ffffff22 : transparent;
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: dismiss-touch.has-hover ? #ffffff18 : transparent;
             Text {
                 text: "×";
                 color: root.is-error ? Theme.danger-text : Theme.success-text;
-                font-size: 15px;
+                font-size: 14px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }

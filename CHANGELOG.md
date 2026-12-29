@@ -4,6 +4,12 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] - 2026-12-29
+
+### Changed
+- **Redesigned application icon (`assets/vaultforge-app.svg`):** Modern deep midnight-navy squircle with metallic rounded shield and luminous azure padlock that stays razor-sharp from 16px to 256px across all themes and Windows `.ico` sizes.
+- **Non-intrusive inline `StatusBanner` (`modals.slint`):** Replaced the floating top-center `ToastOverlay` (which covered the header/buttons) with a sleek inline bottom status banner inside both the Dashboard and Lock/Unlock popups.
+
 ## [1.8.1] - 2026-12-29
 
 ### Added

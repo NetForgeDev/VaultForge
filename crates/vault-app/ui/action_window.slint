@@ -1,7 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "components.slint";
 import { LockPopup } from "lock_popup.slint";
-import { ToastOverlay } from "modals.slint";
+import { StatusBanner } from "modals.slint";
 import { UnlockPopup } from "unlock_popup.slint";
 
 export component ActionWindow inherits Window {
@@ -145,15 +145,12 @@ export component ActionWindow inherits Window {
             save-and-pause => { root.save-and-pause(); }
             cancel-operation => { root.cancel-operation(); }
         }
-    }
 
-    if root.status-text != "": ToastOverlay {
-        x: (parent.width - self.width) / 2;
-        y: 10px;
-        z: 100;
-        width: min(parent.width - 36px, 480px);
-        status-text: root.status-text;
-        is-error: root.is-error;
-        dismiss => { root.dismiss-status(); }
+        if root.status-text != "": StatusBanner {
+            vertical-stretch: 0;
+            status-text: root.status-text;
+            is-error: root.is-error;
+            dismiss => { root.dismiss-status(); }
+        }
     }
 }

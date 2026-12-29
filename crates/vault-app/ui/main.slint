@@ -3,7 +3,7 @@ import { Palette } from "std-widgets.slint";
 import { Theme, VfBadge, VfButton, VfTabButton, VfTabTrack } from "components.slint";
 import { ItemsTab } from "items_tab.slint";
 import { LockPopup } from "lock_popup.slint";
-import { ConfirmModal, LockPickerModal, ToastOverlay } from "modals.slint";
+import { ConfirmModal, LockPickerModal, StatusBanner } from "modals.slint";
 import { ProfilesTab } from "profiles_tab.slint";
 import { SettingsTab } from "settings_tab.slint";
 import { ProfileRow, RecordRow } from "types.slint";
@@ -39,7 +39,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.8.1";
+    in-out property <string> app-version: "1.8.2";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
     init => {
@@ -401,6 +401,13 @@ export component MainWindow inherits Window {
                 check-updates => { root.check-updates(); }
             }
         }
+
+        if root.status-text != "": StatusBanner {
+            vertical-stretch: 0;
+            status-text: root.status-text;
+            is-error: root.is-error;
+            dismiss => { root.dismiss-status(); }
+        }
     }
 
     clip-helper := TextInput {
@@ -408,16 +415,6 @@ export component MainWindow inherits Window {
         width: 0px;
         height: 0px;
         text <=> root.clipboard-staging;
-    }
-
-    if root.status-text != "": ToastOverlay {
-        x: (parent.width - self.width) / 2;
-        y: 12px;
-        z: 100;
-        width: min(parent.width - 36px, 520px);
-        status-text: root.status-text;
-        is-error: root.is-error;
-        dismiss => { root.dismiss-status(); }
     }
 
     if root.confirm-visible: ConfirmModal {
