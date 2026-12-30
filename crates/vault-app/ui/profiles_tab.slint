@@ -1,5 +1,8 @@
 import { ComboBox, ScrollView } from "std-widgets.slint";
-import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfSectionTitle } from "components.slint";
+import { Icons } from "icons.slint";
+import {
+    Theme, VfBadge, VfButton, VfCard, VfDivider, VfIcon, VfIconButton, VfLineEdit, VfSectionTitle,
+} from "components.slint";
 import { ProfileRow } from "types.slint";
 
 export component ProfilesTab inherits VfCard {
@@ -23,74 +26,95 @@ export component ProfilesTab inherits VfCard {
         padding: 16px;
         spacing: 12px;
 
-        HorizontalLayout {
-            alignment: space-between;
-            VfSectionTitle {
-                text: root.editing-profile-id == "" ? "CREATE PASSWORD PROFILE" : "EDIT PASSWORD PROFILE";
-                vertical-alignment: center;
-            }
-            if root.editing-profile-id != "": VfBadge {
-                text: "Editing";
-                bg-color: Theme.badge-info-bg;
-                fg-color: Theme.badge-info-fg;
-                dot-color: Theme.accent;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            VfLineEdit {
-                horizontal-stretch: 1;
-                placeholder-text: "Profile name";
-                text <=> root.new-profile-name;
-            }
-            VfLineEdit {
-                horizontal-stretch: 1;
-                is-password: true;
-                placeholder-text: root.editing-profile-id == "" ? "Password" : "New password (leave blank to keep)";
-                text <=> root.new-profile-password;
-                accepted => {
-                    if root.editing-profile-id == "" { root.add-profile(); }
-                    else { root.save-profile-edit(); }
+        Rectangle {
+            background: Theme.surface-alt;
+            border-color: root.editing-profile-id != "" ? Theme.accent : Theme.border;
+            border-width: 1px;
+            border-radius: 10px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    VfSectionTitle {
+                        text: root.editing-profile-id == "" ? "CREATE PASSWORD PROFILE" : "EDIT PASSWORD PROFILE";
+                        vertical-alignment: center;
+                    }
+                    if root.editing-profile-id != "": VfBadge {
+                        text: "Editing";
+                        bg-color: Theme.badge-info-bg;
+                        fg-color: Theme.badge-info-fg;
+                        dot-color: Theme.accent;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VfLineEdit {
+                        horizontal-stretch: 1;
+                        icon-commands: Icons.users;
+                        placeholder-text: "Profile name";
+                        text <=> root.new-profile-name;
+                    }
+                    VfLineEdit {
+                        horizontal-stretch: 1;
+                        icon-commands: Icons.lock;
+                        is-password: true;
+                        placeholder-text: root.editing-profile-id == "" ? "Password" : "New password (leave blank to keep)";
+                        text <=> root.new-profile-password;
+                        accepted => {
+                            if root.editing-profile-id == "" { root.add-profile(); }
+                            else { root.save-profile-edit(); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ComboBox {
+                        height: 36px;
+                        width: 150px;
+                        model: ["Full AES", "Quick Vault", "Shield Lock"];
+                        current-index <=> root.new-profile-mode-index;
+                    }
+                    VfLineEdit {
+                        width: 108px;
+                        placeholder-text: "Timeout (s)";
+                        text <=> root.new-profile-timeout;
+                    }
+                    VfLineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Optional hint";
+                        text <=> root.new-profile-hint;
+                    }
+                    if root.editing-profile-id != "": VfButton {
+                        text: "Cancel";
+                        compact: true;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.cancel-profile-edit(); }
+                    }
+                    VfButton {
+                        text: root.editing-profile-id == "" ? "Add" : "Save";
+                        icon-commands: root.editing-profile-id == "" ? Icons.plus : Icons.check;
+                        primary: true;
+                        compact: true;
+                        y: (parent.height - self.height) / 2;
+                        clicked => {
+                            if root.editing-profile-id == "" { root.add-profile(); }
+                            else { root.save-profile-edit(); }
+                        }
+                    }
+                }
+                Text {
+                    text: "Profile secrets are stored inside your OS Credential Manager, never in plaintext on disk.";
+                    color: Theme.subtle;
+                    font-size: 11px;
                 }
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            ComboBox {
-                height: 34px;
-                width: 160px;
-                model: ["Full AES", "Quick Vault", "Shield Lock"];
-                current-index <=> root.new-profile-mode-index;
-            }
-            VfLineEdit {
-                width: 112px;
-                placeholder-text: "Timeout (s)";
-                text <=> root.new-profile-timeout;
-            }
-            VfLineEdit {
-                horizontal-stretch: 1;
-                placeholder-text: "Optional hint";
-                text <=> root.new-profile-hint;
-            }
-            if root.editing-profile-id != "": VfButton {
-                text: "Cancel";
-                clicked => { root.cancel-profile-edit(); }
-            }
-            VfButton {
-                text: root.editing-profile-id == "" ? "Add" : "Save";
-                primary: true;
-                clicked => {
-                    if root.editing-profile-id == "" { root.add-profile(); }
-                    else { root.save-profile-edit(); }
-                }
-            }
-        }
-        Text {
-            text: "Profile passwords are stored securely in your OS Credential Manager, never in plaintext on disk.";
-            color: Theme.subtle;
-            font-size: 11px;
-        }
+
         VfDivider {}
+
         HorizontalLayout {
             vertical-stretch: 0;
             spacing: 10px;
@@ -108,15 +132,22 @@ export component ProfilesTab inherits VfCard {
             VfLineEdit {
                 height: 30px;
                 width: 220px;
+                icon-commands: Icons.search;
                 placeholder-text: "Search profiles...";
                 text <=> root.search-query;
                 edited => { root.filter-changed(); }
             }
         }
+
         if root.profiles.length == 0: VerticalLayout {
+            vertical-stretch: 1;
             padding: 24px;
-            spacing: 6px;
+            spacing: 8px;
             alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                VfIcon { commands: Icons.users; size: 32px; icon-color: Theme.subtle; }
+            }
             Text {
                 text: root.search-query != "" ? "No matching profiles found" : "No password profiles yet";
                 color: Theme.text;
@@ -132,6 +163,7 @@ export component ProfilesTab inherits VfCard {
                 wrap: word-wrap;
             }
         }
+
         if root.profiles.length > 0: ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -142,7 +174,7 @@ export component ProfilesTab inherits VfCard {
                     background: p.id == root.editing-profile-id ? Theme.selection-bg : (row-touch.has-hover ? Theme.surface-hover : Theme.surface-alt);
                     border-color: p.id == root.editing-profile-id ? Theme.accent : (row-touch.has-hover ? Theme.border-strong : Theme.border);
                     border-width: 1px;
-                    border-radius: 9px;
+                    border-radius: 10px;
                     animate background, border-color { duration: 90ms; }
                     row-touch := TouchArea {}
                     HorizontalLayout {
@@ -151,6 +183,20 @@ export component ProfilesTab inherits VfCard {
                         padding-top: 9px;
                         padding-bottom: 9px;
                         spacing: 10px;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 8px;
+                            background: Theme.accent-soft;
+                            VfIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                commands: Icons.key;
+                                size: 14px;
+                                icon-color: Theme.accent;
+                            }
+                        }
                         VerticalLayout {
                             spacing: 2px;
                             horizontal-stretch: 1;
@@ -170,24 +216,29 @@ export component ProfilesTab inherits VfCard {
                             alignment: center;
                             VfBadge {
                                 text: p.mode-label;
+                                y: (parent.height - self.height) / 2;
                                 bg-color: Theme.badge-info-bg;
                                 fg-color: Theme.badge-info-fg;
                             }
                             VfBadge {
                                 text: p.secret-source;
+                                y: (parent.height - self.height) / 2;
                                 bg-color: p.is-keyring ? Theme.success-bg : Theme.badge-warn-bg;
                                 fg-color: p.is-keyring ? Theme.success-text : Theme.warning-text;
                                 dot-color: p.is-keyring ? Theme.success : Theme.warning;
                             }
                             if p.usage-count > 0: VfBadge {
                                 text: p.usage-count + (p.usage-count == 1 ? " item" : " items");
+                                y: (parent.height - self.height) / 2;
                                 bg-color: Theme.surface;
                                 fg-color: Theme.muted;
                                 outline-color: Theme.border;
                             }
-                            VfButton {
-                                text: "Edit";
-                                compact: true;
+                            VfIconButton {
+                                icon-commands: Icons.edit;
+                                bordered: true;
+                                size: 30px;
+                                y: (parent.height - self.height) / 2;
                                 clicked => {
                                     root.editing-profile-id = p.id;
                                     root.new-profile-name = p.name;
@@ -197,9 +248,12 @@ export component ProfilesTab inherits VfCard {
                                     root.new-profile-hint = p.hint;
                                 }
                             }
-                            VfButton {
-                                text: "Delete";
-                                compact: true;
+                            VfIconButton {
+                                icon-commands: Icons.trash;
+                                hover-color: Theme.danger-text;
+                                bordered: true;
+                                size: 30px;
+                                y: (parent.height - self.height) / 2;
                                 clicked => { root.request-delete-profile(p.id, p.name); }
                             }
                         }

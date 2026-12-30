@@ -9,9 +9,9 @@ use vault_core::ProgressTracker;
 use crate::app_state::{AppController, LockJob, LockRequest, UnlockActionMode};
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{
-    auto_lock_choice_to_ui, bump_status_gen, center_window, compute_target_summary,
-    format_profile_names, format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen,
-    lock_mode_from_index, lock_mode_to_index, parse_auto_lock_choice,
+    auto_lock_choice_to_ui, bump_status_gen, compute_target_summary, format_profile_names,
+    format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen, lock_mode_from_index,
+    lock_mode_to_index, parse_auto_lock_choice,
 };
 
 pub(crate) struct PopupEnv {
@@ -229,9 +229,9 @@ pub(crate) fn fit_and_center_popup<W: PopupSurface>(
     screen: Option<(u32, u32)>,
     view: &str,
 ) {
-    let logical_w = if view == "lock" { 540.0 } else { 500.0 };
+    let logical_w = if view == "lock" { 540.0 } else { 480.0 };
     let weak = win.as_weak();
-    Timer::single_shot(Duration::from_millis(25), move || {
+    Timer::single_shot(Duration::from_millis(35), move || {
         let Some(w) = weak.upgrade() else {
             return;
         };
@@ -242,7 +242,15 @@ pub(crate) fn fit_and_center_popup<W: PopupSurface>(
         let tw = (logical_w * scale).round() as u32;
         let th = (logical_h * scale).round() as u32;
         handle.set_size(PhysicalSize::new(tw, th));
-        center_window(handle, screen);
+        // Compute position from the new `(tw, th)` directly because `handle.size()` can lag a frame on Windows.
+        if let Some((sw, sh)) = screen {
+            let usable_h = sh.saturating_sub((52.0 * scale).round() as u32);
+            let frame_h = 0u32;
+            let total_h = th.saturating_add(frame_h);
+            let x = sw.saturating_sub(tw) / 2;
+            let y = usable_h.saturating_sub(total_h) / 2;
+            handle.set_position(slint::PhysicalPosition::new(x as i32, y as i32));
+        }
     });
 }
 
@@ -308,7 +316,7 @@ pub(crate) fn sync_popup_common<W: PopupSurface>(
         win.set_profile_names(format_profile_names(ctrl));
     }
     win.set_auto_close_after_action(settings.auto_close_after_action);
-    win.set_theme_index(i32::from(settings.theme_index.min(3)));
+    win.set_theme_index(i32::from(settings.theme_index.min(7)));
 
     let preserve = win.view_mode() == "lock" && !win.recovery_key_output().is_empty();
     if preserve {
@@ -481,4 +489,49 @@ pub(crate) fn spawn_surface_job<W, T, F, C>(
             cb(&w, &st_done, &t_done, outcome);
         }
     });
+}
+
+/// Returns a 0..=4 strength score for UI feedback without logging or storing the password.
+pub(crate) fn estimate_password_strength(pw: &str) -> i32 {
+    if pw.is_empty() {
+        return 0;
+    }
+    let len = pw.chars().count();
+    let has_lower = pw.chars().any(char::is_lowercase);
+    let has_upper = pw.chars().any(char::is_uppercase);
+    let has_digit = pw.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = pw.chars().any(|c| !c.is_alphanumeric());
+    let classes = [has_lower, has_upper, has_digit, has_symbol]
+        .into_iter()
+        .filter(|&b| b)
+        .count();
+
+    let mut score = 0i32;
+    if len >= 6 {
+        score += 1;
+    }
+    if len >= 10 {
+        score += 1;
+    }
+    if len >= 14 && classes >= 2 {
+        score += 1;
+    }
+    if classes >= 3 && len >= 8 {
+        score += 1;
+    }
+    score.clamp(1, 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimates_password_strength_ranges() {
+        assert_eq!(estimate_password_strength(""), 0);
+        assert_eq!(estimate_password_strength("abc"), 1);
+        assert_eq!(estimate_password_strength("password"), 1);
+        assert_eq!(estimate_password_strength("Password1"), 2);
+        assert_eq!(estimate_password_strength("CorrectHorse9!"), 4);
+    }
 }

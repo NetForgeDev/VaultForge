@@ -11,9 +11,10 @@ use crate::app_state::{
     execute_unlock_batch,
 };
 use crate::popup_common::{
-    PopupEnv, cancel_active_job, fit_and_center_popup, prepare_lock_job_from_ui, read_auto_lock,
-    request_active_save_pause, set_banner, skip_unlock_item_state, spawn_surface_job,
-    switch_to_unlock_state, sync_popup_common, sync_popup_item_overrides, toggle_active_pause,
+    PopupEnv, cancel_active_job, estimate_password_strength, fit_and_center_popup,
+    prepare_lock_job_from_ui, read_auto_lock, request_active_save_pause, set_banner,
+    skip_unlock_item_state, spawn_surface_job, switch_to_unlock_state, sync_popup_common,
+    sync_popup_item_overrides, toggle_active_pause,
 };
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{UiContext, bump_status_gen, refresh_lists};
@@ -73,6 +74,8 @@ fn show_popup(dash: &MainWindow, ctx: &UiContext, view: &str, unlock_label: &str
     aw.set_password_input("".into());
     aw.set_recovery_key_output("".into());
     aw.set_multi_keys_generated(false);
+    aw.set_advanced_open(false);
+    aw.set_password_strength(0);
     aw.set_status_text("".into());
     sync_popup(&aw, &ctx.state.borrow());
 
@@ -118,6 +121,13 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
         }
     });
 
+    let w_close = weak.clone();
+    aw.on_close_window(move || {
+        if let Some(w) = w_close.upgrade() {
+            let _ = w.hide();
+        }
+    });
+
     let p_cancel = Arc::clone(&local_progress);
     aw.on_cancel_operation(move || cancel_active_job(&p_cancel));
 
@@ -142,6 +152,23 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     aw.on_copied_recovery_key(move || {
         if let Some(w) = w_copy.upgrade() {
             set_banner(&w, &t_copy, "Recovery Key copied to clipboard.", false);
+        }
+    });
+
+    let w_lay = weak.clone();
+    let st_lay = Rc::clone(&ctx.state);
+    aw.on_layout_changed(move || {
+        if let Some(w) = w_lay.upgrade() {
+            let screen = st_lay.borrow().primary_screen_size();
+            let view = w.get_view_mode();
+            fit_and_center_popup(&w, screen, view.as_str());
+        }
+    });
+
+    let w_pw = weak.clone();
+    aw.on_password_edited(move |pw| {
+        if let Some(w) = w_pw.upgrade() {
+            w.set_password_strength(estimate_password_strength(pw.as_str()));
         }
     });
 
@@ -201,6 +228,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 match outcome {
                     Ok(done) => {
                         win.set_password_input("".into());
+                        win.set_password_strength(0);
                         let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
                         if let Some(key) = &done.recovery_key {
                             win.set_recovery_key_output(key.as_str().into());

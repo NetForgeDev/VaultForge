@@ -151,6 +151,12 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
     );
     resize_and_center(&window, &ctx.state.borrow(), initial_view);
     wire_callbacks(&window, &ctx);
+    let weak_close = window.as_weak();
+    window.on_close_window(move || {
+        if let Some(w) = weak_close.upgrade() {
+            let _ = w.hide();
+        }
+    });
     let weak_init = window.as_weak();
     Timer::single_shot(Duration::from_millis(40), move || {
         if let Some(w) = weak_init.upgrade() {
@@ -200,7 +206,7 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
     };
     dialog.set_app_version(env!("CARGO_PKG_VERSION").into());
     dialog.set_theme_index(i32::from(
-        state.borrow().presets.settings.theme_index.min(3),
+        state.borrow().presets.settings.theme_index.min(7),
     ));
     position_centered_estimate(
         dialog.window(),
@@ -221,6 +227,12 @@ fn run_master_gate(state: Rc<RefCell<AppController>>) -> bool {
     let weak = dialog.as_weak();
     let st = Rc::clone(&state);
     let ok_flag = Rc::clone(&unlocked);
+    let weak_dclose = dialog.as_weak();
+    dialog.on_close_window(move || {
+        if let Some(d) = weak_dclose.upgrade() {
+            let _ = d.hide();
+        }
+    });
     dialog.on_submit(move |pw| {
         let Some(d) = weak.upgrade() else {
             return;
@@ -280,10 +292,10 @@ fn position_centered_estimate(handle: &slint::Window, screen: Option<(u32, u32)>
         return;
     };
     let (lw, lh) = match view {
-        "dashboard" => (780.0, 580.0),
-        "lock" => (540.0, 510.0),
-        "master" => (460.0, 195.0),
-        _ => (500.0, 265.0),
+        "dashboard" => (860.0, 600.0),
+        "lock" => (540.0, 410.0),
+        "master" => (440.0, 265.0),
+        _ => (480.0, 285.0),
     };
     let scale = handle.scale_factor().max(1.0);
     let ww = (lw * scale).round() as u32;

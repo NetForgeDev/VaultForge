@@ -147,7 +147,7 @@ pub(crate) fn compute_target_summary(ctrl: &AppController) -> Option<(bool, i32,
         let summary = if !unlock_targets.is_empty() {
             format!("{count} unlocked · {} locked", unlock_targets.len())
         } else if count == 1 {
-            format!("Target: {}", ctrl.pending_lock_paths[0].display())
+            ctrl.pending_lock_paths[0].display().to_string()
         } else {
             format!("{count} items selected")
         };
@@ -155,10 +155,10 @@ pub(crate) fn compute_target_summary(ctrl: &AppController) -> Option<(bool, i32,
     }
     if !unlock_targets.is_empty() {
         let summary = if unlock_targets.len() == 1 {
-            format!("Container: {}", unlock_targets[0].display())
+            unlock_targets[0].display().to_string()
         } else {
             format!(
-                "{} containers selected — next: {}",
+                "{} containers — next: {}",
                 unlock_targets.len(),
                 unlock_targets[0].display()
             )
@@ -394,8 +394,8 @@ pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view:
             let handle = w.window();
             let scale = handle.scale_factor().max(1.0);
             handle.set_size(PhysicalSize::new(
-                (780.0 * scale).round() as u32,
-                (580.0 * scale).round() as u32,
+                (860.0 * scale).round() as u32,
+                (600.0 * scale).round() as u32,
             ));
             center_window(handle, screen);
         });

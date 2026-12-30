@@ -1,102 +1,158 @@
-
 import { Palette } from "std-widgets.slint";
-import { Theme, VfButton, VfCard, VfLineEdit } from "components.slint";
+import { Icons } from "icons.slint";
+import { Theme, VfBadge, VfButton, VfCard, VfIcon, VfPasswordField, VfTitleBar } from "components.slint";
 
 export component MasterDialog inherits Window {
     title: "VaultForge — Unlock Dashboard";
     icon: @image-url("../../../assets/vaultforge-app.svg");
-    preferred-width: 460px;
+    no-frame: true;
+    preferred-width: 440px;
     preferred-height: layout.preferred-height;
-    min-width: 460px;
-    max-width: 460px;
+    min-width: 440px;
+    max-width: 440px;
     min-height: layout.preferred-height;
     max-height: layout.preferred-height;
-    background: Theme.bg;
+    background: Theme.hero-grad;
 
     in-out property <string> password-input: "";
     in-out property <string> error-text: "";
     in-out property <bool> is-busy: false;
-    in-out property <string> app-version: "1.8.6";
+    in-out property <string> app-version: "1.9.0";
     in-out property <int> theme-index: 0;
     init => {
         Theme.theme-index = root.theme-index;
-        Palette.color-scheme = root.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = (root.theme-index == 3 || root.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
     }
     changed theme-index => {
         Theme.theme-index = self.theme-index;
-        Palette.color-scheme = self.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = (self.theme-index == 3 || self.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
     }
 
     callback submit(string);
+    callback close-window();
 
     public function focus-password() {
         master-pw-input.focus-input();
     }
 
     layout := VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
+        padding: 0px;
+        spacing: 0px;
 
-        HorizontalLayout {
-            spacing: 10px;
-            Image {
-                source: @image-url("../../../assets/vaultforge-app.svg");
-                width: 34px;
-                height: 34px;
-            }
-            VerticalLayout {
-                spacing: 2px;
+        VfTitleBar {
+            title: "VaultForge — Unlock Dashboard";
+            show-maximize: false;
+            minimize-clicked => { root.minimized = true; }
+            close-clicked => { root.close-window(); }
+        }
+
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 8px;
+            padding-bottom: 20px;
+            spacing: 14px;
+
+        VerticalLayout {
+            spacing: 8px;
+            alignment: center;
+            HorizontalLayout {
                 alignment: center;
-                Text {
-                    text: "VaultForge  v" + root.app-version;
-                    font-size: 16px;
-                    font-weight: 700;
-                    color: Theme.text;
+                Image {
+                    source: @image-url("../../../assets/vaultforge-app.svg");
+                    width: 48px;
+                    height: 48px;
                 }
-                Text {
-                    text: "Protected Management Dashboard";
-                    font-size: 11px;
-                    color: Theme.muted;
+            }
+            Text {
+                text: "VaultForge";
+                font-size: 19px;
+                font-weight: 700;
+                color: Theme.text;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                VfBadge {
+                    text: "Protected Dashboard";
+                    icon-commands: Icons.shield;
+                    bg-color: Theme.badge-info-bg;
+                    fg-color: Theme.badge-info-fg;
+                }
+                VfBadge {
+                    text: "v" + root.app-version;
+                    bg-color: Theme.surface;
+                    fg-color: Theme.muted;
+                    outline-color: Theme.border;
                 }
             }
         }
 
         VfCard {
             VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
+                padding: 16px;
+                spacing: 12px;
 
-                if root.error-text != "": Text {
-                    text: root.error-text;
-                    color: Theme.danger-text;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    master-pw-input := VfLineEdit {
-                        horizontal-stretch: 1;
-                        is-password: true;
-                        placeholder-text: "Enter Master Password";
-                        text <=> root.password-input;
-                        accepted => {
-                            if !root.is-busy {
-                                root.submit(root.password-input);
-                            }
+                if root.error-text != "": Rectangle {
+                    background: Theme.danger-bg;
+                    border-color: Theme.danger-border;
+                    border-width: 1px;
+                    border-radius: 9px;
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 7px;
+                        VfIcon {
+                            commands: Icons.alert;
+                            size: 14px;
+                            icon-color: Theme.danger-text;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.error-text;
+                            color: Theme.danger-text;
+                            font-size: 12px;
+                            wrap: word-wrap;
                         }
                     }
-                    VfButton {
-                        text: root.is-busy ? "Unlocking..." : "Unlock Panel";
-                        primary: true;
-                        clicked => {
-                            if !root.is-busy {
-                                root.submit(root.password-input);
-                            }
+                }
+
+                master-pw-input := VfPasswordField {
+                    masked: true;
+                    show-paste: true;
+                    disabled: root.is-busy;
+                    placeholder-text: "Enter Master Password";
+                    text <=> root.password-input;
+                    accepted => {
+                        if !root.is-busy {
+                            root.submit(root.password-input);
+                        }
+                    }
+                }
+
+                VfButton {
+                    text: root.is-busy ? "Unlocking..." : "Unlock Dashboard";
+                    icon-commands: Icons.unlock;
+                    primary: true;
+                    fill-width: true;
+                    clicked => {
+                        if !root.is-busy {
+                            root.submit(root.password-input);
                         }
                     }
                 }
             }
         }
+        }
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: transparent;
     }
 }

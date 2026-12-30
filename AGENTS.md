@@ -36,7 +36,7 @@ Keep strict one-way dependencies:
 - `crates/vault-agent` — headless on-demand user-session background agent for Auto-Lock; exits when no unlocked item awaits relock.
 - `crates/vault-app` — CLI entry, Slint unlock/lock popup, and management dashboard.
   - Includes `ui/components.slint` (custom design system), `About` tab, GitHub Releases updater (`updater.rs` with mandatory `SHA256SUMS.txt` verification), and encrypted backup/restore (`VFBAK1:` / `.vfbak`).
-  - Organized into `main.rs`, `action_popup.rs`, `popup_common.rs`, `app_state.rs`, `controller/{mod,jobs_prep,profiles,records}.rs`, `callbacks/{mod,popup,dashboard,updater}.rs`, `jobs.rs`, `job_types.rs`, `ui_helpers.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, `updater.rs`, and modular `ui/*.slint` components (`types`, `components`, `master`, `lock_popup`, `unlock_popup`, `action_window`, `items_tab`, `profiles_tab`, `settings_tab`, `about_tab`, `modals`).
+  - Organized into `main.rs`, `action_popup.rs`, `popup_common.rs`, `app_state.rs`, `controller/{mod,jobs_prep,profiles,records}.rs`, `callbacks/{mod,popup,dashboard,updater}.rs`, `jobs.rs`, `job_types.rs`, `op_lock.rs`, `ui_helpers.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, `updater.rs`, and modular `ui/*.slint` components (`types`, `icons`, `components`, `master`, `lock_popup`, `unlock_popup`, `action_window`, `items_tab`, `profiles_tab`, `settings_tab`, `about_tab`, `modals`).
 - `.github/workflows/` — cross-platform `ci.yml` and tag-triggered `release.yml` generating `SHA256SUMS.txt`.
 
 ## Core Design Invariants

@@ -4,6 +4,23 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-30
+
+### Added
+- **Redesigned VaultForge UI with zero emojis and zero extra dependencies:**
+  - **Inline vector icon library (`ui/icons.slint`):** Crisp Lucide-style 24x24 `Path` icons compiled directly into the binary — sharp on every DPI, color-matched across all 4 themes, and consistent across Windows, macOS, and Linux.
+  - **Cohesive design system (`ui/components.slint`):** Added `VfSwitch` (animated pill toggle replacing native checkboxes), `VfCheck`, `VfIconButton`, `VfNavItem`, `VfTargetCard`, `VfModeCard` (with 4-dot security meter), `VfAccordionHeader`, and `VfPasswordField` (built-in Show/Hide Eye toggle, inline Paste button, and live 4-segment Password Strength meter).
+  - **Compact `Lock` popup (`lock_popup.slint`):** Target summary card, visual 3-card protection selector (`Full AES`, `Quick Vault`, `Shield Lock`), collapsible **Advanced Options** drawer (with dynamic popup resizing), refined Recovery Key card, and full-width primary action button.
+  - **Focused `Unlock` popup (`unlock_popup.slint`):** Target card, 2-way `Password | Recovery Key` segmented switch, unified password field with Eye/Paste, and prominent full-width unlock button.
+  - **Sidebar Dashboard (`main.slint`, `*_tab.slint`, `master.slint`, `modals.slint`):** Slim 190px left icon sidebar rail with live status counts and update pill, card-based File/Folder lock picker modal, refreshed Master Password gate, and custom switches/checkboxes/icon buttons across every tab.
+  - **Custom frameless title bar (`VfTitleBar`):** Theme-matched title bar using Slint's native `WindowMoveArea` with vector Minimize / Maximize / Restore / Close controls, double-click Maximize on the Dashboard, and `resize-border-width` edge resizing.
+  - **8 live appearance themes:** Expanded from 4 to 8 themes with **Amber Dusk**, **Crimson Noir**, **Ocean Cyan**, and **Sandstone Light** (full light/dark palette switching across all windows).
+- **Cross-process operation locking (`op_lock.rs`):** Guards target paths (including parent/child folder overlap) with PID-checked RAII lock files plus an interrupted `.vfg-resume` guard so concurrent popups, Dashboard jobs, and `vault-agent` can never corrupt the same file.
+
+### Changed
+- **Smart Recovery Key display on auto-close (`presets.rs`, `jobs.rs`, `action_popup.rs`, `callbacks/popup.rs`):** Tracks the SHA-256 hash of the last shown Recovery Key per item so auto-close stays open on first lock or whenever a key changes (including `New Key` rotations), while subsequent locks reusing the same key close smoothly.
+- **Stale auto-lock & double-drive guards (`controller/jobs_prep.rs`, `relock.rs`, `shield.rs`):** Cancels pending auto-lock entries when an item is manually re-locked (even with Master Password enabled) and prevents re-locking an already locked drive stub.
+
 ## [1.8.6] - 2026-12-30
 
 ### Changed

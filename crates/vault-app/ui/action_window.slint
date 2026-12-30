@@ -1,5 +1,6 @@
 import { Palette } from "std-widgets.slint";
-import { Theme } from "components.slint";
+import { Theme, VfBadge, VfTitleBar } from "components.slint";
+import { Icons } from "icons.slint";
 import { LockPopup } from "lock_popup.slint";
 import { StatusBanner } from "modals.slint";
 import { UnlockPopup } from "unlock_popup.slint";
@@ -7,13 +8,14 @@ import { UnlockPopup } from "unlock_popup.slint";
 export component ActionWindow inherits Window {
     title: root.view-mode == "lock" ? "VaultForge — Lock" : "VaultForge — Unlock";
     icon: @image-url("../../../assets/vaultforge-app.svg");
-    preferred-width: root.view-mode == "lock" ? 540px : 500px;
+    no-frame: true;
+    preferred-width: root.view-mode == "lock" ? 540px : 480px;
     preferred-height: action-layout.preferred-height;
-    min-width: root.view-mode == "lock" ? 540px : 500px;
-    max-width: root.view-mode == "lock" ? 540px : 500px;
+    min-width: root.view-mode == "lock" ? 540px : 480px;
+    max-width: root.view-mode == "lock" ? 540px : 480px;
     min-height: action-layout.preferred-height;
     max-height: action-layout.preferred-height;
-    background: Theme.bg;
+    background: Theme.hero-grad;
 
     in-out property <string> view-mode: "lock";
     out property <length> content-height: action-layout.preferred-height;
@@ -25,13 +27,15 @@ export component ActionWindow inherits Window {
     in-out property <string> progress-label: "";
     in-out property <int> focus-nonce: 0;
     in-out property <int> theme-index: 0;
+    in-out property <bool> advanced-open: false;
+    in-out property <int> password-strength: 0;
     init => {
         Theme.theme-index = root.theme-index;
-        Palette.color-scheme = root.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = (root.theme-index == 3 || root.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
     }
     changed theme-index => {
         Theme.theme-index = self.theme-index;
-        Palette.color-scheme = self.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = (self.theme-index == 3 || self.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
     }
 
     in-out property <string> target-summary: "";
@@ -68,36 +72,66 @@ export component ActionWindow inherits Window {
     callback switch-to-unlock();
     callback copied-recovery-key();
     callback dismiss-status();
+    callback layout-changed();
+    callback password-edited(string);
+    callback close-window();
 
     public function focus-password() {
         root.focus-nonce += 1;
     }
 
     action-layout := VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
+        padding: 0px;
+        spacing: 0px;
         alignment: start;
 
-        HorizontalLayout {
-            spacing: 10px;
-            Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 32px; height: 32px; }
-            VerticalLayout {
-                spacing: 1px;
-                alignment: center;
-                Text { text: "VaultForge"; font-size: 16px; font-weight: 700; color: Theme.text; }
-                Text {
-                    text: root.view-mode == "lock" ? "Quick Lock" : "Unlock Container";
-                    font-size: 11px;
-                    color: Theme.muted;
+        VfTitleBar {
+            title: root.view-mode == "lock" ? "VaultForge — Lock" : "VaultForge — Unlock";
+            show-maximize: false;
+            minimize-clicked => { root.minimized = true; }
+            close-clicked => { root.close-window(); }
+        }
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 6px;
+            padding-bottom: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 32px; height: 32px; }
+                    VerticalLayout {
+                        spacing: 1px;
+                        alignment: center;
+                        Text { text: "VaultForge"; font-size: 16px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: root.view-mode == "lock" ? "Protect & Encrypt" : "Decrypt & Restore";
+                            font-size: 11px;
+                            color: Theme.muted;
+                        }
+                    }
+                }
+                VfBadge {
+                    text: root.view-mode == "lock" ? "Lock" : "Unlock";
+                    icon-commands: root.view-mode == "lock" ? Icons.lock : Icons.unlock;
+                    bg-color: Theme.badge-info-bg;
+                    fg-color: Theme.badge-info-fg;
+                    outline-color: Theme.accent;
+                    y: (parent.height - self.height) / 2;
                 }
             }
-        }
 
         if root.view-mode == "lock": LockPopup {
             target-summary: root.target-summary;
             profile-names: root.profile-names;
             selected-profile-index <=> root.selected-profile-index;
             password-input <=> root.password-input;
+            password-strength: root.password-strength;
             lock-mode-index <=> root.lock-mode-index;
             create-recovery <=> root.create-recovery;
             reuse-recovery-key <=> root.reuse-recovery-key;
@@ -112,6 +146,7 @@ export component ActionWindow inherits Window {
             delete-protected <=> root.delete-protected;
             item-auto-lock-index <=> root.item-auto-lock-index;
             item-auto-lock-custom <=> root.item-auto-lock-custom;
+            advanced-open <=> root.advanced-open;
             recovery-key-output: root.recovery-key-output;
             is-busy: root.is-busy;
             is-paused: root.is-paused;
@@ -124,6 +159,8 @@ export component ActionWindow inherits Window {
             cancel-operation => { root.cancel-operation(); }
             switch-to-unlock => { root.switch-to-unlock(); }
             copied-recovery-key => { root.copied-recovery-key(); }
+            layout-changed => { root.layout-changed(); }
+            password-edited(val) => { root.password-edited(val); }
         }
 
         if root.view-mode == "unlock": UnlockPopup {
@@ -144,13 +181,23 @@ export component ActionWindow inherits Window {
             toggle-pause => { root.toggle-pause(); }
             save-and-pause => { root.save-and-pause(); }
             cancel-operation => { root.cancel-operation(); }
+            layout-changed => { root.layout-changed(); }
         }
 
-        if root.status-text != "": StatusBanner {
-            vertical-stretch: 0;
-            status-text: root.status-text;
-            is-error: root.is-error;
-            dismiss => { root.dismiss-status(); }
+            if root.status-text != "": StatusBanner {
+                vertical-stretch: 0;
+                status-text: root.status-text;
+                is-error: root.is-error;
+                dismiss => { root.dismiss-status(); }
+            }
         }
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: transparent;
     }
 }

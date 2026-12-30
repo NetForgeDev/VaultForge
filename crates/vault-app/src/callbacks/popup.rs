@@ -9,8 +9,9 @@ use crate::app_state::{
     execute_unlock_batch,
 };
 use crate::popup_common::{
-    cancel_active_job, prepare_lock_job_from_ui, read_auto_lock, request_active_save_pause,
-    skip_unlock_item_state, switch_to_unlock_state, toggle_active_pause,
+    cancel_active_job, estimate_password_strength, fit_and_center_popup, prepare_lock_job_from_ui,
+    read_auto_lock, request_active_save_pause, skip_unlock_item_state, switch_to_unlock_state,
+    toggle_active_pause,
 };
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
@@ -53,6 +54,25 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     window.on_copied_recovery_key(move || {
         if let Some(w) = weak.upgrade() {
             set_status(&w, &timer, "Recovery Key copied to clipboard.", false);
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    window.on_layout_changed(move || {
+        if let Some(w) = weak.upgrade() {
+            let view = w.get_view_mode();
+            if view != "dashboard" {
+                let screen = st.borrow().primary_screen_size();
+                fit_and_center_popup(&w, screen, view.as_str());
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_password_edited(move |pw| {
+        if let Some(w) = weak.upgrade() {
+            w.set_password_strength(estimate_password_strength(pw.as_str()));
         }
     });
 
@@ -176,6 +196,7 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             |win, st_done, timer_done, outcome| match outcome {
                 Ok(done) => {
                     win.set_password_input("".into());
+                    win.set_password_strength(0);
                     let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
                     if let Some(key) = &done.recovery_key {
                         win.set_recovery_key_output(key.as_str().into());

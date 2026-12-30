@@ -1,4 +1,5 @@
-import { Theme, VfButton, VfCard } from "components.slint";
+import { Icons } from "icons.slint";
+import { Theme, VfButton, VfCard, VfIcon, VfIconButton } from "components.slint";
 
 export component StatusBanner inherits Rectangle {
     in property <string> status-text: "";
@@ -9,20 +10,21 @@ export component StatusBanner inherits Rectangle {
     background: root.is-error ? Theme.danger-bg : Theme.success-bg;
     border-color: root.is-error ? Theme.danger-border : Theme.success;
     border-width: 1px;
-    border-radius: 9px;
+    border-radius: 10px;
 
     banner-layout := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 8px;
+        padding-left: 11px;
+        padding-right: 7px;
         padding-top: 7px;
         padding-bottom: 7px;
-        spacing: 8px;
-        Rectangle {
-            width: 7px;
-            height: 7px;
+        spacing: 9px;
+
+        VfIcon {
+            commands: root.is-error ? Icons.alert : Icons.check;
+            size: 14px;
+            icon-color: root.is-error ? Theme.danger-text : Theme.success-text;
+            weight: 1.9px;
             y: (parent.height - self.height) / 2;
-            border-radius: 3.5px;
-            background: root.is-error ? Theme.danger-border : Theme.success;
         }
         Text {
             horizontal-stretch: 1;
@@ -33,23 +35,14 @@ export component StatusBanner inherits Rectangle {
             wrap: word-wrap;
             vertical-alignment: center;
         }
-        Rectangle {
-            width: 20px;
-            height: 20px;
+        VfIconButton {
+            size: 22px;
+            icon-size: 12px;
+            icon-commands: Icons.close;
+            icon-color: root.is-error ? Theme.danger-text : Theme.success-text;
+            hover-color: root.is-error ? Theme.danger-text : Theme.success-text;
             y: (parent.height - self.height) / 2;
-            border-radius: 5px;
-            background: dismiss-touch.has-hover ? #ffffff18 : transparent;
-            Text {
-                text: "×";
-                color: root.is-error ? Theme.danger-text : Theme.success-text;
-                font-size: 14px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            dismiss-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.dismiss(); }
-            }
+            clicked => { root.dismiss(); }
         }
     }
 }
@@ -66,23 +59,49 @@ export component ConfirmModal inherits Rectangle {
     VfCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: min(parent.width - 48px, 440px);
+        width: min(parent.width - 48px, 430px);
         height: confirm-layout.preferred-height;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: #000000bb;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #000000cc;
+        drop-shadow-offset-y: 10px;
 
         TouchArea {}
         confirm-layout := VerticalLayout {
             padding: 20px;
-            spacing: 12px;
-            Text { text: root.title; color: Theme.text; font-size: 16px; font-weight: 700; }
-            Text { text: root.message; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 10px;
+                    background: Theme.danger-bg;
+                    border-width: 1px;
+                    border-color: Theme.danger-border;
+                    VfIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        commands: Icons.alert;
+                        size: 18px;
+                        icon-color: Theme.danger-text;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 3px;
+                    alignment: center;
+                    Text { text: root.title; color: Theme.text; font-size: 15.5px; font-weight: 700; }
+                    Text { text: root.message; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+                }
+            }
+
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                VfButton { text: "Cancel"; clicked => { root.cancel(); } }
-                VfButton { text: "Confirm"; danger: true; clicked => { root.confirm(); } }
+                VfButton { text: "Cancel"; compact: true; clicked => { root.cancel(); } }
+                VfButton { text: "Confirm"; danger: true; compact: true; clicked => { root.confirm(); } }
             }
         }
     }
@@ -99,26 +118,76 @@ export component LockPickerModal inherits Rectangle {
     VfCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: min(parent.width - 48px, 380px);
+        width: min(parent.width - 48px, 400px);
         height: picker-layout.preferred-height;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: #000000bb;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #000000cc;
+        drop-shadow-offset-y: 10px;
 
         TouchArea {}
         picker-layout := VerticalLayout {
             padding: 20px;
-            spacing: 12px;
-            Text { text: "What would you like to lock?"; color: Theme.text; font-size: 16px; font-weight: 700; }
-            Text { text: "Choose a single file or an entire folder to lock with VaultForge."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            spacing: 14px;
+
             HorizontalLayout {
-                spacing: 8px;
-                VfButton { horizontal-stretch: 1; text: "Lock File"; primary: true; clicked => { root.choose-file(); } }
-                VfButton { horizontal-stretch: 1; text: "Lock Folder"; clicked => { root.choose-folder(); } }
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text { text: "Lock Item"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                    Text { text: "Select what you want to protect with VaultForge."; color: Theme.muted; font-size: 12px; }
+                }
+                VfIconButton {
+                    icon-commands: Icons.close;
+                    clicked => { root.cancel(); }
+                }
             }
+
             HorizontalLayout {
-                alignment: end;
-                VfButton { text: "Cancel"; compact: true; clicked => { root.cancel(); } }
+                spacing: 10px;
+                file-card := Rectangle {
+                    horizontal-stretch: 1;
+                    height: 92px;
+                    border-radius: 11px;
+                    background: file-touch.has-hover ? Theme.accent-soft : Theme.surface-alt;
+                    border-width: 1px;
+                    border-color: file-touch.has-hover ? Theme.accent : Theme.border;
+                    animate background, border-color { duration: 110ms; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 7px;
+                        HorizontalLayout {
+                            alignment: center;
+                            VfIcon { commands: Icons.file; size: 26px; icon-color: file-touch.has-hover ? Theme.accent : Theme.muted; }
+                        }
+                        Text { text: "File"; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+                    }
+                    file-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.choose-file(); }
+                    }
+                }
+                folder-card := Rectangle {
+                    horizontal-stretch: 1;
+                    height: 92px;
+                    border-radius: 11px;
+                    background: folder-touch.has-hover ? Theme.accent-soft : Theme.surface-alt;
+                    border-width: 1px;
+                    border-color: folder-touch.has-hover ? Theme.accent : Theme.border;
+                    animate background, border-color { duration: 110ms; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 7px;
+                        HorizontalLayout {
+                            alignment: center;
+                            VfIcon { commands: Icons.folder; size: 26px; icon-color: folder-touch.has-hover ? Theme.accent : Theme.muted; }
+                        }
+                        Text { text: "Folder"; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+                    }
+                    folder-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.choose-folder(); }
+                    }
+                }
             }
         }
     }

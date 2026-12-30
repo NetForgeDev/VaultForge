@@ -1,6 +1,7 @@
 import { AboutTab } from "about_tab.slint";
 import { Palette } from "std-widgets.slint";
-import { Theme, VfBadge, VfButton, VfTabButton, VfTabTrack } from "components.slint";
+import { Theme, VfBadge, VfButton, VfDivider, VfNavItem, VfTitleBar } from "components.slint";
+import { Icons } from "icons.slint";
 import { ItemsTab } from "items_tab.slint";
 import { LockPopup } from "lock_popup.slint";
 import { ConfirmModal, LockPickerModal, StatusBanner } from "modals.slint";
@@ -15,16 +16,18 @@ export { ProfileRow, RecordRow } from "types.slint";
 export component MainWindow inherits Window {
     title: "VaultForge";
     icon: @image-url("../../../assets/vaultforge-app.svg");
-    preferred-width: root.view-mode == "dashboard" ? 780px : root.view-mode == "lock" ? 540px : 500px;
-    preferred-height: root.view-mode == "dashboard" ? 580px : main-layout.preferred-height;
-    min-width: root.view-mode == "dashboard" ? 600px : root.view-mode == "lock" ? 540px : 500px;
-    max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 500px;
-    min-height: root.view-mode == "dashboard" ? 440px : main-layout.preferred-height;
-    max-height: root.view-mode == "dashboard" ? 10000px : main-layout.preferred-height;
-    background: Theme.bg;
+    no-frame: true;
+    resize-border-width: root.view-mode == "dashboard" && !root.maximized ? 6px : 0px;
+    preferred-width: root.view-mode == "dashboard" ? 860px : root.view-mode == "lock" ? 540px : 480px;
+    preferred-height: root.view-mode == "dashboard" ? 600px : popup-layout.preferred-height;
+    min-width: root.view-mode == "dashboard" ? 680px : root.view-mode == "lock" ? 540px : 480px;
+    max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 480px;
+    min-height: root.view-mode == "dashboard" ? 460px : popup-layout.preferred-height;
+    max-height: root.view-mode == "dashboard" ? 10000px : popup-layout.preferred-height;
+    background: root.view-mode == "dashboard" ? Theme.bg : Theme.hero-grad;
 
     in-out property <string> view-mode: "dashboard";
-    out property <length> content-height: main-layout.preferred-height;
+    out property <length> content-height: popup-layout.preferred-height;
     in-out property <int> active-tab: 0;
     in-out property <string> status-text: "";
     in-out property <bool> is-error: false;
@@ -39,16 +42,18 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.8.6";
+    in-out property <string> app-version: "1.9.0";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
+    in-out property <bool> advanced-open: false;
+    in-out property <int> password-strength: 0;
     init => {
         Theme.theme-index = root.theme-index;
-        Palette.color-scheme = root.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = (root.theme-index == 3 || root.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
     }
     changed theme-index => {
         Theme.theme-index = self.theme-index;
-        Palette.color-scheme = self.theme-index == 3 ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = (self.theme-index == 3 || self.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
     }
 
     in-out property <string> target-summary: "";
@@ -154,6 +159,9 @@ export component MainWindow inherits Window {
     callback unlock-selected();
     callback lock-all-pending();
     callback filter-changed();
+    callback layout-changed();
+    callback password-edited(string);
+    callback close-window();
 
     public function copy-staged() {
         clip-helper.select-all();
@@ -164,62 +172,60 @@ export component MainWindow inherits Window {
         root.focus-nonce += 1;
     }
 
-    main-layout := VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
-        alignment: root.view-mode == "dashboard" ? stretch : start;
+    // Standalone Lock / Unlock popup mode
+    popup-layout := VerticalLayout {
+        visible: root.view-mode != "dashboard";
+        width: parent.width;
+        padding: 0px;
+        spacing: 0px;
+        alignment: start;
 
-        HorizontalLayout {
-            vertical-stretch: 0;
-            alignment: space-between;
+        VfTitleBar {
+            title: root.view-mode == "lock" ? "VaultForge — Lock" : "VaultForge — Unlock";
+            show-maximize: false;
+            minimize-clicked => { root.minimized = true; }
+            close-clicked => { root.close-window(); }
+        }
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 6px;
+            padding-bottom: 18px;
             spacing: 12px;
 
             HorizontalLayout {
-                spacing: 12px;
-                Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 38px; height: 38px; }
-                VerticalLayout {
-                    spacing: 2px;
-                    alignment: center;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: "VaultForge"; font-size: 19px; font-weight: 700; color: Theme.text; }
-                        VfBadge {
-                            text: "v" + root.app-version;
-                            bg-color: Theme.surface;
-                            fg-color: Theme.muted;
-                            outline-color: Theme.border;
-                            clicked => { root.view-mode = "dashboard"; root.active-tab = 3; }
+                alignment: space-between;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 32px; height: 32px; }
+                    VerticalLayout {
+                        spacing: 1px;
+                        alignment: center;
+                        Text { text: "VaultForge"; font-size: 16px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: root.view-mode == "lock" ? "Protect & Encrypt" : "Decrypt & Restore";
+                            font-size: 11px;
+                            color: Theme.muted;
                         }
-                        if root.available-update != "": VfBadge {
-                            text: "↑ v" + root.available-update;
-                            bg-color: Theme.badge-info-bg;
-                            fg-color: Theme.badge-info-fg;
-                            outline-color: Theme.accent;
-                            clicked => { root.install-update(); }
-                        }
-                    }
-                    Text {
-                        text: root.view-mode == "lock" ? "Quick Lock"
-                            : root.view-mode == "unlock" ? "Unlock Container"
-                            : "Management Dashboard";
-                        font-size: 12px;
-                        color: Theme.muted;
                     }
                 }
+                VfButton {
+                    text: "Dashboard";
+                    icon-commands: Icons.sliders;
+                    compact: true;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { if !root.is-busy { root.open-dashboard(); } }
+                }
             }
-
-            if root.view-mode == "lock" || root.view-mode == "unlock": VfButton {
-                text: "Dashboard";
-                compact: true;
-                clicked => { if !root.is-busy { root.open-dashboard(); } }
-            }
-        }
 
         if root.view-mode == "lock": LockPopup {
             target-summary: root.target-summary;
             profile-names: root.profile-names;
             selected-profile-index <=> root.selected-profile-index;
             password-input <=> root.password-input;
+            password-strength: root.password-strength;
             lock-mode-index <=> root.lock-mode-index;
             create-recovery <=> root.create-recovery;
             reuse-recovery-key <=> root.reuse-recovery-key;
@@ -234,6 +240,7 @@ export component MainWindow inherits Window {
             delete-protected <=> root.delete-protected;
             item-auto-lock-index <=> root.item-auto-lock-index;
             item-auto-lock-custom <=> root.item-auto-lock-custom;
+            advanced-open <=> root.advanced-open;
             recovery-key-output: root.recovery-key-output;
             is-busy: root.is-busy;
             is-paused: root.is-paused;
@@ -246,6 +253,8 @@ export component MainWindow inherits Window {
             cancel-operation => { root.cancel-operation(); }
             switch-to-unlock => { root.switch-to-unlock(); }
             copied-recovery-key => { root.copied-recovery-key(); }
+            layout-changed => { root.layout-changed(); }
+            password-edited(val) => { root.password-edited(val); }
         }
 
         if root.view-mode == "unlock": UnlockPopup {
@@ -266,21 +275,140 @@ export component MainWindow inherits Window {
             toggle-pause => { root.toggle-pause(); }
             save-and-pause => { root.save-and-pause(); }
             cancel-operation => { root.cancel-operation(); }
+            layout-changed => { root.layout-changed(); }
         }
 
-        if root.view-mode == "dashboard": VerticalLayout {
-            spacing: 12px;
-            vertical-stretch: 1;
-
-            VfTabTrack {
+            if root.status-text != "": StatusBanner {
                 vertical-stretch: 0;
+                status-text: root.status-text;
+                is-error: root.is-error;
+                dismiss => { root.dismiss-status(); }
+            }
+        }
+    }
+
+    // Modern Dashboard layout with slim vector-icon sidebar rail
+    if root.view-mode == "dashboard": VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
+        VfTitleBar {
+            title: "VaultForge";
+            show-maximize: true;
+            is-maximized: root.maximized;
+            show-divider: true;
+            minimize-clicked => { root.minimized = true; }
+            maximize-clicked => { root.maximized = !root.maximized; }
+            close-clicked => { root.close-window(); }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+        Rectangle {
+            width: 190px;
+            background: Theme.sidebar-bg;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 14px;
+
                 HorizontalLayout {
-                    padding: 3px;
-                    spacing: 3px;
-                    VfTabButton { text: "Items"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                    VfTabButton { text: "Profiles"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                    VfTabButton { text: "Settings"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                    VfTabButton { text: "About"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                    spacing: 10px;
+                    Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 32px; height: 32px; }
+                    VerticalLayout {
+                        spacing: 1px;
+                        alignment: center;
+                        Text { text: "VaultForge"; font-size: 15px; font-weight: 700; color: Theme.text; }
+                        Text { text: "v" + root.app-version; font-size: 10.5px; color: Theme.subtle; }
+                    }
+                }
+
+                VfDivider {}
+
+                VerticalLayout {
+                    spacing: 4px;
+                    VfNavItem { text: "Items"; icon-commands: Icons.lock; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                    VfNavItem { text: "Profiles"; icon-commands: Icons.users; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                    VfNavItem { text: "Settings"; icon-commands: Icons.sliders; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                    VfNavItem { text: "About"; icon-commands: Icons.info; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                if root.available-update != "": VfBadge {
+                    text: "Update v" + root.available-update;
+                    icon-commands: Icons.arrow-up;
+                    bg-color: Theme.badge-info-bg;
+                    fg-color: Theme.badge-info-fg;
+                    outline-color: Theme.accent;
+                    clicked => { root.install-update(); }
+                }
+
+                VfDivider {}
+
+                VerticalLayout {
+                    spacing: 5px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text { text: "Locked"; color: Theme.subtle; font-size: 11px; }
+                        Text { text: root.locked-count; color: Theme.badge-info-fg; font-size: 11px; font-weight: 700; }
+                    }
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text { text: "Unlocked"; color: Theme.subtle; font-size: 11px; }
+                        Text { text: root.unlocked-count; color: Theme.success-text; font-size: 11px; font-weight: 700; }
+                    }
+                    if root.paused-count > 0: HorizontalLayout {
+                        alignment: space-between;
+                        Text { text: "Paused"; color: Theme.subtle; font-size: 11px; }
+                        Text { text: root.paused-count; color: Theme.warning-text; font-size: 11px; font-weight: 700; }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                height: parent.height;
+                background: Theme.border;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 1px;
+                    Text {
+                        text: root.active-tab == 0 ? "Vault Items"
+                            : root.active-tab == 1 ? "Password Profiles"
+                            : root.active-tab == 2 ? "Settings"
+                            : "About VaultForge";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.active-tab == 0 ? "Manage, lock, unlock, and monitor protected items"
+                            : root.active-tab == 1 ? "Reusable presets stored safely in your OS keyring"
+                            : root.active-tab == 2 ? "Security defaults, appearance, backups, and integration"
+                            : "Version information, license, and updates";
+                        color: Theme.muted;
+                        font-size: 11.5px;
+                    }
+                }
+                if root.has-master-password: VfBadge {
+                    text: "DB Encrypted";
+                    icon-commands: Icons.shield;
+                    bg-color: Theme.success-bg;
+                    fg-color: Theme.success-text;
+                    y: (parent.height - self.height) / 2;
                 }
             }
 
@@ -400,14 +528,23 @@ export component MainWindow inherits Window {
                 open-url(url) => { root.open-url(url); }
                 check-updates => { root.check-updates(); }
             }
-        }
 
-        if root.status-text != "": StatusBanner {
-            vertical-stretch: 0;
-            status-text: root.status-text;
-            is-error: root.is-error;
-            dismiss => { root.dismiss-status(); }
+            if root.status-text != "": StatusBanner {
+                vertical-stretch: 0;
+                status-text: root.status-text;
+                is-error: root.is-error;
+                dismiss => { root.dismiss-status(); }
+            }
         }
+        }
+    }
+
+    if !root.maximized: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: transparent;
     }
 
     clip-helper := TextInput {

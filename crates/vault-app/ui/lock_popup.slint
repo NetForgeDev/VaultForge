@@ -1,11 +1,16 @@
-import { CheckBox, ComboBox } from "std-widgets.slint";
-import { Theme, VfAutoLockRow, VfButton, VfCard, VfLineEdit, VfProgressBar, VfTabButton, VfTabTrack } from "components.slint";
+import { ComboBox } from "std-widgets.slint";
+import { Icons } from "icons.slint";
+import {
+    Theme, VfAccordionHeader, VfAutoLockRow, VfButton, VfCard, VfIcon, VfLineEdit,
+    VfModeCard, VfPasswordField, VfProgressBar, VfSwitch, VfTargetCard,
+} from "components.slint";
 
 export component LockPopup inherits VfCard {
     in property <string> target-summary: "";
     in property <[string]> profile-names: ["Custom password"];
     in-out property <int> selected-profile-index: 0;
     in-out property <string> password-input: "";
+    in property <int> password-strength: 0;
     in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
     in-out property <bool> reuse-recovery-key: true;
@@ -20,6 +25,7 @@ export component LockPopup inherits VfCard {
     in-out property <bool> delete-protected: false;
     in-out property <int> item-auto-lock-index: 0;
     in-out property <string> item-auto-lock-custom: "120";
+    in-out property <bool> advanced-open: false;
     in property <string> recovery-key-output: "";
     in property <bool> is-busy: false;
     in property <bool> is-paused: false;
@@ -33,98 +39,204 @@ export component LockPopup inherits VfCard {
     callback cancel-operation();
     callback switch-to-unlock();
     callback copied-recovery-key();
+    callback layout-changed();
+    callback password-edited(string);
 
     vertical-stretch: 0;
     VerticalLayout {
-        padding: 16px;
+        padding: 14px;
         spacing: 10px;
 
-        Text { text: root.target-summary; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
-        VerticalLayout {
-            spacing: 4px;
-            Text { text: "Password profile"; color: Theme.muted; font-size: 12px; }
-            ComboBox { height: 34px; model: root.profile-names; current-index <=> root.selected-profile-index; }
+        VfTargetCard {
+            summary: root.target-summary;
+            is-locked: false;
+            is-drive: root.has-drive-root;
+            is-multi: root.multi-select;
         }
-        HorizontalLayout {
-            spacing: 8px;
-            lock-pw := VfLineEdit {
-                horizontal-stretch: 1;
-                is-password: true;
+
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text { text: "Password"; color: Theme.muted; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                ComboBox {
+                    height: 28px;
+                    width: 210px;
+                    model: root.profile-names;
+                    current-index <=> root.selected-profile-index;
+                }
+            }
+            VfPasswordField {
+                masked: true;
+                show-paste: true;
+                disabled: root.is-busy;
+                strength: root.password-strength;
                 focus-trigger: root.focus-nonce;
                 init => { self.focus-input(); }
                 placeholder-text: root.selected-profile-index == 0
                     ? "Enter lock password"
-                    : "Enter profile password (optional if cached)";
+                    : "Optional if profile password is saved";
                 text <=> root.password-input;
+                edited(val) => { root.password-edited(val); }
                 accepted => { if !root.is-busy { root.submit-lock(); } }
             }
-            VfButton {
-                text: "Paste";
-                clicked => { if !root.is-busy { lock-pw.paste-all(); } }
-            }
         }
+
         VerticalLayout {
-            spacing: 6px;
-            Text { text: "Lock method"; color: Theme.muted; font-size: 12px; }
-            VfTabTrack {
-                HorizontalLayout {
-                    padding: 3px;
-                    spacing: 3px;
-                    VfTabButton { text: "Full AES"; active: root.lock-mode-index == 0; clicked => { root.lock-mode-index = 0; } }
-                    VfTabButton { text: "Quick Vault"; active: root.lock-mode-index == 1; clicked => { root.lock-mode-index = 1; } }
-                    VfTabButton { text: "Shield Lock"; active: root.lock-mode-index == 2; clicked => { root.lock-mode-index = 2; } }
+            spacing: 7px;
+            Text { text: "Protection Mode"; color: Theme.muted; font-size: 11.5px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 8px;
+                VfModeCard {
+                    title: "Full AES";
+                    subtitle: "Max encryption";
+                    icon-commands: Icons.lock;
+                    level: 4;
+                    active: root.lock-mode-index == 0;
+                    clicked => { root.lock-mode-index = 0; }
+                }
+                VfModeCard {
+                    title: "Quick Vault";
+                    subtitle: "Fast header + ACL";
+                    icon-commands: Icons.bolt;
+                    level: 3;
+                    active: root.lock-mode-index == 1;
+                    clicked => { root.lock-mode-index = 1; }
+                }
+                VfModeCard {
+                    title: "Shield Lock";
+                    subtitle: "Zero-copy ACL";
+                    icon-commands: Icons.shield;
+                    level: 2;
+                    active: root.lock-mode-index == 2;
+                    clicked => { root.lock-mode-index = 2; }
                 }
             }
             Text {
                 text: root.lock-mode-index == 0
-                    ? "Full AES-256-GCM encryption across every byte (highest security, disk I/O bound)."
+                    ? "Full AES-256-GCM encryption across every byte (highest security)."
                     : root.lock-mode-index == 1
-                        ? "Fast in-place header encryption + sealed folder vault with ACL (great for giant files/folders)."
-                        : "Instant zero-copy access lock (everyday privacy, not forensic encryption).";
+                        ? "In-place header encryption with sealed folder protection for huge files."
+                        : "Instant access lock for everyday privacy (not forensic encryption).";
                 color: root.lock-mode-index == 2 ? Theme.warning-text : Theme.subtle;
                 font-size: 11px;
                 wrap: word-wrap;
             }
         }
-        CheckBox { text: "Generate Recovery Key (strongly recommended)"; checked <=> root.create-recovery; }
-        if root.create-recovery: CheckBox { text: "Keep same Recovery Key across re-locks"; checked <=> root.reuse-recovery-key; }
-        if root.multi-select && !root.has-drive-root: CheckBox { text: "Pack all selected items into one .vfg container"; checked <=> root.bundle-multi; }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Visibility:"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-            ComboBox {
-                height: 34px;
-                horizontal-stretch: 1;
-                model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
-                current-index <=> root.hide-mode-index;
-            }
-        }
-        CheckBox { text: "Obfuscate .vfg filename with random hex ID"; checked <=> root.obfuscate-names; }
-        CheckBox { text: "Prevent deleting while locked (NTFS / macOS)"; checked <=> root.delete-protected; }
-        if root.non-ntfs-warning: Text {
-            text: "Non-NTFS volume detected (FAT32/exFAT): folder/drive Shield Lock ACL and delete protection require NTFS.";
-            color: Theme.warning-text;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        VfAutoLockRow {
-            selected-index <=> root.item-auto-lock-index;
-            custom-secs <=> root.item-auto-lock-custom;
-        }
-        if root.recovery-key-output != "": Rectangle {
-            background: Theme.surface-alt;
+
+        if root.non-ntfs-warning: Rectangle {
+            background: Theme.badge-warn-bg;
             border-color: Theme.warning;
             border-width: 1px;
-            border-radius: 8px;
+            border-radius: 9px;
+            HorizontalLayout {
+                padding: 9px;
+                spacing: 8px;
+                VfIcon {
+                    commands: Icons.alert;
+                    size: 14px;
+                    icon-color: Theme.warning-text;
+                    y: (parent.height - self.height) / 2;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: "Non-NTFS volume detected (FAT32/exFAT): folder/drive Shield Lock ACL and delete protection require NTFS.";
+                    color: Theme.warning-text;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        VfAccordionHeader {
+            title: "Advanced Options";
+            subtitle: root.advanced-open ? "Click to collapse" : "Recovery · Hide · Auto-lock";
+            open <=> root.advanced-open;
+            toggled => { root.layout-changed(); }
+        }
+
+        if root.advanced-open: Rectangle {
+            background: Theme.surface-alt;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 10px;
             VerticalLayout {
                 padding: 10px;
-                spacing: 6px;
-                Text { text: root.multi-keys-generated ? "Recovery Keys (also saved individually in Dashboard / OS keyring):" : "Save this Recovery Key somewhere safe (shown once):"; color: Theme.warning-text; font-size: 11px; }
+                spacing: 7px;
+
+                VfSwitch {
+                    text: "Generate Recovery Key";
+                    checked <=> root.create-recovery;
+                    toggled => { root.layout-changed(); }
+                }
+                if root.create-recovery: VfSwitch {
+                    text: "Keep same Recovery Key across re-locks";
+                    checked <=> root.reuse-recovery-key;
+                }
+                if root.multi-select && !root.has-drive-root: VfSwitch {
+                    text: "Pack selected items into one .vfg container";
+                    checked <=> root.bundle-multi;
+                }
+                VfSwitch {
+                    text: "Obfuscate .vfg filename (random hex ID)";
+                    checked <=> root.obfuscate-names;
+                }
+                VfSwitch {
+                    text: "Prevent deleting while locked (NTFS / macOS)";
+                    checked <=> root.delete-protected;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Visibility"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    ComboBox {
+                        height: 32px;
+                        horizontal-stretch: 1;
+                        model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
+                        current-index <=> root.hide-mode-index;
+                    }
+                }
+                VfAutoLockRow {
+                    selected-index <=> root.item-auto-lock-index;
+                    custom-secs <=> root.item-auto-lock-custom;
+                }
+            }
+        }
+
+        if root.recovery-key-output != "": Rectangle {
+            background: Theme.badge-warn-bg;
+            border-color: Theme.warning;
+            border-width: 1px;
+            border-radius: 10px;
+            VerticalLayout {
+                padding: 11px;
+                spacing: 7px;
+                HorizontalLayout {
+                    spacing: 7px;
+                    VfIcon {
+                        commands: Icons.key;
+                        size: 14px;
+                        icon-color: Theme.warning-text;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.multi-keys-generated
+                            ? "Recovery Keys saved individually in Dashboard / OS keyring"
+                            : "Save this Recovery Key somewhere safe";
+                        color: Theme.warning-text;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                }
                 HorizontalLayout {
                     spacing: 6px;
                     rk-input := VfLineEdit { horizontal-stretch: 1; text: root.recovery-key-output; read-only: true; }
                     VfButton {
                         text: "Copy";
+                        icon-commands: Icons.copy;
                         compact: true;
                         clicked => {
                             rk-input.copy-all();
@@ -134,21 +246,33 @@ export component LockPopup inherits VfCard {
                 }
             }
         }
+
         if root.is-busy: VfProgressBar { value: root.progress-value; label: root.progress-label; }
+
         HorizontalLayout {
-            alignment: end;
             spacing: 8px;
             if root.is-busy: VfButton { text: root.is-paused ? "Resume" : "Pause"; clicked => { root.toggle-pause(); } }
             if root.is-busy && root.lock-mode-index == 0: VfButton { text: "Save & Exit"; clicked => { root.save-and-pause(); } }
             if root.is-busy: VfButton { text: "Cancel"; danger: true; clicked => { root.cancel-operation(); } }
-            if root.mixed-unlock-count > 0 && root.recovery-key-output == "" && !root.is-busy: VfButton {
-                text: "Unlock Locked (" + root.mixed-unlock-count + ")";
+            if !root.is-busy && root.mixed-unlock-count > 0 && root.recovery-key-output == "": VfButton {
+                text: "Unlock (" + root.mixed-unlock-count + ")";
+                icon-commands: Icons.unlock;
                 clicked => { root.switch-to-unlock(); }
             }
-            if root.recovery-key-output != "" && !root.is-busy: VfButton { text: "Switch to Unlock"; primary: true; clicked => { root.switch-to-unlock(); } }
-            if root.recovery-key-output == "" || root.is-busy: VfButton {
-                text: root.is-paused ? "Paused" : root.is-busy ? "Locking..." : "Lock Now";
+            if !root.is-busy && root.recovery-key-output != "": VfButton {
+                horizontal-stretch: 1;
+                text: "Switch to Unlock";
+                icon-commands: Icons.unlock;
                 primary: true;
+                fill-width: true;
+                clicked => { root.switch-to-unlock(); }
+            }
+            if root.recovery-key-output == "" || root.is-busy: VfButton {
+                horizontal-stretch: 1;
+                text: root.is-paused ? "Paused" : root.is-busy ? "Locking..." : "Lock Now";
+                icon-commands: Icons.lock;
+                primary: true;
+                fill-width: true;
                 clicked => { if !root.is-busy { root.submit-lock(); } }
             }
         }

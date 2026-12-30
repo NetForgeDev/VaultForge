@@ -1,33 +1,173 @@
 import { ComboBox } from "std-widgets.slint";
+import { Icons } from "icons.slint";
 
 export global Theme {
     in-out property <int> theme-index: 0;
-    out property <color> bg: theme-index == 3 ? #f1f5f9 : theme-index == 2 ? #07100f : theme-index == 1 ? #09090f : #090e1a;
-    out property <color> surface: theme-index == 3 ? #ffffff : theme-index == 2 ? #0e1a18 : theme-index == 1 ? #12121c : #111827;
-    out property <color> surface-alt: theme-index == 3 ? #f8fafc : theme-index == 2 ? #0a1412 : theme-index == 1 ? #0d0d16 : #0c1322;
-    out property <color> surface-hover: theme-index == 3 ? #e2e8f0 : theme-index == 2 ? #132421 : theme-index == 1 ? #1a1a29 : #162033;
-    out property <color> border: theme-index == 3 ? #cbd5e1 : theme-index == 2 ? #19312d : theme-index == 1 ? #232238 : #1e2d44;
-    out property <color> border-strong: theme-index == 3 ? #94a3b8 : theme-index == 2 ? #244741 : theme-index == 1 ? #343252 : #2d405e;
-    out property <color> accent: theme-index == 3 ? #2563eb : theme-index == 2 ? #10b981 : theme-index == 1 ? #8b5cf6 : #3b82f6;
-    out property <color> accent-hover: theme-index == 3 ? #1d4ed8 : theme-index == 2 ? #059669 : theme-index == 1 ? #7c3aed : #2563eb;
-    out property <color> accent-press: theme-index == 3 ? #1e40af : theme-index == 2 ? #047857 : theme-index == 1 ? #6d28d9 : #1d4ed8;
+    private property <bool> is-light: theme-index == 3 || theme-index == 7;
+
+    out property <color> bg:
+        theme-index == 7 ? #f5f2eb :
+        theme-index == 6 ? #060d12 :
+        theme-index == 5 ? #0d0709 :
+        theme-index == 4 ? #0d0a06 :
+        theme-index == 3 ? #f3f6fa :
+        theme-index == 2 ? #060e0d :
+        theme-index == 1 ? #08070f : #070c16;
+    out property <color> sidebar-bg:
+        theme-index == 7 ? #ebe6db :
+        theme-index == 6 ? #071118 :
+        theme-index == 5 ? #12090c :
+        theme-index == 4 ? #120e09 :
+        theme-index == 3 ? #e9eef5 :
+        theme-index == 2 ? #081311 :
+        theme-index == 1 ? #0b0a14 : #09101d;
+    out property <color> surface:
+        theme-index == 7 ? #ffffff :
+        theme-index == 6 ? #0b1821 :
+        theme-index == 5 ? #170d11 :
+        theme-index == 4 ? #18130c :
+        theme-index == 3 ? #ffffff :
+        theme-index == 2 ? #0d1a18 :
+        theme-index == 1 ? #12111e : #0f1726;
+    out property <color> surface-alt:
+        theme-index == 7 ? #faf8f3 :
+        theme-index == 6 ? #08131b :
+        theme-index == 5 ? #12090d :
+        theme-index == 4 ? #120e09 :
+        theme-index == 3 ? #f8fafc :
+        theme-index == 2 ? #0a1412 :
+        theme-index == 1 ? #0d0c18 : #0b1220;
+    out property <color> surface-hover:
+        theme-index == 7 ? #e7e0d2 :
+        theme-index == 6 ? #102431 :
+        theme-index == 5 ? #241319 :
+        theme-index == 4 ? #251c12 :
+        theme-index == 3 ? #e6edf5 :
+        theme-index == 2 ? #142723 :
+        theme-index == 1 ? #1b192d : #162236;
+    out property <color> border:
+        theme-index == 7 ? #d6cebe :
+        theme-index == 6 ? #163244 :
+        theme-index == 5 ? #331a23 :
+        theme-index == 4 ? #332618 :
+        theme-index == 3 ? #d5dde7 :
+        theme-index == 2 ? #1b3631 :
+        theme-index == 1 ? #26243d : #1e2e47;
+    out property <color> border-strong:
+        theme-index == 7 ? #aba08c :
+        theme-index == 6 ? #224d69 :
+        theme-index == 5 ? #4d2634 :
+        theme-index == 4 ? #4f3a23 :
+        theme-index == 3 ? #9aa8ba :
+        theme-index == 2 ? #28524b :
+        theme-index == 1 ? #3b385c : #304769;
+    out property <color> accent:
+        theme-index == 7 ? #0f766e :
+        theme-index == 6 ? #0891b2 :
+        theme-index == 5 ? #e11d48 :
+        theme-index == 4 ? #d97706 :
+        theme-index == 3 ? #2563eb :
+        theme-index == 2 ? #10b981 :
+        theme-index == 1 ? #8b5cf6 : #3b82f6;
+    out property <color> accent-end:
+        theme-index == 7 ? #115e59 :
+        theme-index == 6 ? #0e7490 :
+        theme-index == 5 ? #be123c :
+        theme-index == 4 ? #b45309 :
+        theme-index == 3 ? #1d4ed8 :
+        theme-index == 2 ? #059669 :
+        theme-index == 1 ? #6d28d9 : #2563eb;
+    out property <color> accent-hover:
+        theme-index == 7 ? #0d9488 :
+        theme-index == 6 ? #06b6d4 :
+        theme-index == 5 ? #f43f5e :
+        theme-index == 4 ? #f59e0b :
+        theme-index == 3 ? #1d4ed8 :
+        theme-index == 2 ? #059669 :
+        theme-index == 1 ? #7c3aed : #2563eb;
+    out property <color> accent-press:
+        theme-index == 7 ? #134e4a :
+        theme-index == 6 ? #155e75 :
+        theme-index == 5 ? #9f1239 :
+        theme-index == 4 ? #92400e :
+        theme-index == 3 ? #1e40af :
+        theme-index == 2 ? #047857 :
+        theme-index == 1 ? #5b21b6 : #1d4ed8;
+    out property <color> accent-soft:
+        theme-index == 7 ? #e6f4f1 :
+        theme-index == 6 ? #082530 :
+        theme-index == 5 ? #260d16 :
+        theme-index == 4 ? #261a0a :
+        theme-index == 3 ? #eff6ff :
+        theme-index == 2 ? #0b2620 :
+        theme-index == 1 ? #1b1436 : #0e1e38;
+    out property <brush> accent-grad: @linear-gradient(135deg, accent 0%, accent-end 100%);
+    out property <brush> hero-grad:
+        theme-index == 7 ? @linear-gradient(180deg, #ede7db 0%, #f5f2eb 100%) :
+        theme-index == 6 ? @linear-gradient(180deg, #0a1f2b 0%, #060d12 100%) :
+        theme-index == 5 ? @linear-gradient(180deg, #210e15 0%, #0d0709 100%) :
+        theme-index == 4 ? @linear-gradient(180deg, #21170b 0%, #0d0a06 100%) :
+        theme-index == 3 ? @linear-gradient(180deg, #eef4ff 0%, #f3f6fa 100%) :
+        theme-index == 2 ? @linear-gradient(180deg, #0b211d 0%, #060e0d 100%) :
+        theme-index == 1 ? @linear-gradient(180deg, #17122b 0%, #08070f 100%) :
+        @linear-gradient(180deg, #0e1c33 0%, #070c16 100%);
     out property <color> danger: #dc2626;
     out property <color> danger-hover: #b91c1c;
-    out property <color> danger-bg: theme-index == 3 ? #fee2e2 : #331018;
+    out property <color> danger-bg: is-light ? #fee2e2 : #2f1018;
     out property <color> danger-border: #ef4444;
-    out property <color> danger-text: theme-index == 3 ? #b91c1c : #fca5a5;
+    out property <color> danger-text: is-light ? #b91c1c : #fca5a5;
     out property <color> success: #22c55e;
-    out property <color> success-bg: theme-index == 3 ? #dcfce7 : #072617;
-    out property <color> success-text: theme-index == 3 ? #15803d : #86efac;
+    out property <color> success-bg: is-light ? #dcfce7 : #072617;
+    out property <color> success-text: is-light ? #15803d : #86efac;
     out property <color> warning: #f59e0b;
-    out property <color> warning-text: theme-index == 3 ? #b45309 : #fcd34d;
-    out property <color> text: theme-index == 3 ? #0f172a : #f1f5f9;
-    out property <color> muted: theme-index == 3 ? #475569 : #94a3b8;
-    out property <color> subtle: #64748b;
-    out property <color> badge-info-bg: theme-index == 3 ? #dbeafe : theme-index == 2 ? #0a2922 : theme-index == 1 ? #1f163d : #101f3d;
-    out property <color> badge-info-fg: theme-index == 3 ? #1d4ed8 : theme-index == 2 ? #6ee7b7 : theme-index == 1 ? #c4b5fd : #93c5fd;
-    out property <color> badge-warn-bg: theme-index == 3 ? #fef3c7 : #3a1804;
-    out property <color> selection-bg: theme-index == 3 ? #eff6ff : theme-index == 2 ? #0b241f : theme-index == 1 ? #1a1535 : #10203a;
+    out property <color> warning-text: is-light ? #b45309 : #fcd34d;
+    out property <color> text: theme-index == 7 ? #1c1917 : is-light ? #0f172a : #f1f5f9;
+    out property <color> muted: theme-index == 7 ? #57534e : is-light ? #475569 : #94a3b8;
+    out property <color> subtle: theme-index == 7 ? #78716c : is-light ? #64748b : #6b7d96;
+    out property <color> switch-off: is-light ? #cbd5e1 : #243247;
+    out property <color> badge-info-bg:
+        theme-index == 7 ? #ccfbf1 :
+        theme-index == 6 ? #082f3f :
+        theme-index == 5 ? #33101c :
+        theme-index == 4 ? #301f09 :
+        theme-index == 3 ? #dbeafe :
+        theme-index == 2 ? #0a2922 :
+        theme-index == 1 ? #1f163d : #10203d;
+    out property <color> badge-info-fg:
+        theme-index == 7 ? #115e59 :
+        theme-index == 6 ? #67e8f9 :
+        theme-index == 5 ? #fda4af :
+        theme-index == 4 ? #fcd34d :
+        theme-index == 3 ? #1d4ed8 :
+        theme-index == 2 ? #6ee7b7 :
+        theme-index == 1 ? #c4b5fd : #93c5fd;
+    out property <color> badge-warn-bg: is-light ? #fef3c7 : #361905;
+    out property <color> selection-bg:
+        theme-index == 7 ? #e0f2ef :
+        theme-index == 6 ? #0a2936 :
+        theme-index == 5 ? #2b111b :
+        theme-index == 4 ? #2b1d0b :
+        theme-index == 3 ? #e8f1ff :
+        theme-index == 2 ? #0d2a24 :
+        theme-index == 1 ? #1e173a : #102342;
+}
+
+export component VfIcon inherits Path {
+    in property <length> size: 16px;
+    in property <brush> icon-color: Theme.text;
+    in property <length> weight: 1.6px;
+
+    width: root.size;
+    height: root.size;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.icon-color;
+    stroke-width: root.weight;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
 }
 
 export component VfCard inherits Rectangle {
@@ -44,14 +184,15 @@ export component VfDivider inherits Rectangle {
 }
 
 export component VfSectionTitle inherits Text {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
-    color: Theme.muted;
-    letter-spacing: 0.8px;
+    color: Theme.subtle;
+    letter-spacing: 0.9px;
 }
 
 export component VfBadge inherits Rectangle {
     in property <string> text;
+    in property <string> icon-commands: "";
     in property <color> bg-color: Theme.surface-hover;
     in property <color> fg-color: Theme.text;
     in property <color> outline-color: transparent;
@@ -59,7 +200,7 @@ export component VfBadge inherits Rectangle {
     callback clicked();
 
     height: 22px;
-    min-width: badge-row.preferred-width + 16px;
+    min-width: badge-row.preferred-width + 14px;
     background: root.bg-color;
     border-color: root.outline-color;
     border-width: root.outline-color == transparent ? 0px : 1px;
@@ -76,6 +217,13 @@ export component VfBadge inherits Rectangle {
             y: (parent.height - self.height) / 2;
             border-radius: 3px;
             background: root.dot-color;
+        }
+        if root.icon-commands != "": VfIcon {
+            commands: root.icon-commands;
+            size: 11px;
+            icon-color: root.fg-color;
+            weight: 1.7px;
+            y: (parent.height - self.height) / 2;
         }
         Text {
             text: root.text;
@@ -94,37 +242,176 @@ export component VfBadge inherits Rectangle {
 
 export component VfButton inherits Rectangle {
     in property <string> text;
+    in property <string> icon-commands: "";
     in property <bool> primary: false;
     in property <bool> danger: false;
+    in property <bool> ghost: false;
     in property <bool> compact: false;
+    in property <bool> fill-width: false;
     callback clicked();
 
-    height: root.compact ? 30px : 34px;
-    min-width: label.preferred-width + (root.compact ? 22px : 30px);
-    preferred-width: label.preferred-width + (root.compact ? 24px : 34px);
-    border-radius: 8px;
-    border-width: root.primary || root.danger ? 0px : 1px;
+    height: root.compact ? 30px : 38px;
+    horizontal-stretch: root.fill-width ? 1 : 0;
+    min-width: root.fill-width ? 0px : btn-row.preferred-width + (root.compact ? 18px : 28px);
+    preferred-width: btn-row.preferred-width + (root.compact ? 20px : 32px);
+    border-radius: root.compact ? 8px : 10px;
+    border-width: (root.primary || root.danger || root.ghost) ? 0px : 1px;
     border-color: touch.has-hover ? Theme.border-strong : Theme.border;
     background: root.primary
-        ? (touch.pressed ? Theme.accent-press : touch.has-hover ? Theme.accent-hover : Theme.accent)
+        ? (touch.pressed ? Theme.accent-press : touch.has-hover ? Theme.accent-hover : Theme.accent-grad)
         : root.danger
             ? (touch.pressed ? #991b1b : touch.has-hover ? Theme.danger-hover : Theme.danger)
-            : (touch.pressed ? #0f172a : touch.has-hover ? Theme.surface-hover : Theme.surface-alt);
+            : root.ghost
+                ? (touch.has-hover ? Theme.surface-hover : transparent)
+                : (touch.pressed ? Theme.bg : touch.has-hover ? Theme.surface-hover : Theme.surface-alt);
 
-    animate background { duration: 120ms; }
+    animate background, border-color { duration: 110ms; }
 
-    label := Text {
-        text: root.text;
-        color: root.primary || root.danger ? #ffffff : Theme.text;
-        font-size: root.compact ? 12px : 13px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    btn-row := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: root.compact ? 10px : 14px;
+        padding-right: root.compact ? 10px : 14px;
+        if root.icon-commands != "": VfIcon {
+            commands: root.icon-commands;
+            size: root.compact ? 13px : 15px;
+            icon-color: root.primary || root.danger ? #ffffff : Theme.text;
+            weight: 1.7px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.text;
+            color: root.primary || root.danger ? #ffffff : Theme.text;
+            font-size: root.compact ? 12px : 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+export component VfIconButton inherits Rectangle {
+    in property <string> icon-commands;
+    in property <color> icon-color: Theme.muted;
+    in property <color> hover-color: Theme.text;
+    in property <length> size: 28px;
+    in property <length> icon-size: 14px;
+    in property <bool> bordered: false;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: 7px;
+    border-width: root.bordered ? 1px : 0px;
+    border-color: touch.has-hover ? Theme.border-strong : Theme.border;
+    background: touch.has-hover ? Theme.surface-hover : transparent;
+    animate background, border-color { duration: 100ms; }
+
+    VfIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: root.icon-commands;
+        size: root.icon-size;
+        icon-color: touch.has-hover ? root.hover-color : root.icon-color;
+        weight: 1.65px;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VfSwitch inherits HorizontalLayout {
+    in-out property <bool> checked: false;
+    in property <string> text: "";
+    in property <string> subtitle: "";
+    callback toggled();
+
+    spacing: 12px;
+    alignment: space-between;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        spacing: 1px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 12.5px;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.subtle;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+
+    track := Rectangle {
+        width: 36px;
+        height: 20px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 10px;
+        background: root.checked ? Theme.accent : Theme.switch-off;
+        border-width: 1px;
+        border-color: root.checked ? Theme.accent : Theme.border-strong;
+        animate background, border-color { duration: 120ms; }
+
+        Rectangle {
+            x: root.checked ? 18px : 3px;
+            y: 3px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: #ffffff;
+            animate x { duration: 120ms; easing: ease-out; }
+        }
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.checked = !root.checked;
+                root.toggled();
+            }
+        }
+    }
+}
+
+export component VfCheck inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled();
+
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border-width: 1.5px;
+    border-color: root.checked ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: root.checked ? Theme.accent : Theme.surface-alt;
+    animate background, border-color { duration: 100ms; }
+
+    if root.checked: VfIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: Icons.check;
+        size: 12px;
+        icon-color: #ffffff;
+        weight: 2.3px;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
     }
 }
 
@@ -138,26 +425,76 @@ export component VfTabTrack inherits Rectangle {
 
 export component VfTabButton inherits Rectangle {
     in property <string> text;
+    in property <string> icon-commands: "";
     in property <bool> active: false;
     callback clicked();
 
     height: 30px;
     horizontal-stretch: 1;
     border-radius: 7px;
-    border-width: 0px;
     background: root.active
         ? Theme.accent
         : (touch.has-hover ? Theme.surface-hover : transparent);
-
     animate background { duration: 100ms; }
 
-    Text {
-        text: root.text;
-        color: root.active ? #ffffff : (touch.has-hover ? Theme.text : Theme.muted);
-        font-size: 12px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        if root.icon-commands != "": VfIcon {
+            commands: root.icon-commands;
+            size: 13px;
+            icon-color: root.active ? #ffffff : (touch.has-hover ? Theme.text : Theme.muted);
+            weight: 1.65px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.text;
+            color: root.active ? #ffffff : (touch.has-hover ? Theme.text : Theme.muted);
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VfNavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon-commands;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 9px;
+    background: root.active
+        ? Theme.accent-soft
+        : (touch.has-hover ? Theme.surface-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.accent;
+    animate background { duration: 100ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        VfIcon {
+            commands: root.icon-commands;
+            size: 15px;
+            icon-color: root.active ? Theme.accent : (touch.has-hover ? Theme.text : Theme.muted);
+            weight: 1.65px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.text;
+            color: root.active ? Theme.text : (touch.has-hover ? Theme.text : Theme.muted);
+            font-size: 13px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+        }
     }
 
     touch := TouchArea {
@@ -170,11 +507,13 @@ export component VfProgressBar inherits VerticalLayout {
     in property <float> value: 0.0;
     in property <string> label: "";
 
-    spacing: 4px;
+    spacing: 5px;
     Rectangle {
         height: 8px;
         border-radius: 4px;
         background: Theme.surface-alt;
+        border-width: 1px;
+        border-color: Theme.border;
         clip: true;
         Rectangle {
             x: 0px;
@@ -182,7 +521,7 @@ export component VfProgressBar inherits VerticalLayout {
             width: parent.width * root.value;
             height: parent.height;
             border-radius: 4px;
-            background: Theme.accent;
+            background: Theme.accent-grad;
         }
     }
     Text {
@@ -195,6 +534,7 @@ export component VfProgressBar inherits VerticalLayout {
 export component VfLineEdit inherits Rectangle {
     in-out property <string> text: "";
     in property <string> placeholder-text: "";
+    in property <string> icon-commands: "";
     in property <bool> is-password: false;
     in property <bool> read-only: false;
     in property <int> focus-trigger: 0;
@@ -218,8 +558,8 @@ export component VfLineEdit inherits Rectangle {
         root.edited(root.text);
     }
 
-    height: 34px;
-    border-radius: 8px;
+    height: 36px;
+    border-radius: 9px;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : Theme.border;
     background: input.has-focus ? Theme.surface : Theme.surface-alt;
@@ -227,9 +567,18 @@ export component VfLineEdit inherits Rectangle {
 
     animate border-color, background { duration: 120ms; }
 
+    if root.icon-commands != "": VfIcon {
+        x: 11px;
+        y: (parent.height - self.height) / 2;
+        commands: root.icon-commands;
+        size: 14px;
+        icon-color: input.has-focus ? Theme.accent : Theme.subtle;
+        weight: 1.6px;
+    }
+
     if root.text == "": Text {
-        x: 10px;
-        width: parent.width - 20px;
+        x: root.icon-commands != "" ? 32px : 11px;
+        width: parent.width - (root.icon-commands != "" ? 42px : 22px);
         height: parent.height;
         text: root.placeholder-text;
         color: Theme.subtle;
@@ -286,8 +635,8 @@ export component VfLineEdit inherits Rectangle {
         }
 
         input := TextInput {
-            x: 10px;
-            width: parent.width - 20px;
+            x: root.icon-commands != "" ? 32px : 11px;
+            width: parent.width - (root.icon-commands != "" ? 42px : 22px);
             height: parent.height;
             text <=> root.text;
             color: Theme.text;
@@ -302,13 +651,339 @@ export component VfLineEdit inherits Rectangle {
     }
 }
 
+export component VfPasswordField inherits VerticalLayout {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "Enter password";
+    in property <bool> masked: true;
+    in property <bool> show-paste: true;
+    in property <bool> disabled: false;
+    in property <int> strength: 0;
+    in property <int> focus-trigger: 0;
+    private property <bool> reveal: false;
+    changed focus-trigger => { input.focus(); }
+    callback accepted();
+    callback edited(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    spacing: 5px;
+
+    field-box := Rectangle {
+        height: 40px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.border;
+        background: input.has-focus ? Theme.surface : Theme.surface-alt;
+        clip: true;
+        animate border-color, background { duration: 120ms; }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+                VfIcon {
+                    commands: root.masked ? Icons.lock : Icons.key;
+                    size: 15px;
+                    icon-color: input.has-focus ? Theme.accent : Theme.subtle;
+                    weight: 1.6px;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                clip: true;
+
+                if root.text == "": Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.placeholder-text;
+                    color: Theme.subtle;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                ContextMenuArea {
+                    width: parent.width;
+                    height: parent.height;
+
+                    Menu {
+                        MenuItem {
+                            title: "Paste";
+                            enabled: !root.disabled;
+                            activated => {
+                                input.focus();
+                                input.select-all();
+                                input.paste();
+                                root.edited(root.text);
+                            }
+                        }
+                        MenuSeparator {}
+                        MenuItem {
+                            title: "Select All";
+                            enabled: root.text != "";
+                            activated => {
+                                input.focus();
+                                input.select-all();
+                            }
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: MouseCursor.text;
+                        clicked => { input.focus(); }
+                    }
+
+                    input := TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        text <=> root.text;
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        read-only: root.disabled;
+                        input-type: (root.masked && !root.reveal) ? InputType.password : InputType.text;
+                        accepted => { root.accepted(); }
+                        edited => { root.edited(root.text); }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 2px;
+                    if root.masked: VfIconButton {
+                        size: 28px;
+                        icon-size: 15px;
+                        icon-commands: root.reveal ? Icons.eye-off : Icons.eye;
+                        clicked => { root.reveal = !root.reveal; }
+                    }
+                    if root.show-paste: VfIconButton {
+                        size: 28px;
+                        icon-size: 14px;
+                        icon-commands: Icons.clipboard;
+                        clicked => {
+                            if !root.disabled {
+                                input.focus();
+                                input.select-all();
+                                input.paste();
+                                root.edited(root.text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.strength > 0: HorizontalLayout {
+        spacing: 5px;
+        alignment: start;
+        for idx in [1, 2, 3, 4]: Rectangle {
+            height: 3px;
+            horizontal-stretch: 1;
+            border-radius: 1.5px;
+            background: root.strength >= idx
+                ? (root.strength <= 1 ? Theme.danger-border : root.strength == 2 ? Theme.warning : root.strength == 3 ? Theme.accent : Theme.success)
+                : Theme.border;
+            animate background { duration: 150ms; }
+        }
+        Text {
+            text: root.strength <= 1 ? "Weak" : root.strength == 2 ? "Fair" : root.strength == 3 ? "Good" : "Strong";
+            color: root.strength <= 1 ? Theme.danger-text : root.strength == 2 ? Theme.warning-text : root.strength == 3 ? Theme.badge-info-fg : Theme.success-text;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component VfTargetCard inherits Rectangle {
+    in property <string> summary: "";
+    in property <bool> is-locked: false;
+    in property <bool> is-drive: false;
+    in property <bool> is-multi: false;
+
+    height: card-row.preferred-height;
+    background: Theme.surface-alt;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 11px;
+
+    card-row := HorizontalLayout {
+        padding: 10px;
+        spacing: 11px;
+
+        Rectangle {
+            width: 38px;
+            height: 38px;
+            border-radius: 9px;
+            background: root.is-locked ? Theme.badge-info-bg : Theme.accent-soft;
+            border-width: 1px;
+            border-color: root.is-locked ? Theme.accent : Theme.border;
+            VfIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                commands: root.is-locked ? Icons.lock : (root.is-drive ? Icons.drive : (root.is-multi ? Icons.layers : Icons.file));
+                size: 18px;
+                icon-color: root.is-locked ? Theme.badge-info-fg : Theme.accent;
+                weight: 1.65px;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.is-locked ? "Locked Container" : (root.is-drive ? "Drive Volume" : (root.is-multi ? "Multiple Items Selected" : "Target Item"));
+                color: Theme.subtle;
+                font-size: 10.5px;
+                font-weight: 700;
+                letter-spacing: 0.5px;
+            }
+            Text {
+                text: root.summary;
+                color: Theme.text;
+                font-size: 12.5px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component VfModeCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> icon-commands;
+    in property <int> level: 4;
+    in property <bool> active: false;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    height: card-col.preferred-height;
+    border-radius: 10px;
+    border-width: root.active ? 1.5px : 1px;
+    border-color: root.active ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface-alt);
+    animate background, border-color { duration: 110ms; }
+
+    card-col := VerticalLayout {
+        padding: 10px;
+        spacing: 5px;
+        HorizontalLayout {
+            alignment: space-between;
+            VfIcon {
+                commands: root.icon-commands;
+                size: 16px;
+                icon-color: root.active ? Theme.accent : Theme.muted;
+                weight: 1.7px;
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 3px;
+                    for dot in [1, 2, 3, 4]: Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: dot <= root.level
+                            ? (root.active ? Theme.accent : Theme.muted)
+                            : Theme.border;
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.title;
+            color: root.active ? Theme.text : Theme.muted;
+            font-size: 12px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: root.subtitle;
+            color: Theme.subtle;
+            font-size: 10.5px;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VfAccordionHeader inherits Rectangle {
+    in property <string> title: "Advanced Options";
+    in property <string> subtitle: "";
+    in-out property <bool> open: false;
+    callback toggled();
+
+    height: 36px;
+    border-radius: 9px;
+    background: touch.has-hover ? Theme.surface-hover : Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.open ? Theme.border-strong : Theme.border;
+    animate background, border-color { duration: 100ms; }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 8px;
+        VfIcon {
+            commands: root.open ? Icons.chevron-down : Icons.chevron-right;
+            size: 14px;
+            icon-color: root.open ? Theme.accent : Theme.muted;
+            weight: 1.8px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.subtitle;
+            color: Theme.subtle;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.open = !root.open;
+            root.toggled();
+        }
+    }
+}
+
 export component VfAutoLockRow inherits HorizontalLayout {
     in-out property <int> selected-index: 0;
     in-out property <string> custom-secs: "120";
 
     spacing: 8px;
     Text {
-        text: "Auto-lock:";
+        text: "Auto-lock";
         color: Theme.muted;
         font-size: 12px;
         vertical-alignment: center;
@@ -327,8 +1002,134 @@ export component VfAutoLockRow inherits HorizontalLayout {
         current-index <=> root.selected-index;
     }
     if root.selected-index == 5: VfLineEdit {
-        width: 82px;
+        width: 80px;
         placeholder-text: "Secs";
         text <=> root.custom-secs;
+    }
+}
+
+export component VfTitleBar inherits Rectangle {
+    in property <string> title: "VaultForge";
+    in property <bool> show-maximize: false;
+    in property <bool> is-maximized: false;
+    in property <bool> show-divider: false;
+    callback minimize-clicked();
+    callback maximize-clicked();
+    callback close-clicked();
+
+    height: 34px;
+    background: transparent;
+
+    WindowMoveArea {
+        width: parent.width;
+        height: parent.height;
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 0px;
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../../../assets/vaultforge-app.svg");
+                            width: 15px;
+                            height: 15px;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.title;
+                        color: Theme.muted;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                TouchArea {
+                    double-clicked => {
+                        if root.show-maximize {
+                            root.maximize-clicked();
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 0px;
+
+                Rectangle {
+                    width: 42px;
+                    height: parent.height;
+                    background: min-touch.has-hover ? Theme.surface-hover : transparent;
+                    animate background { duration: 90ms; }
+                    VfIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        commands: Icons.win-min;
+                        size: 12px;
+                        icon-color: min-touch.has-hover ? Theme.text : Theme.muted;
+                        weight: 1.7px;
+                    }
+                    min-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.minimize-clicked(); }
+                    }
+                }
+
+                if root.show-maximize: Rectangle {
+                    width: 42px;
+                    height: parent.height;
+                    background: max-touch.has-hover ? Theme.surface-hover : transparent;
+                    animate background { duration: 90ms; }
+                    VfIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        commands: root.is-maximized ? Icons.win-restore : Icons.win-max;
+                        size: 10.5px;
+                        icon-color: max-touch.has-hover ? Theme.text : Theme.muted;
+                        weight: 1.6px;
+                    }
+                    max-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.maximize-clicked(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 44px;
+                    height: parent.height;
+                    background: close-touch.has-hover ? Theme.danger : transparent;
+                    animate background { duration: 90ms; }
+                    VfIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        commands: Icons.close;
+                        size: 12px;
+                        icon-color: close-touch.has-hover ? #ffffff : Theme.muted;
+                        weight: 1.7px;
+                    }
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.show-divider: Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
     }
 }

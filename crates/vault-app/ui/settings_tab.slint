@@ -1,5 +1,8 @@
-import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
-import { Theme, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfSectionTitle } from "components.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Icons } from "icons.slint";
+import {
+    Theme, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfSectionTitle, VfSwitch,
+} from "components.slint";
 
 export component SettingsTab inherits VfCard {
     in-out property <bool> auto-lock-enabled: false;
@@ -39,25 +42,29 @@ export component SettingsTab inherits VfCard {
             spacing: 14px;
             alignment: start;
 
-            VfSectionTitle { text: "AUTO-LOCK & BACKGROUND AGENT"; }
-            CheckBox {
-                text: "Enable On-Demand Auto-Lock agent (0 MB RAM when idle)";
-                checked <=> root.auto-lock-enabled;
-                toggled => { root.save-settings(); }
-            }
             HorizontalLayout {
-                spacing: 10px;
                 alignment: space-between;
-                CheckBox {
-                    text: "Lock all unlocked items when closing Dashboard";
-                    checked <=> root.lock-on-close;
-                    toggled => { root.save-settings(); }
+                VfSectionTitle {
+                    text: "AUTO-LOCK & BACKGROUND AGENT";
+                    vertical-alignment: center;
                 }
                 VfButton {
                     text: "Lock All Now";
+                    icon-commands: Icons.lock;
                     compact: true;
                     clicked => { root.lock-all-pending(); }
                 }
+            }
+            VfSwitch {
+                text: "Enable on-demand Auto-Lock agent";
+                subtitle: "Runs only when an unlocked item awaits relock (0 MB RAM when idle)";
+                checked <=> root.auto-lock-enabled;
+                toggled => { root.save-settings(); }
+            }
+            VfSwitch {
+                text: "Lock all unlocked items when closing Dashboard";
+                checked <=> root.lock-on-close;
+                toggled => { root.save-settings(); }
             }
             HorizontalLayout {
                 spacing: 12px;
@@ -66,14 +73,14 @@ export component SettingsTab inherits VfCard {
                     spacing: 2px;
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    Text { text: "Default idle timeout (seconds)"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Default idle timeout (seconds)"; color: Theme.text; font-size: 12.5px; }
                     Text { text: "Applies to unlocked items unless overridden per item"; color: Theme.subtle; font-size: 11px; }
                 }
                 VfLineEdit { width: 120px; text <=> root.default-timeout-text; edited => { root.save-settings(); } }
             }
 
             VfDivider {}
-            VfSectionTitle { text: "SECURITY & DEFAULTS"; }
+            VfSectionTitle { text: "APPEARANCE & DEFAULTS"; }
             HorizontalLayout {
                 spacing: 12px;
                 alignment: space-between;
@@ -81,13 +88,13 @@ export component SettingsTab inherits VfCard {
                     spacing: 2px;
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    Text { text: "Appearance theme"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Appearance theme"; color: Theme.text; font-size: 12.5px; }
                     Text { text: "Applies immediately across Dashboard and popups"; color: Theme.subtle; font-size: 11px; }
                 }
                 ComboBox {
                     height: 34px;
-                    width: 250px;
-                    model: ["Midnight Slate", "Obsidian Violet", "Emerald Forest", "Arctic Light"];
+                    width: 240px;
+                    model: ["Midnight Slate", "Obsidian Violet", "Emerald Forest", "Arctic Light", "Amber Dusk", "Crimson Noir", "Ocean Cyan", "Sandstone Light"];
                     current-index <=> root.theme-index;
                     selected => { root.save-settings(); }
                 }
@@ -99,12 +106,12 @@ export component SettingsTab inherits VfCard {
                     spacing: 2px;
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    Text { text: "Default lock method"; color: Theme.text; font-size: 13px; }
-                    Text { text: "Choose balance between maximum encryption and instant speed"; color: Theme.subtle; font-size: 11px; }
+                    Text { text: "Default lock method"; color: Theme.text; font-size: 12.5px; }
+                    Text { text: "Balance between full encryption and instant speed"; color: Theme.subtle; font-size: 11px; }
                 }
                 ComboBox {
                     height: 34px;
-                    width: 250px;
+                    width: 240px;
                     model: ["Full AES-256-GCM", "Quick Vault (Header + Sealed)", "Shield Lock (Zero-Copy ACL)"];
                     current-index <=> root.default-lock-mode-index;
                     selected => { root.save-settings(); }
@@ -117,7 +124,7 @@ export component SettingsTab inherits VfCard {
                     spacing: 2px;
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    Text { text: "Quick Lock header size (MB)"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Quick Lock header size (MB)"; color: Theme.text; font-size: 12.5px; }
                     Text { text: "Leading chunk encrypted in-place (1-64 MB)"; color: Theme.subtle; font-size: 11px; }
                 }
                 VfLineEdit { width: 120px; text <=> root.quick-header-mb-text; edited => { root.save-settings(); } }
@@ -129,49 +136,52 @@ export component SettingsTab inherits VfCard {
                     spacing: 2px;
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    Text { text: "Default visibility"; color: Theme.text; font-size: 13px; }
+                    Text { text: "Default visibility"; color: Theme.text; font-size: 12.5px; }
                     Text { text: "Layered on top of .vfg encryption"; color: Theme.subtle; font-size: 11px; }
                 }
                 ComboBox {
                     height: 34px;
-                    width: 250px;
+                    width: 240px;
                     model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
                     current-index <=> root.hide-mode-index;
                     selected => { root.save-settings(); }
                 }
             }
-            CheckBox {
-                text: "Obfuscate .vfg filenames with random hex IDs by default";
+            VfSwitch {
+                text: "Obfuscate .vfg filenames with random hex IDs";
                 checked <=> root.obfuscate-names;
                 toggled => { root.save-settings(); }
             }
-            CheckBox {
-                text: "Prevent deleting locked files and folders by default (NTFS / macOS)";
+            VfSwitch {
+                text: "Prevent deleting locked files and folders";
+                subtitle: "Uses NTFS deny delete (Windows) or uchg (macOS)";
                 checked <=> root.default-delete-protection;
                 toggled => { root.save-settings(); }
             }
-            CheckBox {
+            VfSwitch {
                 text: "Generate Recovery Key by default";
                 checked <=> root.default-create-recovery;
                 toggled => { root.save-settings(); }
             }
-            CheckBox {
-                text: "Keep same Recovery Key across re-locks by default";
+            VfSwitch {
+                text: "Keep same Recovery Key across re-locks";
                 checked <=> root.default-reuse-recovery;
                 toggled => { root.save-settings(); }
             }
-            CheckBox {
-                text: "Clear Recent Files entries for locked items (Windows / Linux)";
+            VfSwitch {
+                text: "Clear Recent Files entries for locked items";
+                subtitle: "Removes matching Windows .lnk and Linux XBEL entries";
                 checked <=> root.clear-recent-on-lock;
                 toggled => { root.save-settings(); }
             }
-            CheckBox {
+            VfSwitch {
                 text: "Check for updates quietly on startup";
                 checked <=> root.check-updates-startup;
                 toggled => { root.save-settings(); }
             }
-            CheckBox {
-                text: "Auto-close Lock/Unlock popup when finished (stays open to show Recovery Key)";
+            VfSwitch {
+                text: "Auto-close Lock/Unlock popup when finished";
+                subtitle: "Still stays open on first lock or whenever a Recovery Key changes";
                 checked <=> root.auto-close-after-action;
                 toggled => { root.save-settings(); }
             }
@@ -183,6 +193,7 @@ export component SettingsTab inherits VfCard {
                 VfSectionTitle { text: "MASTER PASSWORD"; vertical-alignment: center; }
                 VfBadge {
                     text: root.has-master-password ? "Enabled" : "Disabled";
+                    icon-commands: root.has-master-password ? Icons.shield : Icons.unlock;
                     bg-color: root.has-master-password ? Theme.success-bg : Theme.surface-hover;
                     fg-color: root.has-master-password ? Theme.success-text : Theme.muted;
                 }
@@ -191,6 +202,7 @@ export component SettingsTab inherits VfCard {
                 spacing: 8px;
                 VfLineEdit {
                     horizontal-stretch: 1;
+                    icon-commands: Icons.lock;
                     is-password: true;
                     placeholder-text: "New Master Password";
                     text <=> root.master-password-input;
@@ -199,11 +211,15 @@ export component SettingsTab inherits VfCard {
                 VfButton {
                     text: root.has-master-password ? "Change" : "Enable";
                     primary: !root.has-master-password;
+                    compact: true;
+                    y: (parent.height - self.height) / 2;
                     clicked => { root.set-master-password(root.master-password-input); }
                 }
                 if root.has-master-password: VfButton {
                     text: "Disable";
                     danger: true;
+                    compact: true;
+                    y: (parent.height - self.height) / 2;
                     clicked => { root.request-disable-master(); }
                 }
             }
@@ -211,7 +227,7 @@ export component SettingsTab inherits VfCard {
             VfDivider {}
             VfSectionTitle { text: "ENCRYPTED BACKUP & RESTORE"; }
             Text {
-                text: "Exports profiles, settings, and item index (encrypted with AES-256-GCM). Copy .vfg files separately.";
+                text: "Exports profiles, settings, and item index (AES-256-GCM encrypted). Copy .vfg files separately.";
                 color: Theme.muted;
                 font-size: 11px;
                 wrap: word-wrap;
@@ -220,12 +236,13 @@ export component SettingsTab inherits VfCard {
                 spacing: 8px;
                 VfLineEdit {
                     horizontal-stretch: 1;
+                    icon-commands: Icons.key;
                     is-password: true;
                     placeholder-text: "Backup password";
                     text <=> root.backup-password-input;
                 }
-                VfButton { text: "Export Text"; clicked => { root.export-backup(); } }
-                VfButton { text: "Restore"; clicked => { root.import-backup(); } }
+                VfButton { text: "Export Text"; icon-commands: Icons.download; compact: true; y: (parent.height - self.height) / 2; clicked => { root.export-backup(); } }
+                VfButton { text: "Restore"; icon-commands: Icons.refresh; compact: true; y: (parent.height - self.height) / 2; clicked => { root.import-backup(); } }
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -234,8 +251,8 @@ export component SettingsTab inherits VfCard {
                     placeholder-text: "VFBAK1:... (copy generated text or paste here to restore)";
                     text <=> root.backup-text-input;
                 }
-                VfButton { text: "Copy"; clicked => { backup-field.copy-all(); } }
-                VfButton { text: "Paste"; clicked => { backup-field.paste-all(); } }
+                VfButton { text: "Copy"; icon-commands: Icons.copy; compact: true; y: (parent.height - self.height) / 2; clicked => { backup-field.copy-all(); } }
+                VfButton { text: "Paste"; icon-commands: Icons.clipboard; compact: true; y: (parent.height - self.height) / 2; clicked => { backup-field.paste-all(); } }
             }
 
             VfDivider {}
@@ -248,8 +265,8 @@ export component SettingsTab inherits VfCard {
             }
             if !root.is-portable: HorizontalLayout {
                 spacing: 10px;
-                VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; clicked => { root.register-shell(); } }
-                VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; clicked => { root.request-unregister-shell(); } }
+                VfButton { horizontal-stretch: 1; text: "Register Context Menu & .vfg Icon"; icon-commands: Icons.check; compact: true; clicked => { root.register-shell(); } }
+                VfButton { horizontal-stretch: 1; text: "Unregister Shell Integration"; icon-commands: Icons.trash; compact: true; clicked => { root.request-unregister-shell(); } }
             }
         }
     }

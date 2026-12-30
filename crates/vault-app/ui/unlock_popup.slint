@@ -1,5 +1,8 @@
-import { CheckBox } from "std-widgets.slint";
-import { Theme, VfAutoLockRow, VfButton, VfCard, VfLineEdit, VfProgressBar } from "components.slint";
+import { Icons } from "icons.slint";
+import {
+    Theme, VfAutoLockRow, VfButton, VfCard, VfPasswordField, VfProgressBar, VfTabButton,
+    VfTabTrack, VfTargetCard,
+} from "components.slint";
 
 export component UnlockPopup inherits VfCard {
     in property <string> target-summary: "";
@@ -20,50 +23,94 @@ export component UnlockPopup inherits VfCard {
     callback save-and-pause();
     callback cancel-operation();
     callback skip-unlock-item();
+    callback layout-changed();
 
     vertical-stretch: 0;
     VerticalLayout {
         padding: 16px;
-        spacing: 10px;
+        spacing: 12px;
 
-        Text { text: root.target-summary; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
-        CheckBox { text: "Unlock with Recovery Key instead of password"; checked <=> root.unlock-with-recovery; }
-        HorizontalLayout {
-            spacing: 8px;
-            unlock-pw := VfLineEdit {
-                horizontal-stretch: 1;
-                focus-trigger: root.focus-nonce;
-                init => { self.focus-input(); }
-                is-password: !root.unlock-with-recovery;
-                placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-..." : "Enter password";
-                text <=> root.password-input;
-                accepted => { if !root.is-busy { root.submit-unlock(); } }
-            }
-            VfButton {
-                text: "Paste";
-                clicked => { if !root.is-busy { unlock-pw.paste-all(); } }
-            }
-            VfButton {
-                text: root.is-busy ? "Working..." : root.unlock-action-label;
-                primary: true;
-                clicked => { if !root.is-busy { root.submit-unlock(); } }
-            }
-            if root.remaining-unlock-count > 1 && !root.is-busy: VfButton {
-                text: "Skip";
-                clicked => { root.skip-unlock-item(); }
+        VfTargetCard {
+            summary: root.target-summary;
+            is-locked: true;
+            is-multi: root.remaining-unlock-count > 1;
+        }
+
+        VfTabTrack {
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 3px;
+                VfTabButton {
+                    text: "Password";
+                    icon-commands: Icons.lock;
+                    active: !root.unlock-with-recovery;
+                    clicked => {
+                        if root.unlock-with-recovery {
+                            root.unlock-with-recovery = false;
+                            root.layout-changed();
+                        }
+                    }
+                }
+                VfTabButton {
+                    text: "Recovery Key";
+                    icon-commands: Icons.key;
+                    active: root.unlock-with-recovery;
+                    clicked => {
+                        if !root.unlock-with-recovery {
+                            root.unlock-with-recovery = true;
+                            root.layout-changed();
+                        }
+                    }
+                }
             }
         }
+
+        VfPasswordField {
+            masked: !root.unlock-with-recovery;
+            show-paste: true;
+            disabled: root.is-busy;
+            focus-trigger: root.focus-nonce;
+            init => { self.focus-input(); }
+            placeholder-text: root.unlock-with-recovery ? "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" : "Enter container password";
+            text <=> root.password-input;
+            accepted => { if !root.is-busy { root.submit-unlock(); } }
+        }
+
         if root.unlock-action-label == "Unlock Now" && !root.unlock-with-recovery: VfAutoLockRow {
             selected-index <=> root.item-auto-lock-index;
             custom-secs <=> root.item-auto-lock-custom;
         }
+
         if root.is-busy: VfProgressBar { value: root.progress-value; label: root.progress-label; }
-        if root.is-busy: HorizontalLayout {
-            alignment: end;
+
+        HorizontalLayout {
             spacing: 8px;
-            if root.unlock-action-label != "Rollback & Restore": VfButton { text: root.is-paused ? "Resume" : "Pause"; clicked => { root.toggle-pause(); } }
-            if root.unlock-action-label == "Resume Lock": VfButton { text: "Save & Exit"; clicked => { root.save-and-pause(); } }
-            VfButton { text: "Cancel"; danger: true; clicked => { root.cancel-operation(); } }
+            if root.is-busy && root.unlock-action-label != "Rollback & Restore": VfButton {
+                text: root.is-paused ? "Resume" : "Pause";
+                clicked => { root.toggle-pause(); }
+            }
+            if root.is-busy && root.unlock-action-label == "Resume Lock": VfButton {
+                text: "Save & Exit";
+                clicked => { root.save-and-pause(); }
+            }
+            if root.is-busy: VfButton {
+                text: "Cancel";
+                danger: true;
+                clicked => { root.cancel-operation(); }
+            }
+            if !root.is-busy && root.remaining-unlock-count > 1: VfButton {
+                text: "Skip";
+                icon-commands: Icons.skip;
+                clicked => { root.skip-unlock-item(); }
+            }
+            if !root.is-busy: VfButton {
+                horizontal-stretch: 1;
+                text: root.unlock-action-label;
+                icon-commands: Icons.unlock;
+                primary: true;
+                fill-width: true;
+                clicked => { root.submit-unlock(); }
+            }
         }
     }
 }

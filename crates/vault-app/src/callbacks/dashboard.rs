@@ -361,7 +361,7 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
                 create_recovery: w.get_default_create_recovery(),
                 clear_recent_on_lock: w.get_clear_recent_on_lock(),
                 lock_on_close: w.get_lock_on_close(),
-                theme_index: w.get_theme_index().clamp(0, 3) as u8,
+                theme_index: w.get_theme_index().clamp(0, 7) as u8,
                 default_reuse_recovery_key: w.get_default_reuse_recovery(),
             };
             // Auto-save runs on every edit/toggle; ignore incomplete numeric text while typing.

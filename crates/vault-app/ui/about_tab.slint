@@ -1,13 +1,14 @@
+import { Icons } from "icons.slint";
 import { Theme, VfBadge, VfButton, VfCard, VfDivider } from "components.slint";
 
 export component AboutTab inherits VfCard {
-    in property <string> app-version: "1.8.6";
+    in property <string> app-version: "1.9.0";
     callback open-url(string);
     callback check-updates();
 
     vertical-stretch: 1;
     VerticalLayout {
-        padding: 28px;
+        padding: 32px;
         spacing: 14px;
         alignment: center;
 
@@ -15,14 +16,14 @@ export component AboutTab inherits VfCard {
             alignment: center;
             Image {
                 source: @image-url("../../../assets/vaultforge-app.svg");
-                width: 72px;
-                height: 72px;
+                width: 76px;
+                height: 76px;
             }
         }
         Text {
             text: "VaultForge";
             color: Theme.text;
-            font-size: 24px;
+            font-size: 25px;
             font-weight: 700;
             horizontal-alignment: center;
         }
@@ -37,6 +38,7 @@ export component AboutTab inherits VfCard {
             }
             VfBadge {
                 text: "GPL-3.0-or-later";
+                icon-commands: Icons.shield;
                 bg-color: Theme.badge-info-bg;
                 fg-color: Theme.badge-info-fg;
                 outline-color: Theme.accent;
@@ -61,16 +63,22 @@ export component AboutTab inherits VfCard {
             alignment: center;
             spacing: 10px;
             VfButton {
-                text: "GitHub Repository";
+                text: "GitHub";
+                icon-commands: Icons.external;
                 primary: true;
+                compact: true;
                 clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge"); }
             }
             VfButton {
                 text: "Report Issue";
+                icon-commands: Icons.alert;
+                compact: true;
                 clicked => { root.open-url("https://github.com/NetForgeDev/VaultForge/issues"); }
             }
             VfButton {
                 text: "Check Updates";
+                icon-commands: Icons.refresh;
+                compact: true;
                 clicked => { root.check-updates(); }
             }
         }
