@@ -204,6 +204,11 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
             spec.restored_path.display()
         ));
     }
+    if vault_core::resolve_vault_target(&spec.restored_path).is_some() {
+        // Already manually re-locked (e.g. in-place folder/drive); drop the stale auto-lock entry.
+        cancel_relock(&paths.db_path, record_id);
+        return Ok(());
+    }
 
     let mut existing_recovery_keys = HashMap::new();
     if spec.create_recovery

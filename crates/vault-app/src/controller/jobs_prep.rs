@@ -129,6 +129,11 @@ impl AppController {
                     sync_record_recovery(&id, create_rec, recovery_key);
                 }
             } else {
+                if paused_rp.is_none()
+                    && let Some(id) = preset.record_id.as_deref()
+                {
+                    cancel_relock(&self.db_path, id);
+                }
                 let data = PendingRecordData::from_new_record(&rec, recovery_key.as_ref());
                 enqueue_event(&self.db_path, &PendingSyncEvent::Locked(data));
             }

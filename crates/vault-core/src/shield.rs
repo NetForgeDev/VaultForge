@@ -279,6 +279,11 @@ fn lock_drive_in_place_inner(
     if !matches!(opts.mode, LockMode::QuickHeader | LockMode::ShieldAcl) {
         return Err(VaultError::InvalidFormat);
     }
+    if vault_path.exists() {
+        return Err(VaultError::InvalidPath(
+            "drive is already locked".to_owned(),
+        ));
+    }
 
     let mut subdirs: Vec<String> = Vec::new();
     let mut subdir_paths: Vec<PathBuf> = Vec::new();
@@ -575,6 +580,10 @@ mod tests {
         let (_, subdirs) =
             lock_drive_in_place_inner(&dir, &stub, &test_opts(LockMode::QuickHeader), None)?;
         assert_eq!(subdirs.len(), 1);
+        assert!(
+            lock_drive_in_place_inner(&dir, &stub, &test_opts(LockMode::QuickHeader), None)
+                .is_err()
+        );
         assert!(dir.join("Projects").exists());
         assert!(!dir.join(crate::sealed::SEALED_STORAGE_DIR).exists());
         assert_eq!(
