@@ -231,6 +231,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
             .clear_recent_on_lock,
         reuse_recovery_key: spec.reuse_recovery_key,
         existing_recovery_keys,
+        last_shown_rk_hashes: HashMap::new(),
     };
 
     // On failure (e.g. file open in Word/VLC), keep the spec so the agent retries after cooldown.
@@ -240,6 +241,10 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     let dir = presets_dir_from_db(&paths.db_path);
     let mut presets = PublicPresets::load(&dir);
     for (rec, _) in &outcome.new_records {
+        // Preserve the last key hash the user actually saw in the UI so rotated background keys are shown next time.
+        let last_shown_rk_hash = presets
+            .find_for_path(&rec.original_path)
+            .and_then(|p| p.last_shown_rk_hash.clone());
         presets.record_item_preset(
             &rec.original_path,
             &rec.vault_path,
@@ -253,6 +258,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
                 delete_protected: rec.delete_protected,
                 reuse_recovery_key: rec.reuse_recovery_key,
                 record_id: Some(spec.id.clone()),
+                last_shown_rk_hash,
             },
             &dir,
         );

@@ -43,11 +43,13 @@ pub struct LockJob {
     pub clear_recent_on_lock: bool,
     pub reuse_recovery_key: bool,
     pub existing_recovery_keys: std::collections::HashMap<PathBuf, Zeroizing<String>>,
+    pub last_shown_rk_hashes: std::collections::HashMap<PathBuf, String>,
 }
 
 pub struct LockJobOutcome {
     pub message: String,
     pub recovery_key: Option<Zeroizing<String>>,
+    pub recovery_key_changed: bool,
     pub new_records: Vec<(NewRecord, Option<Zeroizing<String>>)>,
     pub first_vault_path: Option<PathBuf>,
     pub is_paused: bool,

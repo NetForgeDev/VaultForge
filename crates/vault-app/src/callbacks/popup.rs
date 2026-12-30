@@ -184,7 +184,7 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                     let msg = done.message.clone();
                     let is_err = !done.failed_notes.is_empty();
                     let is_paused = done.is_paused;
-                    let has_recovery = done.recovery_key.is_some();
+                    let show_recovery = done.recovery_key.is_some() && done.recovery_key_changed;
                     let first_vault = done.first_vault_path.clone();
                     st_done.borrow_mut().commit_lock_outcome(done);
                     if let Some(vp) = first_vault {
@@ -192,12 +192,12 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                     }
                     set_status(win, timer_done, &msg, is_err);
                     if is_paused {
-                        if !has_recovery && win.get_auto_close_after_action() {
+                        if !show_recovery && win.get_auto_close_after_action() {
                             let _ = win.hide();
                         }
-                    } else if win.get_auto_close_after_action() && !has_recovery {
+                    } else if win.get_auto_close_after_action() && !show_recovery {
                         let _ = win.hide();
-                    } else if !has_recovery && !st_done.borrow().unlock_targets().is_empty() {
+                    } else if !show_recovery && !st_done.borrow().unlock_targets().is_empty() {
                         win.set_view_mode("unlock".into());
                         resize_and_center(win, &st_done.borrow(), "unlock");
                     }

@@ -42,9 +42,19 @@ impl AppController {
         let quick_mb = self.active_settings().quick_header_mb.clamp(1, 64);
         let bundle = req.bundle_multi && !self.has_drive_in_pending_lock();
         let mut existing_recovery_keys = HashMap::new();
-        if req.create_recovery && req.reuse_recovery_key && !bundle {
+        let mut last_shown_rk_hashes = HashMap::new();
+        if req.create_recovery && !bundle {
             for p in &unlocked_paths {
-                if let Some(rk) = self.find_saved_recovery_key_for_source(p) {
+                if let Some(hash) = self
+                    .presets
+                    .find_for_path(p)
+                    .and_then(|preset| preset.last_shown_rk_hash.clone())
+                {
+                    last_shown_rk_hashes.insert(p.clone(), hash);
+                }
+                if req.reuse_recovery_key
+                    && let Some(rk) = self.find_saved_recovery_key_for_source(p)
+                {
                     existing_recovery_keys.insert(p.clone(), rk);
                 }
             }
@@ -67,17 +77,26 @@ impl AppController {
             clear_recent_on_lock: self.active_settings().clear_recent_on_lock,
             reuse_recovery_key: req.reuse_recovery_key,
             existing_recovery_keys,
+            last_shown_rk_hashes,
         })
     }
 
     pub fn commit_lock_outcome(&mut self, outcome: LockJobOutcome) {
-        self.pending_lock_paths.clear();
         let dir = presets_dir_from_db(&self.db_path);
         for (rec, recovery_key) in outcome.new_records {
             let orig_path = rec.original_path.clone();
             let vault_path = rec.vault_path.clone();
             let create_rec = rec.create_recovery;
             let paused_rp = rec.resume_path.clone();
+            let is_bundle = rec.item_kind == vault_core::ItemKind::Bundle;
+            let last_shown_rk_hash = recovery_key
+                .as_ref()
+                .map(|rk| crate::op_lock::hash_recovery_key(rk.as_str()))
+                .or_else(|| {
+                    self.presets
+                        .find_for_path(&orig_path)
+                        .and_then(|p| p.last_shown_rk_hash.clone())
+                });
             let mut preset = ItemLockPreset {
                 profile_id: rec.profile_id.clone(),
                 mode: rec.lock_mode,
@@ -91,7 +110,14 @@ impl AppController {
                     .presets
                     .find_for_path(&orig_path)
                     .and_then(|p| p.record_id.clone()),
+                last_shown_rk_hash,
             };
+            // Remove only committed paths so a background completion never wipes another open popup.
+            if is_bundle {
+                self.pending_lock_paths.clear();
+            } else {
+                self.pending_lock_paths.retain(|p| p != &orig_path);
+            }
             if let Some(store) = self.store.as_mut() {
                 if let Ok(id) = store.upsert_record(rec) {
                     preset.record_id = Some(id.clone());

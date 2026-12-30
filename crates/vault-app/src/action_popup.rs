@@ -208,7 +208,8 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                         }
                         let msg = done.message.clone();
                         let is_err = !done.failed_notes.is_empty();
-                        let has_recovery = done.recovery_key.is_some();
+                        let show_recovery =
+                            done.recovery_key.is_some() && done.recovery_key_changed;
                         let first_vault = done.first_vault_path.clone();
                         st_done.borrow_mut().commit_lock_outcome(done);
                         if let Some(vp) = first_vault {
@@ -218,8 +219,8 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                             refresh_lists(&d, &st_done.borrow());
                         }
                         set_banner(win, timer_done, &msg, is_err);
-                        // Stay open when a recovery key was generated (even on Pause) so the user can copy it.
-                        if !has_recovery && win.get_auto_close_after_action() {
+                        // Stay open on first lock or when the recovery key changed (even on Pause).
+                        if !show_recovery && win.get_auto_close_after_action() {
                             let _ = win.hide();
                         }
                     }

@@ -4,11 +4,12 @@ use vault_core::crypto::random_bytes;
 use vault_core::format::{FOLDER_META_FILE, VAULT_EXTENSION};
 use vault_core::{
     ItemKind, KdfParams, LockMode, LockOptions, LockResult, SealedLockOutput, UnlockSecret,
-    VaultError, folder_meta_path, inplace_full, is_drive_root, is_locked_folder, is_sealed_stub,
-    is_shield_footer, lock_bundle_with_progress, lock_drive_in_place, lock_folder_in_place,
-    lock_path, lock_sealed_path, lock_shield_file_in_place, open_sealed_stub, resume_lock_file,
-    rollback_resumed_lock, unlock_folder_in_place, unlock_opened_drive_in_place,
-    unlock_opened_folder_in_place, unlock_opened_sealed_stub, unlock_vault_with_progress,
+    VaultError, folder_meta_path, inplace_full, inspect_resume, is_drive_root, is_locked_folder,
+    is_sealed_stub, is_shield_footer, lock_bundle_with_progress, lock_drive_in_place,
+    lock_folder_in_place, lock_path, lock_sealed_path, lock_shield_file_in_place, open_sealed_stub,
+    resume_lock_file, resume_sibling_path, rollback_resumed_lock, unlock_folder_in_place,
+    unlock_opened_drive_in_place, unlock_opened_folder_in_place, unlock_opened_sealed_stub,
+    unlock_vault_with_progress,
 };
 use vault_db::{HideMode, NewRecord};
 
@@ -16,6 +17,7 @@ use crate::job_types::{
     LockJob, LockJobOutcome, ResumeJob, RollbackJob, UnlockBatchJob, UnlockBatchOutcome, UnlockJob,
     UnlockJobOutcome,
 };
+use crate::op_lock::{OpLockGuard, hash_recovery_key};
 use vault_platform::{PlatformAdapter, current_platform};
 
 pub(crate) const STEALTH_DIR_NAME: &str = ".vaultforge-data";
@@ -53,13 +55,35 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
 
     let paths = std::mem::take(&mut job.paths);
     let count = paths.len();
+    let db_path = platform.app_paths().ok().map(|p| p.db_path);
     let mut generated_keys: Vec<(String, zeroize::Zeroizing<String>)> = Vec::new();
+    let mut recovery_key_changed = false;
     let mut new_records = Vec::new();
     let mut failed_notes = Vec::new();
 
     for src in paths {
         let target = classify_target(&src);
         let (parent, stem, display_name, kind) = describe_target(&src, &target);
+        let _guard = match db_path
+            .as_deref()
+            .map(|db| OpLockGuard::acquire(db, std::slice::from_ref(&src)))
+            .transpose()
+        {
+            Ok(g) => g,
+            Err(err) => {
+                failed_notes.push(format!("{display_name}: {err}"));
+                continue;
+            }
+        };
+        if matches!(target, LockTarget::File) {
+            let rp = resume_sibling_path(&src);
+            if rp.exists() && inspect_resume(&rp).is_ok() {
+                failed_notes.push(format!(
+                    "{display_name}: interrupted lock checkpoint (.vfg-resume) found; resume or rollback it from Dashboard first."
+                ));
+                continue;
+            }
+        }
         let vault_path = if matches!(target, LockTarget::Drive) {
             // Keep whole-drive stubs directly at `<root>/Drive.vfg` so unlock and detection agree.
             src.join(format!("Drive.{VAULT_EXTENSION}"))
@@ -105,6 +129,9 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
                 hide_paused_artifacts(platform.as_ref(), &src, &resume_path, job.delete_protected);
                 let paused_rk = recovery_key.map(vault_core::RedactedSecret::into_inner);
                 if let Some(rk) = &paused_rk {
+                    if is_recovery_key_new(rk.as_str(), job.last_shown_rk_hashes.get(&src)) {
+                        recovery_key_changed = true;
+                    }
                     generated_keys.push((display_name.clone(), rk.clone()));
                 }
                 new_records.push((
@@ -116,6 +143,7 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
                         "Paused & saved ({completed_chunks}/{total_chunks} chunks). Resume anytime from Dashboard."
                     ),
                     recovery_key: format_generated_keys(&generated_keys),
+                    recovery_key_changed,
                     new_records,
                     first_vault_path: None,
                     is_paused: true,
@@ -139,6 +167,9 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
         }
         let item_rk = res.recovery_key.clone();
         if let Some(rk) = res.recovery_key {
+            if is_recovery_key_new(rk.as_str(), job.last_shown_rk_hashes.get(&src)) {
+                recovery_key_changed = true;
+            }
             generated_keys.push((display_name.clone(), rk));
         }
         new_records.push((
@@ -164,11 +195,17 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
     Ok(LockJobOutcome {
         message,
         recovery_key: format_generated_keys(&generated_keys),
+        recovery_key_changed,
         new_records,
         first_vault_path,
         is_paused: false,
         failed_notes,
     })
+}
+
+fn is_recovery_key_new(key: &str, last_shown_hash: Option<&String>) -> bool {
+    let current = hash_recovery_key(key);
+    last_shown_hash.is_none_or(|prev| prev != &current)
 }
 
 fn format_generated_keys(
@@ -274,6 +311,12 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
 
 fn run_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, UnlockErr> {
     let platform = current_platform();
+    let _guard = platform
+        .app_paths()
+        .ok()
+        .map(|p| OpLockGuard::acquire(&p.db_path, std::slice::from_ref(&job.vault_path)))
+        .transpose()
+        .map_err(UnlockErr::Other)?;
     let prev_hidden = platform.get_hidden_flags(&job.vault_path);
     let _ = platform.set_delete_protected(&job.vault_path, false);
     let _ = platform.set_access_denied(&job.vault_path, false);
@@ -443,6 +486,16 @@ fn run_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, UnlockErr> {
 
 pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
     let platform = current_platform();
+    let _guard = platform
+        .app_paths()
+        .ok()
+        .map(|p| {
+            OpLockGuard::acquire(
+                &p.db_path,
+                &[job.source_path.clone(), job.resume_path.clone()],
+            )
+        })
+        .transpose()?;
     unhide_paused_artifacts(platform.as_ref(), &job.source_path, &job.resume_path);
 
     let secret = make_unlock_secret(&job.secret, job.use_recovery);
@@ -469,6 +522,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
             Ok(LockJobOutcome {
                 message: format!("Resumed and locked {}.", vp.display()),
                 recovery_key: None,
+                recovery_key_changed: false,
                 new_records: vec![(
                     NewRecord {
                         display_name: stem,
@@ -507,6 +561,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
             Ok(LockJobOutcome {
                 message: format!("Paused & saved ({completed_chunks}/{total_chunks} chunks)."),
                 recovery_key: None,
+                recovery_key_changed: false,
                 new_records: Vec::new(),
                 first_vault_path: None,
                 is_paused: true,
@@ -524,6 +579,16 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
 
 pub fn execute_rollback_job(job: RollbackJob) -> Result<String, String> {
     let platform = current_platform();
+    let _guard = platform
+        .app_paths()
+        .ok()
+        .map(|p| {
+            OpLockGuard::acquire(
+                &p.db_path,
+                &[job.source_path.clone(), job.resume_path.clone()],
+            )
+        })
+        .transpose()?;
     unhide_paused_artifacts(platform.as_ref(), &job.source_path, &job.resume_path);
     let secret = make_unlock_secret(&job.secret, job.use_recovery);
     if let Err(err) = rollback_resumed_lock(&job.source_path, &job.resume_path, secret) {
@@ -578,6 +643,20 @@ fn execute_bundle_lock(
     opts: &LockOptions<'_>,
     skipped_note: &str,
 ) -> Result<LockJobOutcome, String> {
+    let _guard = platform
+        .app_paths()
+        .ok()
+        .map(|p| OpLockGuard::acquire(&p.db_path, &job.paths))
+        .transpose()?;
+    for p in &job.paths {
+        let rp = resume_sibling_path(p);
+        if rp.exists() && inspect_resume(&rp).is_ok() {
+            return Err(format!(
+                "{}: interrupted lock checkpoint (.vfg-resume) found; resume or rollback it from Dashboard first.",
+                p.display()
+            ));
+        }
+    }
     let refs: Vec<&Path> = job.paths.iter().map(PathBuf::as_path).collect();
     let parent = job.paths[0].parent().unwrap_or_else(|| Path::new("."));
     let vault_path = target_vault_path(
@@ -611,6 +690,7 @@ fn execute_bundle_lock(
         }
     }
     let item_rk = res.recovery_key.clone();
+    let recovery_key_changed = item_rk.is_some();
     let first_vault_path = Some(res.vault_path.clone());
     let rec = build_record(
         "VaultBundle".to_owned(),
@@ -623,6 +703,7 @@ fn execute_bundle_lock(
     Ok(LockJobOutcome {
         message: format!("Locked all selected items into one container{skipped_note}."),
         recovery_key: res.recovery_key,
+        recovery_key_changed,
         new_records: vec![(rec, item_rk)],
         first_vault_path,
         is_paused: false,

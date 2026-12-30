@@ -7,6 +7,7 @@ mod cli;
 mod controller;
 mod job_types;
 mod jobs;
+mod op_lock;
 mod pending_sync;
 mod popup_common;
 mod presets;
