@@ -116,39 +116,26 @@ pub fn unlock_file_in_place(
             .read(true)
             .write(true)
             .open(vault_path)?;
-        let mut sealed = vec![0u8; chunk_size + TAG_LEN];
-
-        for idx in 0..num_chunks {
-            if progress.is_some_and(ProgressTracker::wait_while_paused) {
-                rollback_decrypted(
-                    &mut file,
-                    &dek,
-                    &header.stream_nonce_prefix,
-                    chunk_size,
-                    payload_size,
-                    idx,
-                );
-                return Err(VaultError::Cancelled);
-            }
-            let offset = (idx as u64) * (chunk_size as u64);
-            let len = (payload_size - offset).min(chunk_size as u64) as usize;
-            let tag_start = (idx as usize) * TAG_LEN;
-            let tag = &tags[tag_start..tag_start + TAG_LEN];
-
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(&mut sealed[..len])?;
-            sealed[len..len + TAG_LEN].copy_from_slice(tag);
-
-            let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, idx);
-            let plain = match decrypt_bytes(
+        let journal_path = crate::unlock_resume::unlock_resume_sibling_path(vault_path);
+        if num_chunks > 0 {
+            let (mut journal, start_chunk) = crate::unlock_resume::UnlockJournal::open_or_create(
+                &journal_path,
+                &mut file,
                 &dek,
-                &nonce,
-                &sealed[..len + TAG_LEN],
-                &chunk_aad(idx, payload_size),
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    // Restore already-decrypted chunks back to ciphertext so nothing is half-exposed.
+                &header.stream_nonce_prefix,
+                payload_size,
+                chunk_size,
+                num_chunks,
+                &tags,
+            )?;
+            if let Some(p) = progress {
+                let done = ((start_chunk as u64) * (chunk_size as u64)).min(payload_size);
+                p.bytes_done.store(done, Ordering::Relaxed);
+            }
+
+            let mut sealed = vec![0u8; chunk_size + TAG_LEN];
+            for idx in start_chunk..num_chunks {
+                if progress.is_some_and(ProgressTracker::wait_while_paused) {
                     rollback_decrypted(
                         &mut file,
                         &dek,
@@ -157,22 +144,64 @@ pub fn unlock_file_in_place(
                         payload_size,
                         idx,
                     );
-                    return Err(err);
+                    drop(journal);
+                    let _ = fs::remove_file(&journal_path);
+                    return Err(VaultError::Cancelled);
                 }
-            };
+                let offset = (idx as u64) * (chunk_size as u64);
+                let len = (payload_size - offset).min(chunk_size as u64) as usize;
+                let tag_start = (idx as usize) * TAG_LEN;
+                let tag = &tags[tag_start..tag_start + TAG_LEN];
 
-            file.seek(SeekFrom::Start(offset))?;
-            file.write_all(&plain)?;
+                file.seek(SeekFrom::Start(offset))?;
+                file.read_exact(&mut sealed[..len])?;
+                sealed[len..len + TAG_LEN].copy_from_slice(tag);
 
-            if let Some(p) = progress {
-                p.bytes_done.fetch_add(len as u64, Ordering::Relaxed);
+                let nonce = derive_chunk_nonce(&header.stream_nonce_prefix, idx);
+                let plain = match decrypt_bytes(
+                    &dek,
+                    &nonce,
+                    &sealed[..len + TAG_LEN],
+                    &chunk_aad(idx, payload_size),
+                ) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        // Restore already-decrypted chunks back to ciphertext so nothing is half-exposed.
+                        rollback_decrypted(
+                            &mut file,
+                            &dek,
+                            &header.stream_nonce_prefix,
+                            chunk_size,
+                            payload_size,
+                            idx,
+                        );
+                        drop(journal);
+                        let _ = fs::remove_file(&journal_path);
+                        return Err(err);
+                    }
+                };
+
+                // Save original ciphertext shadow before overwriting main file chunk.
+                journal.record_shadow(idx, &sealed[..len])?;
+
+                file.seek(SeekFrom::Start(offset))?;
+                file.write_all(&plain)?;
+                file.sync_data()?;
+
+                journal.commit_chunk(idx)?;
+
+                if let Some(p) = progress {
+                    p.bytes_done.fetch_add(len as u64, Ordering::Relaxed);
+                }
             }
+            drop(journal);
         }
 
         file.set_len(payload_size)?;
         file.flush()?;
         file.sync_all()?;
         drop(file);
+        let _ = fs::remove_file(&journal_path);
         if vault_path != restored_path {
             fs::rename(vault_path, &restored_path)?;
         }
@@ -472,6 +501,68 @@ mod tests {
         let unlocked =
             unlock_file_in_place(&vault, &dir, UnlockSecret::Password("pw"), true, None)?;
         assert_eq!(fs::read(&unlocked.restored_path)?, original);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn unlock_recovers_from_simulated_power_loss_and_preserves_journal_on_bad_pw() -> VaultResult<()>
+    {
+        let dir = temp_dir("unlock_crash")?;
+        let src = dir.join("video.bin");
+        let original: Vec<u8> = (0..68).map(|i| (i * 13) as u8).collect();
+        fs::write(&src, &original)?;
+        let vault = dir.join("video.bin.vfg");
+        let opts = test_opts("pw-unl");
+        lock_file_in_place(&src, &vault, &opts, None)?;
+
+        let (header, tags, payload_size) = read_full_footer(&vault)?;
+        let dek = unlock_dek(&header, UnlockSecret::Password("pw-unl"))?;
+        let chunk_size = header.chunk_size as usize;
+        let num_chunks = payload_size.div_ceil(chunk_size as u64) as u32;
+        let journal_path = crate::unlock_resume::unlock_resume_sibling_path(&vault);
+
+        // Simulate power dying mid-write on chunk 1: chunk 0 decrypted, chunk 1 ciphertext in shadow,
+        // and chunk 1 overwritten with corrupted bytes in the main vault file.
+        let mut vault_file = fs::OpenOptions::new().read(true).write(true).open(&vault)?;
+        let (mut journal, start) = crate::unlock_resume::UnlockJournal::open_or_create(
+            &journal_path,
+            &mut vault_file,
+            &dek,
+            &header.stream_nonce_prefix,
+            payload_size,
+            chunk_size,
+            num_chunks,
+            &tags,
+        )?;
+        assert_eq!(start, 0);
+
+        let mut ct1 = vec![0u8; chunk_size];
+        vault_file.seek(SeekFrom::Start(chunk_size as u64))?;
+        vault_file.read_exact(&mut ct1)?;
+
+        vault_file.seek(SeekFrom::Start(0))?;
+        vault_file.write_all(&original[..chunk_size])?;
+        journal.commit_chunk(0)?;
+        journal.record_shadow(1, &ct1)?;
+        vault_file.seek(SeekFrom::Start(chunk_size as u64))?;
+        vault_file.write_all(&vec![0xEE; chunk_size])?;
+        vault_file.sync_all()?;
+        drop(journal);
+        drop(vault_file);
+
+        // Wrong password must fail before touching the recovery journal.
+        assert!(
+            unlock_file_in_place(&vault, &dir, UnlockSecret::Password("wrong"), true, None)
+                .is_err()
+        );
+        assert!(journal_path.exists());
+
+        let unlocked =
+            unlock_file_in_place(&vault, &dir, UnlockSecret::Password("pw-unl"), true, None)?;
+        assert!(!journal_path.exists());
+        assert_eq!(fs::read(&unlocked.restored_path)?, original);
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

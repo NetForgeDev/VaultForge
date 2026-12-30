@@ -7,7 +7,12 @@ use slint::{ComponentHandle, ModelRc, PhysicalSize, SharedString, Timer, TimerMo
 use vault_core::ProgressTracker;
 
 use crate::controller::AppController;
-use crate::job_types::{LockJob, LockJobOutcome, LockRequest, UnlockActionMode};
+use crate::job_types::{
+    LockJob, LockJobOutcome, LockRequest, UnlockActionMode, UnlockBatchOutcome,
+};
+use crate::jobs::{
+    execute_lock_job, execute_resume_job, execute_rollback_job, execute_unlock_batch,
+};
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{
     auto_lock_choice_to_ui, bump_status_gen, compute_target_summary, format_profile_names,
@@ -67,6 +72,19 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn set_is_paused(&self, v: bool);
     fn set_progress_value(&self, v: f32);
     fn set_progress_label(&self, v: SharedString);
+    fn get_unlock_with_recovery(&self) -> bool;
+    fn invoke_focus_password(&self);
+    fn on_dismiss_status(&self, f: impl Fn() + 'static);
+    fn on_cancel_operation(&self, f: impl Fn() + 'static);
+    fn on_toggle_pause(&self, f: impl Fn() + 'static);
+    fn on_save_and_pause(&self, f: impl Fn() + 'static);
+    fn on_copied_recovery_key(&self, f: impl Fn() + 'static);
+    fn on_layout_changed(&self, f: impl Fn() + 'static);
+    fn on_password_edited(&self, f: impl Fn(SharedString) + 'static);
+    fn on_switch_to_unlock(&self, f: impl Fn() + 'static);
+    fn on_skip_unlock_item(&self, f: impl Fn() + 'static);
+    fn on_submit_lock(&self, f: impl Fn() + 'static);
+    fn on_submit_unlock(&self, f: impl Fn() + 'static);
 }
 
 macro_rules! impl_popup_surface {
@@ -203,6 +221,45 @@ macro_rules! impl_popup_surface {
             }
             fn set_progress_label(&self, v: SharedString) {
                 self.set_progress_label(v);
+            }
+            fn get_unlock_with_recovery(&self) -> bool {
+                self.get_unlock_with_recovery()
+            }
+            fn invoke_focus_password(&self) {
+                self.invoke_focus_password();
+            }
+            fn on_dismiss_status(&self, f: impl Fn() + 'static) {
+                self.on_dismiss_status(f);
+            }
+            fn on_cancel_operation(&self, f: impl Fn() + 'static) {
+                self.on_cancel_operation(f);
+            }
+            fn on_toggle_pause(&self, f: impl Fn() + 'static) {
+                self.on_toggle_pause(f);
+            }
+            fn on_save_and_pause(&self, f: impl Fn() + 'static) {
+                self.on_save_and_pause(f);
+            }
+            fn on_copied_recovery_key(&self, f: impl Fn() + 'static) {
+                self.on_copied_recovery_key(f);
+            }
+            fn on_layout_changed(&self, f: impl Fn() + 'static) {
+                self.on_layout_changed(f);
+            }
+            fn on_password_edited(&self, f: impl Fn(SharedString) + 'static) {
+                self.on_password_edited(f);
+            }
+            fn on_switch_to_unlock(&self, f: impl Fn() + 'static) {
+                self.on_switch_to_unlock(f);
+            }
+            fn on_skip_unlock_item(&self, f: impl Fn() + 'static) {
+                self.on_skip_unlock_item(f);
+            }
+            fn on_submit_lock(&self, f: impl Fn() + 'static) {
+                self.on_submit_lock(f);
+            }
+            fn on_submit_unlock(&self, f: impl Fn() + 'static) {
+                self.on_submit_unlock(f);
             }
         }
     };
@@ -466,6 +523,281 @@ pub(crate) fn skip_unlock_item_state<W: PopupSurface>(
     win.set_password_input("".into());
     set_banner(win, timer, "Skipped item.", false);
     true
+}
+
+type StateRef = Rc<RefCell<AppController>>;
+type SurfaceHook<W> = Rc<dyn Fn(&W, &AppController)>;
+type JobHook<W, T> = Rc<dyn Fn(&W, &StateRef, &Timer, T)>;
+type RollbackHook<W> = Rc<dyn Fn(&W, &StateRef, &Timer, String, String)>;
+
+pub(crate) struct PopupHooks<W: PopupSurface> {
+    pub on_switched_to_unlock: SurfaceHook<W>,
+    pub on_skipped_item: SurfaceHook<W>,
+    pub on_lock_done: JobHook<W, LockUiOutcome>,
+    pub on_resume_done: JobHook<W, LockJobOutcome>,
+    pub on_rollback_done: RollbackHook<W>,
+    pub on_unlock_done: JobHook<W, UnlockBatchOutcome>,
+    pub on_job_finished: SurfaceHook<W>,
+}
+
+/// Wires all shared Lock/Unlock/Resume/Rollback/Pause/Cancel callbacks onto any `PopupSurface`.
+pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks: PopupHooks<W>) {
+    let weak = win.as_weak();
+
+    let w_dis = weak.clone();
+    let t_dis = Rc::clone(&env.status_timer);
+    win.on_dismiss_status(move || {
+        bump_status_gen();
+        t_dis.stop();
+        if let Some(w) = w_dis.upgrade() {
+            w.set_status_text("".into());
+        }
+    });
+
+    let p_cancel = Arc::clone(&env.progress);
+    win.on_cancel_operation(move || cancel_active_job(&p_cancel));
+
+    let w_pause = weak.clone();
+    let p_pause = Arc::clone(&env.progress);
+    win.on_toggle_pause(move || {
+        if let Some(w) = w_pause.upgrade() {
+            toggle_active_pause(&w, &p_pause);
+        }
+    });
+
+    let w_save = weak.clone();
+    let p_save = Arc::clone(&env.progress);
+    win.on_save_and_pause(move || {
+        if let Some(w) = w_save.upgrade() {
+            request_active_save_pause(&w, &p_save);
+        }
+    });
+
+    let w_copy = weak.clone();
+    let t_copy = Rc::clone(&env.status_timer);
+    win.on_copied_recovery_key(move || {
+        if let Some(w) = w_copy.upgrade() {
+            set_banner(&w, &t_copy, "Recovery Key copied to clipboard.", false);
+        }
+    });
+
+    let w_lay = weak.clone();
+    let st_lay = Rc::clone(&env.state);
+    win.on_layout_changed(move || {
+        if let Some(w) = w_lay.upgrade() {
+            let view = w.view_mode();
+            if view != "dashboard" {
+                let screen = st_lay.borrow().primary_screen_size();
+                fit_and_center_popup(&w, screen, view.as_str());
+            }
+        }
+    });
+
+    let w_pw = weak.clone();
+    win.on_password_edited(move |pw| {
+        if let Some(w) = w_pw.upgrade() {
+            w.set_password_strength(estimate_password_strength(pw.as_str()));
+        }
+    });
+
+    let w_sw = weak.clone();
+    let st_sw = Rc::clone(&env.state);
+    let t_sw = Rc::clone(&env.status_timer);
+    let h_sw = Rc::clone(&hooks.on_switched_to_unlock);
+    win.on_switch_to_unlock(move || {
+        if let Some(w) = w_sw.upgrade()
+            && switch_to_unlock_state(&w, &st_sw, &t_sw)
+        {
+            h_sw(&w, &st_sw.borrow());
+            w.invoke_focus_password();
+        }
+    });
+
+    let w_skip = weak.clone();
+    let st_skip = Rc::clone(&env.state);
+    let t_skip = Rc::clone(&env.status_timer);
+    let h_skip = Rc::clone(&hooks.on_skipped_item);
+    win.on_skip_unlock_item(move || {
+        if let Some(w) = w_skip.upgrade()
+            && skip_unlock_item_state(&w, &st_skip, &t_skip)
+        {
+            h_skip(&w, &st_skip.borrow());
+        }
+    });
+
+    let w_lock = weak.clone();
+    let st_lock = Rc::clone(&env.state);
+    let t_lock = Rc::clone(&env.status_timer);
+    let p_lock = Arc::clone(&env.progress);
+    let h_lock = Rc::clone(&hooks.on_lock_done);
+    let h_lock_fin = Rc::clone(&hooks.on_job_finished);
+    win.on_submit_lock(move || {
+        let Some(w) = w_lock.upgrade() else {
+            return;
+        };
+        let job = match prepare_lock_job_from_ui(&w, &st_lock.borrow()) {
+            Ok(j) => j,
+            Err(e) => {
+                set_banner(&w, &t_lock, &e, true);
+                return;
+            }
+        };
+        let tracker = Arc::clone(&job.progress);
+        let run_env = PopupEnv {
+            state: Rc::clone(&st_lock),
+            progress: Arc::clone(&p_lock),
+            status_timer: Rc::clone(&t_lock),
+        };
+        let h_done = Rc::clone(&h_lock);
+        let h_fin = Rc::clone(&h_lock_fin);
+        spawn_surface_job(
+            &w,
+            &run_env,
+            tracker,
+            "Preparing...",
+            move || execute_lock_job(job),
+            move |surface, st_done, timer_done, outcome| {
+                match outcome {
+                    Ok(done) => {
+                        let ui_res = apply_lock_outcome(
+                            surface,
+                            &mut st_done.borrow_mut(),
+                            timer_done,
+                            done,
+                        );
+                        h_done(surface, st_done, timer_done, ui_res);
+                    }
+                    Err(e) => set_banner(surface, timer_done, &e, true),
+                }
+                h_fin(surface, &st_done.borrow());
+            },
+        );
+    });
+
+    let w_un = weak;
+    let st_un = Rc::clone(&env.state);
+    let t_un = Rc::clone(&env.status_timer);
+    let p_un = Arc::clone(&env.progress);
+    let h_res = Rc::clone(&hooks.on_resume_done);
+    let h_rb = Rc::clone(&hooks.on_rollback_done);
+    let h_unl = Rc::clone(&hooks.on_unlock_done);
+    let h_un_fin = Rc::clone(&hooks.on_job_finished);
+    win.on_submit_unlock(move || {
+        let Some(w) = w_un.upgrade() else {
+            return;
+        };
+        let mode = st_un.borrow().unlock_action_mode;
+        let secret = w.get_password_input();
+        let use_rec = w.get_unlock_with_recovery();
+        let run_env = PopupEnv {
+            state: Rc::clone(&st_un),
+            progress: Arc::clone(&p_un),
+            status_timer: Rc::clone(&t_un),
+        };
+        match mode {
+            UnlockActionMode::Resume => {
+                let job = match st_un.borrow().prepare_resume_job(secret.as_str(), use_rec) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        set_banner(&w, &t_un, &e, true);
+                        return;
+                    }
+                };
+                let tracker = Arc::clone(&job.progress);
+                let h_done = Rc::clone(&h_res);
+                let h_fin = Rc::clone(&h_un_fin);
+                spawn_surface_job(
+                    &w,
+                    &run_env,
+                    tracker,
+                    "Resuming lock...",
+                    move || execute_resume_job(job),
+                    move |surface, st_done, timer_done, outcome| {
+                        match outcome {
+                            Ok(done) => {
+                                surface.set_password_input("".into());
+                                h_done(surface, st_done, timer_done, done);
+                            }
+                            Err(e) => set_banner(surface, timer_done, &e, true),
+                        }
+                        h_fin(surface, &st_done.borrow());
+                    },
+                );
+            }
+            UnlockActionMode::Rollback => {
+                let job = match st_un
+                    .borrow()
+                    .prepare_rollback_job(secret.as_str(), use_rec)
+                {
+                    Ok(j) => j,
+                    Err(e) => {
+                        set_banner(&w, &t_un, &e, true);
+                        return;
+                    }
+                };
+                let record_id = job.record_id.clone();
+                let h_done = Rc::clone(&h_rb);
+                let h_fin = Rc::clone(&h_un_fin);
+                spawn_surface_job(
+                    &w,
+                    &run_env,
+                    ProgressTracker::new(),
+                    "Rolling back...",
+                    move || execute_rollback_job(job),
+                    move |surface, st_done, timer_done, outcome| {
+                        match outcome {
+                            Ok(msg) => {
+                                surface.set_password_input("".into());
+                                h_done(surface, st_done, timer_done, record_id, msg);
+                            }
+                            Err(e) => set_banner(surface, timer_done, &e, true),
+                        }
+                        h_fin(surface, &st_done.borrow());
+                    },
+                );
+            }
+            UnlockActionMode::Unlock => {
+                let auto_lock_secs = match read_auto_lock(&w) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        set_banner(&w, &t_un, &e, true);
+                        return;
+                    }
+                };
+                let job = match st_un.borrow().prepare_unlock_batch_job(
+                    secret.as_str(),
+                    use_rec,
+                    auto_lock_secs,
+                ) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        set_banner(&w, &t_un, &e, true);
+                        return;
+                    }
+                };
+                let tracker = Arc::clone(&job.progress);
+                let h_done = Rc::clone(&h_unl);
+                let h_fin = Rc::clone(&h_un_fin);
+                spawn_surface_job(
+                    &w,
+                    &run_env,
+                    tracker,
+                    "Unlocking...",
+                    move || execute_unlock_batch(job),
+                    move |surface, st_done, timer_done, outcome| {
+                        match outcome {
+                            Ok(batch) => {
+                                surface.set_password_input("".into());
+                                h_done(surface, st_done, timer_done, batch);
+                            }
+                            Err(e) => set_banner(surface, timer_done, &e, true),
+                        }
+                        h_fin(surface, &st_done.borrow());
+                    },
+                );
+            }
+        }
+    });
 }
 
 pub(crate) fn spawn_surface_job<W, T, F, C>(

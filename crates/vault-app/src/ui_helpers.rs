@@ -14,8 +14,7 @@ use vault_db::{HideMode, ItemState};
 use crate::controller::AppController;
 use crate::job_types::UnlockActionMode;
 use crate::popup_common::{
-    PopupEnv, fit_and_center_popup, set_banner, spawn_surface_job, sync_popup_common,
-    sync_popup_item_overrides,
+    fit_and_center_popup, set_banner, sync_popup_common, sync_popup_item_overrides,
 };
 use crate::ui::{ActionWindow, MainWindow, ProfileRow, RecordRow};
 use crate::updater;
@@ -78,42 +77,6 @@ pub(crate) fn open_unlock_view(
     refresh_ui(window, &state.borrow());
     resize_and_center(window, &state.borrow(), "unlock");
     focus_password_soon(window);
-}
-
-pub(crate) fn spawn_job_with_progress<T, W, C>(
-    window: &MainWindow,
-    ctx: &UiContext,
-    tracker: Arc<ProgressTracker>,
-    initial_label: &str,
-    worker: W,
-    on_done: C,
-) where
-    T: Send + 'static,
-    W: FnOnce() -> Result<T, String> + Send + 'static,
-    C: FnOnce(&MainWindow, &Rc<RefCell<AppController>>, &Timer, Result<T, String>) + 'static,
-{
-    let env = PopupEnv {
-        state: Rc::clone(&ctx.state),
-        progress: Arc::clone(&ctx.active_progress),
-        status_timer: Rc::clone(&ctx.status_timer),
-    };
-    spawn_surface_job(
-        window,
-        &env,
-        tracker,
-        initial_label,
-        worker,
-        move |win, st_done, timer_done, outcome| {
-            on_done(win, st_done, timer_done, outcome);
-            refresh_ui(win, &st_done.borrow());
-            // Fit popup back to exact content height after VfProgressBar unmounts (e.g. wrong password).
-            let view = win.get_view_mode();
-            if view != "dashboard" {
-                let screen = st_done.borrow().primary_screen_size();
-                fit_popup_and_center(win, screen, view.as_str());
-            }
-        },
-    );
 }
 
 pub(crate) fn format_progress(tracker: &ProgressTracker) -> Option<(f32, String)> {

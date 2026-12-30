@@ -11,6 +11,7 @@ pub mod resume;
 pub mod sealed;
 pub mod shield;
 mod stream;
+mod unlock_resume;
 
 pub use engine::{
     LockOptions, LockResult, UnlockResult, UnlockSecret, inspect_vault, is_vault_file, lock_bundle,
@@ -36,3 +37,4 @@ pub use shield::{
     unlock_drive_in_place, unlock_folder_in_place, unlock_opened_drive_in_place,
     unlock_opened_folder_in_place, unlock_shield_file_in_place,
 };
+pub use unlock_resume::{UNLOCK_RESUME_EXTENSION, unlock_resume_sibling_path};
