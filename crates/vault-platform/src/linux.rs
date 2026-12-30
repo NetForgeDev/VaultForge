@@ -189,6 +189,37 @@ impl PlatformAdapter for LinuxAdapter {
         run_picker(kdialog)
     }
 
+    fn pick_files(&self, title: &str, vault_only: bool) -> Vec<PathBuf> {
+        let mut zenity = Command::new("zenity");
+        zenity.args([
+            "--file-selection",
+            "--multiple",
+            "--separator=\n",
+            "--title",
+            title,
+        ]);
+        if vault_only {
+            zenity.args(["--file-filter", "VaultForge Containers (*.vfg) | *.vfg"]);
+        }
+        if let Some(paths) = run_picker_multi(zenity) {
+            return paths;
+        }
+        let mut kdialog = Command::new("kdialog");
+        kdialog.args([
+            "--title",
+            title,
+            "--multiple",
+            "--separate-output",
+            "\n",
+            "--getopenfilename",
+            ".",
+        ]);
+        if vault_only {
+            kdialog.arg("*.vfg | VaultForge Containers");
+        }
+        run_picker_multi(kdialog).unwrap_or_default()
+    }
+
     fn pick_folder(&self, title: &str) -> Option<PathBuf> {
         let mut zenity = Command::new("zenity");
         zenity.args(["--file-selection", "--directory", "--title", title]);
@@ -208,6 +239,20 @@ fn run_picker(mut cmd: Command) -> Option<PathBuf> {
     }
     let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+}
+
+fn run_picker_multi(mut cmd: Command) -> Option<Vec<PathBuf>> {
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let paths: Vec<PathBuf> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    (!paths.is_empty()).then_some(paths)
 }
 
 fn parse_df_avail_bytes(stdout: &str) -> Option<u64> {

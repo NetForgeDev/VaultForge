@@ -7,12 +7,12 @@ use std::time::Duration;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::action_popup;
+use crate::controller::AppController;
 use crate::job_types::UnlockActionMode;
 use crate::popup_common::{PopupEnv, PopupHooks, wire_popup_surface};
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
-    UiContext, fit_popup_and_center, open_lock_view, open_unlock_view, refresh_ui,
-    resize_and_center, set_status,
+    UiContext, fit_popup_and_center, refresh_ui, resize_and_center, set_status,
 };
 
 static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
@@ -105,72 +105,33 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     wire_popup_surface(window, &env, hooks);
 
     let weak = window.as_weak();
-    let ctx_lf = ctx.clone();
-    window.on_browse_lock_file(move || {
+    let ctx_f = ctx.clone();
+    window.on_browse_files(move || {
         if let Some(w) = weak.upgrade() {
             spawn_picker(
                 &w,
-                &ctx_lf,
-                || vault_platform::current_platform().pick_file("Select a file to lock", false),
-                handle_picked_for_lock,
-            );
-        }
-    });
-
-    let weak = window.as_weak();
-    let ctx_ld = ctx.clone();
-    window.on_browse_lock_folder(move || {
-        if let Some(w) = weak.upgrade() {
-            spawn_picker(
-                &w,
-                &ctx_ld,
-                || vault_platform::current_platform().pick_folder("Select a folder to lock"),
-                handle_picked_for_lock,
-            );
-        }
-    });
-
-    let weak = window.as_weak();
-    let ctx_uf = ctx.clone();
-    window.on_browse_unlock_file(move || {
-        if let Some(w) = weak.upgrade() {
-            spawn_picker(
-                &w,
-                &ctx_uf,
+                &ctx_f,
                 || {
                     vault_platform::current_platform()
-                        .pick_file("Select a .vfg container to unlock", true)
+                        .pick_files("Select files or .vfg containers", false)
                 },
-                |win, ctx_done, path| {
-                    handle_picked_for_unlock(
-                        win,
-                        ctx_done,
-                        path,
-                        "Selected file is not a VaultForge container.",
-                    );
-                },
+                handle_picked_paths,
             );
         }
     });
 
     let weak = window.as_weak();
-    let ctx_ud = ctx.clone();
-    window.on_browse_unlock_folder(move || {
+    let ctx_d = ctx.clone();
+    window.on_browse_folder(move || {
         if let Some(w) = weak.upgrade() {
             spawn_picker(
                 &w,
-                &ctx_ud,
-                || {
-                    vault_platform::current_platform()
-                        .pick_folder("Select a locked folder to unlock")
-                },
-                |win, ctx_done, path| {
-                    handle_picked_for_unlock(
-                        win,
-                        ctx_done,
-                        path,
-                        "Selected folder is not locked with VaultForge.",
-                    );
+                &ctx_d,
+                || vault_platform::current_platform().pick_folder("Select a folder or drive"),
+                |win, ctx_done, picked| {
+                    if let Some(path) = picked {
+                        handle_picked_paths(win, ctx_done, vec![path]);
+                    }
                 },
             );
         }
@@ -195,10 +156,11 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     });
 }
 
-fn spawn_picker<F, C>(window: &MainWindow, ctx: &UiContext, worker: F, on_picked: C)
+fn spawn_picker<T, F, C>(window: &MainWindow, ctx: &UiContext, worker: F, on_picked: C)
 where
-    F: FnOnce() -> Option<PathBuf> + Send + 'static,
-    C: FnOnce(&MainWindow, &UiContext, PathBuf) + 'static,
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    C: FnOnce(&MainWindow, &UiContext, T) + 'static,
 {
     if PICKER_OPEN.swap(true, Ordering::SeqCst) {
         return;
@@ -220,45 +182,22 @@ where
             return;
         };
         poll_ref.stop();
-        if let Some(path) = picked
-            && let Some(w) = weak.upgrade()
+        if let Some(w) = weak.upgrade()
             && let Some(cb) = on_picked.take()
         {
-            cb(&w, &ctx_done, path);
+            cb(&w, &ctx_done, picked);
         }
     });
 }
 
-fn handle_picked_for_lock(win: &MainWindow, ctx: &UiContext, path: PathBuf) {
-    // Route already-locked files/folders/drives straight to Unlock so users never double-lock them.
-    if let Some(vault_target) = vault_core::resolve_vault_target(&path) {
-        open_picked_unlock(win, ctx, vault_target);
+fn handle_picked_paths(win: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
         return;
     }
-    if win.get_view_mode() == "dashboard" {
-        action_popup::open_lock(win, ctx, vec![path]);
-    } else {
-        open_lock_view(win, &ctx.state, &ctx.status_timer, vec![path]);
-    }
-}
-
-fn handle_picked_for_unlock(
-    win: &MainWindow,
-    ctx: &UiContext,
-    path: PathBuf,
-    not_locked_msg: &str,
-) {
-    let Some(vault_target) = vault_core::resolve_vault_target(&path) else {
-        set_status(win, &ctx.status_timer, not_locked_msg, true);
-        return;
-    };
-    open_picked_unlock(win, ctx, vault_target);
-}
-
-fn open_picked_unlock(win: &MainWindow, ctx: &UiContext, vault_target: PathBuf) {
-    if win.get_view_mode() == "dashboard" {
-        action_popup::open_unlock(win, ctx, vec![vault_target]);
-    } else {
-        open_unlock_view(win, &ctx.state, &ctx.status_timer, vault_target);
+    let (locked, unlocked) = AppController::partition_targets(paths);
+    if unlocked.is_empty() && !locked.is_empty() {
+        action_popup::open_unlock(win, ctx, locked);
+    } else if !unlocked.is_empty() {
+        action_popup::open_lock_with_unlock_targets(win, ctx, unlocked, locked);
     }
 }

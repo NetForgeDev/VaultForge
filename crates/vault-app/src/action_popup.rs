@@ -16,10 +16,19 @@ use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{UiContext, refresh_lists};
 
 pub(crate) fn open_lock(dash: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
+    open_lock_with_unlock_targets(dash, ctx, paths, Vec::new());
+}
+
+pub(crate) fn open_lock_with_unlock_targets(
+    dash: &MainWindow,
+    ctx: &UiContext,
+    lock_paths: Vec<PathBuf>,
+    unlock_paths: Vec<PathBuf>,
+) {
     {
         let mut ctrl = ctx.state.borrow_mut();
-        ctrl.pending_lock_paths = paths;
-        ctrl.set_unlock_targets(Vec::new());
+        ctrl.pending_lock_paths = lock_paths;
+        ctrl.set_unlock_targets(unlock_paths);
         ctrl.unlock_action_mode = UnlockActionMode::Unlock;
         ctrl.pending_paused_record_id = None;
     }

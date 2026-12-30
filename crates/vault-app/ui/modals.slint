@@ -107,10 +107,55 @@ export component ConfirmModal inherits Rectangle {
     }
 }
 
+component PickerCard inherits Rectangle {
+    in property <string> label;
+    in property <string> subtitle;
+    in property <string> icon-commands;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    height: 98px;
+    border-radius: 11px;
+    background: touch.has-hover ? Theme.accent-soft : Theme.surface-alt;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent : Theme.border;
+    animate background, border-color { duration: 110ms; }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 5px;
+        HorizontalLayout {
+            alignment: center;
+            VfIcon {
+                commands: root.icon-commands;
+                size: 26px;
+                icon-color: touch.has-hover ? Theme.accent : Theme.muted;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.subtitle;
+            color: Theme.subtle;
+            font-size: 10.5px;
+            horizontal-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component LockPickerModal inherits Rectangle {
-    in property <bool> is-unlock: false;
     callback cancel();
-    callback choose-file();
+    callback choose-files();
     callback choose-folder();
 
     background: #000000aa;
@@ -119,7 +164,7 @@ export component LockPickerModal inherits Rectangle {
     VfCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: min(parent.width - 48px, 400px);
+        width: min(parent.width - 48px, 410px);
         height: picker-layout.preferred-height;
         drop-shadow-blur: 28px;
         drop-shadow-color: #000000cc;
@@ -135,17 +180,16 @@ export component LockPickerModal inherits Rectangle {
                 VerticalLayout {
                     spacing: 2px;
                     Text {
-                        text: root.is-unlock ? "Unlock Item" : "Lock Item";
+                        text: "Lock / Unlock";
                         color: Theme.text;
                         font-size: 16px;
                         font-weight: 700;
                     }
                     Text {
-                        text: root.is-unlock
-                            ? "Choose a .vfg container file or a locked folder."
-                            : "Select what you want to protect with VaultForge.";
+                        text: "Locked files, folders, and drives auto-route to Unlock.";
                         color: Theme.muted;
-                        font-size: 12px;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
                     }
                 }
                 VfIconButton {
@@ -156,61 +200,17 @@ export component LockPickerModal inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 10px;
-                file-card := Rectangle {
-                    horizontal-stretch: 1;
-                    height: 92px;
-                    border-radius: 11px;
-                    background: file-touch.has-hover ? Theme.accent-soft : Theme.surface-alt;
-                    border-width: 1px;
-                    border-color: file-touch.has-hover ? Theme.accent : Theme.border;
-                    animate background, border-color { duration: 110ms; }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 7px;
-                        HorizontalLayout {
-                            alignment: center;
-                            VfIcon { commands: Icons.file; size: 26px; icon-color: file-touch.has-hover ? Theme.accent : Theme.muted; }
-                        }
-                        Text {
-                            text: root.is-unlock ? "Container (.vfg)" : "File";
-                            color: Theme.text;
-                            font-size: 13px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                    }
-                    file-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.choose-file(); }
-                    }
+                PickerCard {
+                    label: "Files";
+                    subtitle: "Single or multi · .vfg";
+                    icon-commands: Icons.file;
+                    clicked => { root.choose-files(); }
                 }
-                folder-card := Rectangle {
-                    horizontal-stretch: 1;
-                    height: 92px;
-                    border-radius: 11px;
-                    background: folder-touch.has-hover ? Theme.accent-soft : Theme.surface-alt;
-                    border-width: 1px;
-                    border-color: folder-touch.has-hover ? Theme.accent : Theme.border;
-                    animate background, border-color { duration: 110ms; }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 7px;
-                        HorizontalLayout {
-                            alignment: center;
-                            VfIcon { commands: Icons.folder; size: 26px; icon-color: folder-touch.has-hover ? Theme.accent : Theme.muted; }
-                        }
-                        Text {
-                            text: root.is-unlock ? "Locked Folder" : "Folder";
-                            color: Theme.text;
-                            font-size: 13px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                    }
-                    folder-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.choose-folder(); }
-                    }
+                PickerCard {
+                    label: "Folder / Drive";
+                    subtitle: "Open or locked";
+                    icon-commands: Icons.folder;
+                    clicked => { root.choose-folder(); }
                 }
             }
         }

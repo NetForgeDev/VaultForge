@@ -33,3 +33,20 @@ pub fn current_platform() -> Box<dyn PlatformAdapter> {
         Box::new(linux::LinuxAdapter)
     }
 }
+
+pub fn is_process_alive(pid: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::is_process_alive(pid)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true)
+    }
+}

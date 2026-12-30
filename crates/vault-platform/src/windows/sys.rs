@@ -1,9 +1,6 @@
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
-use super::CREATE_NO_WINDOW;
 use crate::adapter::{PlatformError, PlatformResult};
 
 #[allow(unsafe_code)]
@@ -157,39 +154,27 @@ pub(super) fn query_available_disk_space(path: &Path) -> Option<u64> {
     (ok != 0).then_some(avail)
 }
 
-pub(super) fn pick_file_dialog(title: &str, vault_only: bool) -> Option<PathBuf> {
-    let filter = if vault_only {
-        "VaultForge Containers (*.vfg)|*.vfg|All files (*.*)|*.*"
-    } else {
-        "All files (*.*)|*.*|VaultForge Containers (*.vfg)|*.vfg"
+#[allow(unsafe_code)]
+pub(super) fn is_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
     };
-    let safe_title = title.replace('\'', "");
-    // Use an invisible TopMost owner form so dialogs open reliably above the frameless Dashboard.
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form -Property @{{TopMost=$true}}; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{safe_title}'; $d.Filter = '{filter}'; if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}; $f.Dispose()"
-    );
-    run_hidden_ps(&script)
-}
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
-pub(super) fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
-    let safe_title = title.replace('\'', "");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form -Property @{{TopMost=$true}}; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{safe_title}'; if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.SelectedPath) }}; $f.Dispose()"
-    );
-    run_hidden_ps(&script)
-}
-
-fn run_hidden_ps(script: &str) -> Option<PathBuf> {
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    // SAFETY: OpenProcess returns null on failure; non-null handles are always closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // Treat access-denied handles as alive so we never reclaim another user's lock.
+        return unsafe { GetLastError() == ERROR_ACCESS_DENIED };
     }
-    let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+    let mut exit_code = 0u32;
+    // SAFETY: `handle` is valid and `exit_code` points to initialized stack storage.
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    // SAFETY: Closes the handle returned by OpenProcess exactly once.
+    unsafe { CloseHandle(handle) };
+    ok != 0 && exit_code == STILL_ACTIVE as u32
 }
 
 pub(super) fn remove_windows_recent_links(target: &Path) -> usize {

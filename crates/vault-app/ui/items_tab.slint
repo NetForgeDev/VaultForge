@@ -15,8 +15,7 @@ export component ItemsTab inherits VfCard {
     in property <int> selected-lock-count: 0;
     in property <int> selected-unlock-count: 0;
 
-    callback open-lock-picker();
-    callback open-unlock-picker();
+    callback open-action-picker();
     callback filter-changed();
     callback request-clear-all();
     callback request-remove-record(string, string);
@@ -43,17 +42,11 @@ export component ItemsTab inherits VfCard {
             vertical-stretch: 0;
             spacing: 8px;
             VfButton {
-                text: "Lock";
-                icon-commands: Icons.lock;
+                text: "Lock / Unlock";
+                icon-commands: Icons.shield;
                 primary: true;
                 compact: true;
-                clicked => { root.open-lock-picker(); }
-            }
-            VfButton {
-                text: "Unlock";
-                icon-commands: Icons.unlock;
-                compact: true;
-                clicked => { root.open-unlock-picker(); }
+                clicked => { root.open-action-picker(); }
             }
             VfLineEdit {
                 height: 30px;

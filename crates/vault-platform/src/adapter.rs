@@ -98,6 +98,10 @@ pub trait PlatformAdapter {
         None
     }
 
+    fn pick_files(&self, title: &str, vault_only: bool) -> Vec<PathBuf> {
+        self.pick_file(title, vault_only).into_iter().collect()
+    }
+
     fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
         None
     }

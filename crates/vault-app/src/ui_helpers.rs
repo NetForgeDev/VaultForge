@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,46 +36,6 @@ pub(crate) struct UiContext {
     pub status_timer: Rc<Timer>,
     pub reopen_as_dashboard: Rc<Cell<bool>>,
     pub action_window: Rc<RefCell<Option<ActionWindow>>>,
-}
-
-pub(crate) fn open_lock_view(
-    window: &MainWindow,
-    state: &Rc<RefCell<AppController>>,
-    timer: &Timer,
-    paths: Vec<PathBuf>,
-) {
-    {
-        let mut ctrl = state.borrow_mut();
-        ctrl.pending_lock_paths = paths;
-        ctrl.set_unlock_targets(Vec::new());
-    }
-    window.set_recovery_key_output("".into());
-    window.set_password_input("".into());
-    window.set_view_mode("lock".into());
-    set_status(window, timer, "", false);
-    refresh_ui(window, &state.borrow());
-    resize_and_center(window, &state.borrow(), "lock");
-    focus_password_soon(window);
-}
-
-pub(crate) fn open_unlock_view(
-    window: &MainWindow,
-    state: &Rc<RefCell<AppController>>,
-    timer: &Timer,
-    path: PathBuf,
-) {
-    state.borrow_mut().set_unlock_targets(vec![path]);
-    state.borrow_mut().pending_lock_paths.clear();
-    state.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
-    state.borrow_mut().pending_paused_record_id = None;
-    window.set_unlock_action_label("Unlock Now".into());
-    window.set_recovery_key_output("".into());
-    window.set_password_input("".into());
-    window.set_view_mode("unlock".into());
-    set_status(window, timer, "", false);
-    refresh_ui(window, &state.borrow());
-    resize_and_center(window, &state.borrow(), "unlock");
-    focus_password_soon(window);
 }
 
 pub(crate) fn format_progress(tracker: &ProgressTracker) -> Option<(f32, String)> {
@@ -320,15 +279,6 @@ pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
             && let Some(w) = weak.upgrade()
         {
             w.set_status_text("".into());
-        }
-    });
-}
-
-pub(crate) fn focus_password_soon(window: &MainWindow) {
-    let weak = window.as_weak();
-    Timer::single_shot(Duration::from_millis(40), move || {
-        if let Some(w) = weak.upgrade() {
-            w.invoke_focus_password();
         }
     });
 }

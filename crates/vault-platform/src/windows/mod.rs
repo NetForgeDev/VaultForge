@@ -1,4 +1,5 @@
 mod acl;
+mod dialog;
 mod sys;
 
 use std::io::ErrorKind;
@@ -155,11 +156,15 @@ impl PlatformAdapter for WindowsAdapter {
     }
 
     fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
-        sys::pick_file_dialog(title, vault_only)
+        dialog::pick_file(title, vault_only)
+    }
+
+    fn pick_files(&self, title: &str, vault_only: bool) -> Vec<PathBuf> {
+        dialog::pick_files(title, vault_only)
     }
 
     fn pick_folder(&self, title: &str) -> Option<PathBuf> {
-        sys::pick_folder_dialog(title)
+        dialog::pick_folder(title)
     }
 
     fn supports_ntfs_acl(&self, path: &Path) -> bool {
@@ -246,6 +251,10 @@ fn open_url_shell(url: &str) -> PlatformResult<()> {
         )));
     }
     Ok(())
+}
+
+pub fn is_process_alive(pid: u32) -> bool {
+    sys::is_process_alive(pid)
 }
 
 #[allow(unsafe_code)]

@@ -4,6 +4,36 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.2] - 2026-12-30
+
+### Added
+- **Native Windows COM file/folder picker (`windows/dialog.rs`):** Replaced the PowerShell picker with `IFileOpenDialog` + `IFileDialogEvents::OnFolderChanging` (using `windows` / `windows-core` `0.101`). Attempting to open or double-click an NTFS-locked folder inside the picker now intercepts navigation before Windows Shell throws *Access Denied* and routes the folder straight to the Unlock popup.
+- **Power-loss-safe in-place Unlock journal (`unlock_resume.rs`, `inplace_full.rs`):** Persists only the active chunk's original ciphertext (never plaintext or keys) in `.vfg-unlock` before overwriting during in-place `Full AES` unlocks and transparently recovers on the next unlock with the valid secret (wrong passwords leave the journal untouched).
+- **Dashboard multi-select `Files` picker (`adapter.rs`, `dialog.rs`, `linux.rs`, `macos.rs`, `callbacks/popup.rs`):** Added `PlatformAdapter::pick_files` across Windows (`FOS_ALLOWMULTISELECT`), Linux (`zenity`/`kdialog --multiple`), and macOS (`multiple selections allowed`) with automatic mixed-selection partitioning via `AppController::partition_targets`.
+- **Linux & macOS platform parity (`linux.rs`, `macos.rs`):** Implemented `pick_file`, `pick_files`, `pick_folder`, and `available_disk_space` (plus `set_hidden_flags` / `get_hidden_flags` via `chflags` on macOS).
+
+### Security
+- **Bounded Argon2id KDF parameters (`format.rs`, `crypto.rs`, `store.rs`, `backup.rs`):** Rejects untrusted `.vfg`, `.vdb`, and `.vfbak` headers with out-of-range `m_cost_kib` (`1024..=1_048_576`), `t_cost` (`1..=32`), or `p_cost` (`1..=16`) before deriving keys.
+- **Hardened updater checks (`updater.rs`):** Enforces `https_only(true)` and redirect limits in `ureq`, caps `SHA256SUMS.txt` download size, and validates trusted GitHub release hosts without embedded credentials.
+- **Fail-closed cross-process state locking (`pending_sync.rs`):** `with_state_lock` now uses an RAII drop guard and returns `Err` on timeout instead of executing mutating closures without holding `.vaultforge.lock`.
+- **Root-file protection on `Shield Lock` drives (`sealed.rs`, `shield.rs`, `lock_exec.rs`, `unlock_exec.rs`):** Records top-level `drive_files` in `SealedManifest` so `ShieldAcl` protects and unlocks root-level files alongside subdirectories.
+- **Portable mode boundary (`controller/records.rs`):** Skips writing `HKCU\...\Run\VaultForgeAgent` autostart entries when `is_portable_mode()` is true.
+
+### Fixed
+- **Preserved `profile_id` and `delete_protected`:** Kept `profile_id` across Auto-Lock (`RelockSpec`, `perform_auto_relock`) and preserved `delete_protected` on Resume/Rollback failures (`unlock_exec.rs`).
+- **NTFS ACL cleanup (`lock_exec.rs`, `windows/acl.rs`, `unlock_exec.rs`):** Avoided stacking duplicate `DE` deny ACEs on NTFS-sealed paths, removed redundant flag clears for locked folders, and cleaned up explicit `*S-1-1-0:R` grants on `desktop.ini`.
+- **Boundary-aware Windows Recent cleanup (`windows/sys.rs`):** Prevented substring collisions (e.g. locking `Report` no longer deletes `Report_2026.pdf.lnk`).
+- **CLI drag & drop routing (`cli.rs`):** Routes existing non-vault files dropped onto the executable to `LaunchAction::Context` (Lock) instead of Unlock.
+- **Backup restore safety (`controller/profiles.rs`):** Refuses to silently drop profile passwords if OS keyring storage fails while no Master Password is enabled.
+- **Presets pruning & macOS file filter (`presets.rs`, `macos.rs`):** Pruned stale entries from `vault-presets.json` during sync (flushing pending events first) and removed the `of type {"vfg"}` AppleScript restriction that could grey out `.vfg` files outside a signed `.app` bundle.
+- **Release workflow (`release.yml`):** Added `cargo test --workspace` to `build-macos` and fell back to `Cargo.toml` version on manual `workflow_dispatch` runs.
+
+### Changed
+- **Unified `Lock / Unlock` toolbar & 2-card smart modal (`items_tab.slint`, `modals.slint`, `main.slint`):** Replaced separate `Lock`/`Unlock` toolbar buttons and the 4-card modal with a single `Lock / Unlock` primary button (`Icons.shield`) and a compact 2-card picker (**Files** and **Folder / Drive**).
+- **Shared popup callback wiring (`popup_common.rs`, `action_popup.rs`, `callbacks/popup.rs`):** Consolidated Lock/Unlock/Resume/Rollback/Pause/Cancel callback wiring into `wire_popup_surface` and removed dead callbacks (`unlock-master`, `remove-record`, `remove-profile`, `disable-master-password`) and helpers.
+- **Native Win32 process check (`vault-platform`, `op_lock.rs`):** Replaced `tasklist.exe` spawning with `OpenProcess` + `GetExitCodeProcess`.
+- **Single-open `is_vault_file`, debounced settings & UI DRY (`engine.rs`, `dashboard.rs`, `components.slint`):** Opened files once when probing magic bytes, debounced `on_save_settings` (250ms), centralized `Theme.is-light`, and reused `presets::hash_path` (SHA-256) in `jobs_prep.rs`.
+
 ## [1.9.1] - 2026-12-30
 
 ### Fixed

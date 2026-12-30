@@ -42,7 +42,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.9.1";
+    in-out property <string> app-version: "1.9.2";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
     in-out property <bool> advanced-open: false;
@@ -86,8 +86,7 @@ export component MainWindow inherits Window {
     in-out property <bool> check-updates-startup: true;
     in-out property <bool> auto-close-after-action: false;
     in-out property <bool> is-portable: false;
-    in-out property <bool> lock-picker-open: false;
-    in-out property <bool> unlock-picker-open: false;
+    in-out property <bool> action-picker-open: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
@@ -144,10 +143,8 @@ export component MainWindow inherits Window {
     callback confirm-action(string, string);
     callback copy-record-recovery(string);
     callback regen-record-recovery(string);
-    callback browse-lock-file();
-    callback browse-lock-folder();
-    callback browse-unlock-file();
-    callback browse-unlock-folder();
+    callback browse-files();
+    callback browse-folder();
     callback switch-to-unlock();
     callback skip-unlock-item();
     callback toggle-select-record(string);
@@ -431,8 +428,7 @@ export component MainWindow inherits Window {
                     root.confirm-message = "Removes the " + root.selected-count + " selected entry(ies) and their saved Recovery Keys from the dashboard. Your .vfg files on disk remain completely intact.";
                     root.confirm-visible = true;
                 }
-                open-lock-picker => { root.lock-picker-open = true; }
-                open-unlock-picker => { root.unlock-picker-open = true; }
+                open-action-picker => { root.action-picker-open = true; }
                 filter-changed => { root.filter-changed(); }
                 unlock-record(id) => { root.unlock-record(id); }
                 lock-record(id) => { root.lock-record(id); }
@@ -567,26 +563,14 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.lock-picker-open: LockPickerModal {
+    if root.action-picker-open: LockPickerModal {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 200;
-        cancel => { root.lock-picker-open = false; }
-        choose-file => { root.lock-picker-open = false; root.browse-lock-file(); }
-        choose-folder => { root.lock-picker-open = false; root.browse-lock-folder(); }
-    }
-
-    if root.unlock-picker-open: LockPickerModal {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        z: 200;
-        is-unlock: true;
-        cancel => { root.unlock-picker-open = false; }
-        choose-file => { root.unlock-picker-open = false; root.browse-unlock-file(); }
-        choose-folder => { root.unlock-picker-open = false; root.browse-unlock-folder(); }
+        cancel => { root.action-picker-open = false; }
+        choose-files => { root.action-picker-open = false; root.browse-files(); }
+        choose-folder => { root.action-picker-open = false; root.browse-folder(); }
     }
 }

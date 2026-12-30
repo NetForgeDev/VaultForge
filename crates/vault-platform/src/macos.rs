@@ -150,11 +150,31 @@ impl PlatformAdapter for MacosAdapter {
         Some(avail_kib.saturating_mul(1024))
     }
 
-    fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
+    fn pick_file(&self, title: &str, _vault_only: bool) -> Option<PathBuf> {
+        // Avoid `of type {"vfg"}` because standalone binaries lack a registered UTI in Info.plist,
+        // which would grey out `.vfg` files in the macOS chooser.
         let safe_title = sanitize_applescript_str(title);
-        let filter = if vault_only { " of type {\"vfg\"}" } else { "" };
-        let script = format!("POSIX path of (choose file with prompt \"{safe_title}\"{filter})");
+        let script = format!("POSIX path of (choose file with prompt \"{safe_title}\")");
         run_osascript(&script)
+    }
+
+    fn pick_files(&self, title: &str, _vault_only: bool) -> Vec<PathBuf> {
+        let safe_title = sanitize_applescript_str(title);
+        let script = format!(
+            "set chosen to choose file with prompt \"{safe_title}\" with multiple selections allowed\nset out to \"\"\nrepeat with f in chosen\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
+        );
+        let Ok(output) = Command::new("osascript").args(["-e", &script]).output() else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect()
     }
 
     fn pick_folder(&self, title: &str) -> Option<PathBuf> {

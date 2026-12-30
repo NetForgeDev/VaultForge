@@ -112,36 +112,7 @@ pub(crate) fn hash_recovery_key(key: &str) -> String {
 }
 
 fn is_process_alive(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let Ok(output) = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        else {
-            return true;
-        };
-        if !output.status.success() {
-            return true;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.contains(&format!(",\"{pid}\","))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(true)
-    }
+    pid == std::process::id() || vault_platform::is_process_alive(pid)
 }
 
 #[cfg(test)]

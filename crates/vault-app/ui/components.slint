@@ -366,11 +366,11 @@ export component VfSwitch inherits HorizontalLayout {
         animate background, border-color { duration: 120ms; }
 
         Rectangle {
-            x: root.checked ? 18px : 3px;
-            y: 3px;
-            width: 12px;
-            height: 12px;
-            border-radius: 6px;
+            width: 14px;
+            height: 14px;
+            x: root.checked ? parent.width - self.width - 3px : 3px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 7px;
             background: #ffffff;
             animate x { duration: 120ms; easing: ease-out; }
         }
@@ -429,7 +429,8 @@ export component VfTabButton inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: 30px;
+    min-height: 30px;
+    vertical-stretch: 1;
     horizontal-stretch: 1;
     border-radius: 7px;
     background: root.active
@@ -1164,10 +1165,10 @@ export component VfThemeSwatch inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.border-strong;
                 Rectangle {
-                    x: parent.width - 9px;
-                    y: (parent.height - 7px) / 2;
                     width: 7px;
                     height: 7px;
+                    x: parent.width - self.width - 4px;
+                    y: (parent.height - self.height) / 2;
                     border-radius: 3.5px;
                     background: root.preview-accent;
                 }
