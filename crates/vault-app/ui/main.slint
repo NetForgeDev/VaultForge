@@ -30,7 +30,9 @@ export component MainWindow inherits Window {
     out property <length> content-height: popup-layout.preferred-height;
     in-out property <int> active-tab: 0;
     in-out property <string> status-text: "";
-    in-out property <bool> is-error: false;
+    in-out property <string> status-kind: "info";
+    in-out property <int> status-duration-ms: 0;
+    in-out property <int> status-nonce: 0;
     in-out property <bool> is-busy: false;
     in-out property <bool> is-paused: false;
     in-out property <float> progress-value: 0.0;
@@ -42,7 +44,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.9.2";
+    in-out property <string> app-version: "1.9.3";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
     in-out property <bool> advanced-open: false;
@@ -276,7 +278,9 @@ export component MainWindow inherits Window {
             if root.status-text != "": StatusBanner {
                 vertical-stretch: 0;
                 status-text: root.status-text;
-                is-error: root.is-error;
+                status-kind: root.status-kind;
+                duration-ms: root.status-duration-ms;
+                status-nonce: root.status-nonce;
                 dismiss => { root.dismiss-status(); }
             }
         }
@@ -522,15 +526,21 @@ export component MainWindow inherits Window {
                 open-url(url) => { root.open-url(url); }
                 check-updates => { root.check-updates(); }
             }
+        }
+        }
+    }
 
-            if root.status-text != "": StatusBanner {
-                vertical-stretch: 0;
-                status-text: root.status-text;
-                is-error: root.is-error;
-                dismiss => { root.dismiss-status(); }
-            }
-        }
-        }
+    if root.view-mode == "dashboard" && root.status-text != "": StatusBanner {
+        x: parent.width - self.width - 20px;
+        y: parent.height - self.height - 20px;
+        width: min(parent.width - 40px, 360px);
+        z: 150;
+        floating: true;
+        status-text: root.status-text;
+        status-kind: root.status-kind;
+        duration-ms: root.status-duration-ms;
+        status-nonce: root.status-nonce;
+        dismiss => { root.dismiss-status(); }
     }
 
     if !root.maximized: Rectangle {

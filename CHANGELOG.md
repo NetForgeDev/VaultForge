@@ -4,6 +4,16 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.3] - 2026-12-30
+
+### Changed
+- **Redesigned toast notifications (`modals.slint`, `main.slint`, `action_window.slint`):** Replaced the flat green/red alert strip with a refined `Theme.surface` toast card featuring a tinted rounded icon chip, neutral hairline border, soft unclipped drop shadow, smooth fade-in animation, and an inset rounded 2px auto-dismiss countdown bar aligned cleanly with the card corners.
+- **Floating bottom-right Dashboard toasts (`main.slint`):** Moved Dashboard status notifications to a non-shifting bottom-right overlay (`z: 150`, below modals) so lists never jump while popups keep a compact inline bottom strip.
+- **4-level semantic `StatusKind` (`ui_helpers.rs`, `popup_common.rs`, `action_popup.rs`, `callbacks/*.rs`):** Upgraded binary `is_error` flags to `Info`, `Success`, `Warning`, and `Error` with a shared `show_toast` helper so progress/informational messages (e.g. update checks, skipped items, empty queues) no longer appear as bright green success alerts.
+
+### Fixed
+- **Updater toast copy (`callbacks/updater.rs`):** Corrected the update-available notification text to point to the sidebar badge instead of the removed header badge.
+
 ## [1.9.2] - 2026-12-30
 
 ### Added

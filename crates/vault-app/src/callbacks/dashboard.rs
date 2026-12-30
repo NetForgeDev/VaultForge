@@ -8,8 +8,8 @@ use crate::controller::AppController;
 use crate::job_types::{SettingsUpdate, UnlockActionMode};
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
-    UiContext, auto_clear_toast, bump_status_gen, hide_mode_from_index, lock_mode_from_index,
-    refresh_lists, refresh_ui, set_status,
+    StatusKind, UiContext, hide_mode_from_index, lock_mode_from_index, refresh_lists, refresh_ui,
+    set_status, show_toast,
 };
 
 pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
@@ -86,22 +86,37 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
         let db_path = st.borrow().db_path.clone();
         let pending = crate::relock::pending_relock_count(&db_path);
         if pending == 0 {
-            set_status(&w, &timer, "No unlocked items queued for auto-lock.", false);
+            set_status(
+                &w,
+                &timer,
+                "No unlocked items queued for auto-lock.",
+                StatusKind::Info,
+            );
             return;
         }
-        set_status(&w, &timer, "Locking all queued unlocked items...", false);
+        set_status(
+            &w,
+            &timer,
+            "Locking all queued unlocked items...",
+            StatusKind::Info,
+        );
         let weak_cb = weak.clone();
         let st_cb_needed = db_path.clone();
         std::thread::spawn(move || {
             let count = crate::relock::relock_all_pending(&st_cb_needed);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(win) = weak_cb.upgrade() {
-                    bump_status_gen();
-                    win.set_is_error(false);
-                    win.set_status_text(
-                        format!("Auto-locked {count}/{pending} queued item(s).").into(),
+                    let kind = if count == pending {
+                        StatusKind::Success
+                    } else {
+                        StatusKind::Warning
+                    };
+                    show_toast(
+                        &win,
+                        &format!("Auto-locked {count}/{pending} queued item(s)."),
+                        kind,
+                        true,
                     );
-                    auto_clear_toast(weak_cb.clone(), false);
                 }
             });
         });
@@ -118,9 +133,14 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                 w.set_clipboard_staging(key.as_str().into());
                 w.invoke_copy_staged();
                 w.set_clipboard_staging("".into());
-                set_status(&w, &timer, "Recovery Key copied to clipboard.", false);
+                set_status(
+                    &w,
+                    &timer,
+                    "Recovery Key copied to clipboard.",
+                    StatusKind::Success,
+                );
             }
-            Err(e) => set_status(&w, &timer, &e, true),
+            Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
         }
     });
 
@@ -140,10 +160,10 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                     &w,
                     &timer,
                     "New Recovery Key generated and copied to clipboard.",
-                    false,
+                    StatusKind::Success,
                 );
             }
-            Err(e) => set_status(&w, &timer, &e, true),
+            Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
         }
     });
 
@@ -174,9 +194,9 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
                         "unregister-shell" => "Shell integration removed.",
                         _ => "Done.",
                     };
-                    set_status(&w, &timer, msg, false);
+                    set_status(&w, &timer, msg, StatusKind::Success);
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
             refresh_ui(&w, &st.borrow());
         }
@@ -239,7 +259,7 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
         if let Some(w) = weak.upgrade()
             && let Err(e) = st.borrow().reveal_record(id.as_str())
         {
-            set_status(&w, &timer, &e, true);
+            set_status(&w, &timer, &e, StatusKind::Error);
         }
     });
 
@@ -262,9 +282,9 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
             match res {
                 Ok(()) => {
                     clear_profile_form(&w);
-                    set_status(&w, &timer, "Profile added.", false);
+                    set_status(&w, &timer, "Profile added.", StatusKind::Success);
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
             refresh_ui(&w, &st.borrow());
         }
@@ -287,9 +307,9 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
             match res {
                 Ok(()) => {
                     clear_profile_form(&w);
-                    set_status(&w, &timer, "Profile updated.", false);
+                    set_status(&w, &timer, "Profile updated.", StatusKind::Success);
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
             refresh_ui(&w, &st.borrow());
         }
@@ -339,7 +359,7 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
                         && !timeout_text.trim().is_empty()
                         && !quick_mb_text.trim().is_empty()
                     {
-                        set_status(&w, &t_inner, &e, true);
+                        set_status(&w, &t_inner, &e, StatusKind::Error);
                     }
                 }
             },
@@ -354,9 +374,9 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
             match st.borrow_mut().set_master_password(pw.as_str()) {
                 Ok(()) => {
                     w.set_master_password_input("".into());
-                    set_status(&w, &timer, "Master Password enabled.", false);
+                    set_status(&w, &timer, "Master Password enabled.", StatusKind::Success);
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
             refresh_ui(&w, &st.borrow());
         }
@@ -372,9 +392,9 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
                     &w,
                     &timer,
                     "Context menu and .vfg association registered.",
-                    false,
+                    StatusKind::Success,
                 ),
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
         }
     });
@@ -385,8 +405,13 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
     window.on_unregister_shell(move || {
         if let Some(w) = weak.upgrade() {
             match st.borrow().unregister_shell() {
-                Ok(()) => set_status(&w, &timer, "Shell integration removed.", false),
-                Err(e) => set_status(&w, &timer, &e, true),
+                Ok(()) => set_status(
+                    &w,
+                    &timer,
+                    "Shell integration removed.",
+                    StatusKind::Success,
+                ),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
         }
     });
@@ -404,10 +429,10 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
                         &w,
                         &timer,
                         "Encrypted backup generated. Copy and store it safely.",
-                        false,
+                        StatusKind::Success,
                     );
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
         }
     });
@@ -425,10 +450,15 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
             {
                 Ok(()) => {
                     w.set_backup_password_input("".into());
-                    set_status(&w, &timer, "Backup restored successfully.", false);
+                    set_status(
+                        &w,
+                        &timer,
+                        "Backup restored successfully.",
+                        StatusKind::Success,
+                    );
                     refresh_ui(&w, &st.borrow());
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
             }
         }
     });

@@ -20,7 +20,9 @@ export component ActionWindow inherits Window {
     in-out property <string> view-mode: "lock";
     out property <length> content-height: action-layout.preferred-height;
     in-out property <string> status-text: "";
-    in-out property <bool> is-error: false;
+    in-out property <string> status-kind: "info";
+    in-out property <int> status-duration-ms: 0;
+    in-out property <int> status-nonce: 0;
     in-out property <bool> is-busy: false;
     in-out property <bool> is-paused: false;
     in-out property <float> progress-value: 0.0;
@@ -187,7 +189,9 @@ export component ActionWindow inherits Window {
             if root.status-text != "": StatusBanner {
                 vertical-stretch: 0;
                 status-text: root.status-text;
-                is-error: root.is-error;
+                status-kind: root.status-kind;
+                duration-ms: root.status-duration-ms;
+                status-nonce: root.status-nonce;
                 dismiss => { root.dismiss-status(); }
             }
         }

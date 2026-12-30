@@ -15,9 +15,9 @@ use crate::jobs::{
 };
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{
-    auto_lock_choice_to_ui, bump_status_gen, compute_target_summary, format_profile_names,
-    format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen, lock_mode_from_index,
-    lock_mode_to_index, parse_auto_lock_choice,
+    StatusKind, auto_lock_choice_to_ui, bump_status_gen, compute_target_summary,
+    format_profile_names, format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen,
+    lock_mode_from_index, lock_mode_to_index, parse_auto_lock_choice,
 };
 
 pub(crate) struct PopupEnv {
@@ -67,7 +67,9 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn set_multi_keys_generated(&self, v: bool);
     fn set_unlock_action_label(&self, v: SharedString);
     fn set_status_text(&self, v: SharedString);
-    fn set_is_error(&self, v: bool);
+    fn set_status_kind(&self, v: SharedString);
+    fn set_status_duration_ms(&self, v: i32);
+    fn set_status_nonce(&self, v: i32);
     fn set_is_busy(&self, v: bool);
     fn set_is_paused(&self, v: bool);
     fn set_progress_value(&self, v: f32);
@@ -207,8 +209,14 @@ macro_rules! impl_popup_surface {
             fn set_status_text(&self, v: SharedString) {
                 self.set_status_text(v);
             }
-            fn set_is_error(&self, v: bool) {
-                self.set_is_error(v);
+            fn set_status_kind(&self, v: SharedString) {
+                self.set_status_kind(v);
+            }
+            fn set_status_duration_ms(&self, v: i32) {
+                self.set_status_duration_ms(v);
+            }
+            fn set_status_nonce(&self, v: i32) {
+                self.set_status_nonce(v);
             }
             fn set_is_busy(&self, v: bool) {
                 self.set_is_busy(v);
@@ -268,21 +276,39 @@ macro_rules! impl_popup_surface {
 impl_popup_surface!(MainWindow);
 impl_popup_surface!(ActionWindow);
 
-pub(crate) fn set_banner<W: PopupSurface>(win: &W, timer: &Timer, msg: &str, is_error: bool) {
+pub(crate) fn set_banner<W: PopupSurface>(win: &W, timer: &Timer, msg: &str, kind: StatusKind) {
+    set_banner_ex(win, timer, msg, kind, true);
+}
+
+pub(crate) fn set_banner_ex<W: PopupSurface>(
+    win: &W,
+    timer: &Timer,
+    msg: &str,
+    kind: StatusKind,
+    auto_dismiss: bool,
+) {
     let token = bump_status_gen();
     timer.stop();
     win.set_status_text(msg.into());
-    win.set_is_error(is_error);
-    if !msg.is_empty() {
+    win.set_status_kind(kind.as_str().into());
+    win.set_status_nonce(token as i32);
+    if !msg.is_empty() && auto_dismiss {
+        let delay_ms = kind.default_duration_ms();
+        win.set_status_duration_ms(delay_ms as i32);
         let weak = win.as_weak();
-        let delay = Duration::from_secs(if is_error { 9 } else { 5 });
-        timer.start(TimerMode::SingleShot, delay, move || {
-            if is_status_gen(token)
-                && let Some(w) = weak.upgrade()
-            {
-                w.set_status_text("".into());
-            }
-        });
+        timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(delay_ms),
+            move || {
+                if is_status_gen(token)
+                    && let Some(w) = weak.upgrade()
+                {
+                    w.set_status_text("".into());
+                }
+            },
+        );
+    } else {
+        win.set_status_duration_ms(0);
     }
 }
 
@@ -371,7 +397,17 @@ pub(crate) fn apply_lock_outcome<W: PopupSurface>(
         win.set_multi_keys_generated(multi_keys);
     }
     let msg = done.message.clone();
-    let is_err = !done.failed_notes.is_empty();
+    let kind = if !done.failed_notes.is_empty() {
+        if done.new_records.is_empty() {
+            StatusKind::Error
+        } else {
+            StatusKind::Warning
+        }
+    } else if done.is_paused {
+        StatusKind::Info
+    } else {
+        StatusKind::Success
+    };
     let is_paused = done.is_paused;
     let show_recovery = done.recovery_key.is_some() && done.recovery_key_changed;
     let first_vault = done.first_vault_path.clone();
@@ -379,7 +415,7 @@ pub(crate) fn apply_lock_outcome<W: PopupSurface>(
     if let Some(vp) = first_vault {
         ctrl.set_unlock_targets(vec![vp]);
     }
-    set_banner(win, timer, &msg, is_err);
+    set_banner(win, timer, &msg, kind);
     LockUiOutcome {
         is_paused,
         show_recovery,
@@ -491,7 +527,12 @@ pub(crate) fn switch_to_unlock_state<W: PopupSurface>(
 ) -> bool {
     let targets = state.borrow().unlock_targets();
     if targets.is_empty() {
-        set_banner(win, timer, "No container path available to unlock.", true);
+        set_banner(
+            win,
+            timer,
+            "No container path available to unlock.",
+            StatusKind::Error,
+        );
         return false;
     }
     {
@@ -506,7 +547,7 @@ pub(crate) fn switch_to_unlock_state<W: PopupSurface>(
     win.set_multi_keys_generated(false);
     win.set_password_input("".into());
     win.set_view_mode("unlock".into());
-    set_banner(win, timer, "", false);
+    set_banner(win, timer, "", StatusKind::Info);
     true
 }
 
@@ -521,7 +562,7 @@ pub(crate) fn skip_unlock_item_state<W: PopupSurface>(
         return false;
     }
     win.set_password_input("".into());
-    set_banner(win, timer, "Skipped item.", false);
+    set_banner(win, timer, "Skipped item.", StatusKind::Info);
     true
 }
 
@@ -577,7 +618,12 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
     let t_copy = Rc::clone(&env.status_timer);
     win.on_copied_recovery_key(move || {
         if let Some(w) = w_copy.upgrade() {
-            set_banner(&w, &t_copy, "Recovery Key copied to clipboard.", false);
+            set_banner(
+                &w,
+                &t_copy,
+                "Recovery Key copied to clipboard.",
+                StatusKind::Success,
+            );
         }
     });
 
@@ -638,7 +684,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
         let job = match prepare_lock_job_from_ui(&w, &st_lock.borrow()) {
             Ok(j) => j,
             Err(e) => {
-                set_banner(&w, &t_lock, &e, true);
+                set_banner(&w, &t_lock, &e, StatusKind::Error);
                 return;
             }
         };
@@ -667,7 +713,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                         );
                         h_done(surface, st_done, timer_done, ui_res);
                     }
-                    Err(e) => set_banner(surface, timer_done, &e, true),
+                    Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
                 }
                 h_fin(surface, &st_done.borrow());
             },
@@ -699,7 +745,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                 let job = match st_un.borrow().prepare_resume_job(secret.as_str(), use_rec) {
                     Ok(j) => j,
                     Err(e) => {
-                        set_banner(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, StatusKind::Error);
                         return;
                     }
                 };
@@ -718,7 +764,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                                 surface.set_password_input("".into());
                                 h_done(surface, st_done, timer_done, done);
                             }
-                            Err(e) => set_banner(surface, timer_done, &e, true),
+                            Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
                         }
                         h_fin(surface, &st_done.borrow());
                     },
@@ -731,7 +777,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                 {
                     Ok(j) => j,
                     Err(e) => {
-                        set_banner(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, StatusKind::Error);
                         return;
                     }
                 };
@@ -750,7 +796,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                                 surface.set_password_input("".into());
                                 h_done(surface, st_done, timer_done, record_id, msg);
                             }
-                            Err(e) => set_banner(surface, timer_done, &e, true),
+                            Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
                         }
                         h_fin(surface, &st_done.borrow());
                     },
@@ -760,7 +806,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                 let auto_lock_secs = match read_auto_lock(&w) {
                     Ok(v) => v,
                     Err(e) => {
-                        set_banner(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, StatusKind::Error);
                         return;
                     }
                 };
@@ -771,7 +817,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                 ) {
                     Ok(j) => j,
                     Err(e) => {
-                        set_banner(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, StatusKind::Error);
                         return;
                     }
                 };
@@ -790,7 +836,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                                 surface.set_password_input("".into());
                                 h_done(surface, st_done, timer_done, batch);
                             }
-                            Err(e) => set_banner(surface, timer_done, &e, true),
+                            Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
                         }
                         h_fin(surface, &st_done.borrow());
                     },
@@ -820,7 +866,7 @@ pub(crate) fn spawn_surface_job<W, T, F, C>(
     win.set_is_paused(false);
     win.set_progress_value(0.0);
     win.set_progress_label(initial_label.into());
-    set_banner(win, &env.status_timer, "", false);
+    set_banner(win, &env.status_timer, "", StatusKind::Info);
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

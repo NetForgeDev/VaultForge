@@ -13,7 +13,7 @@ use crate::popup_common::{
     sync_popup_item_overrides, wire_popup_surface,
 };
 use crate::ui::{ActionWindow, MainWindow};
-use crate::ui_helpers::{UiContext, refresh_lists};
+use crate::ui_helpers::{StatusKind, UiContext, refresh_lists};
 
 pub(crate) fn open_lock(dash: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
     open_lock_with_unlock_targets(dash, ctx, paths, Vec::new());
@@ -151,7 +151,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 }
                 let _ = win.hide();
             } else {
-                set_banner(win, timer_done, &msg, false);
+                set_banner(win, timer_done, &msg, StatusKind::Info);
             }
         }),
         on_rollback_done: Rc::new(move |win, st_done, _timer, record_id, _msg| {
@@ -176,9 +176,14 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 let msg = format!(
                     "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
                 );
-                set_banner(win, timer_done, &msg, true);
+                set_banner(win, timer_done, &msg, StatusKind::Error);
             } else if !batch.other_errors.is_empty() {
-                set_banner(win, timer_done, &batch.other_errors.join(" | "), true);
+                set_banner(
+                    win,
+                    timer_done,
+                    &batch.other_errors.join(" | "),
+                    StatusKind::Error,
+                );
             } else {
                 let _ = win.hide();
             }

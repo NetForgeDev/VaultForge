@@ -20,6 +20,33 @@ use crate::updater;
 
 static STATUS_GEN: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatusKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl StatusKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+
+    pub(crate) fn default_duration_ms(self) -> u64 {
+        match self {
+            Self::Info | Self::Success => 5000,
+            Self::Warning => 7000,
+            Self::Error => 9000,
+        }
+    }
+}
+
 pub(crate) fn bump_status_gen() -> u64 {
     STATUS_GEN.fetch_add(1, Ordering::Relaxed) + 1
 }
@@ -267,20 +294,29 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
     window.set_records(ModelRc::from(Rc::new(VecModel::from(record_rows))));
 }
 
-pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
-    set_banner(window, timer, msg, is_error);
+pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, kind: StatusKind) {
+    set_banner(window, timer, msg, kind);
 }
 
-pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
+pub(crate) fn show_toast(window: &MainWindow, msg: &str, kind: StatusKind, auto_dismiss: bool) {
     let token = bump_status_gen();
-    let delay = Duration::from_secs(if is_error { 9 } else { 5 });
-    Timer::single_shot(delay, move || {
-        if STATUS_GEN.load(Ordering::Relaxed) == token
-            && let Some(w) = weak.upgrade()
-        {
-            w.set_status_text("".into());
-        }
-    });
+    window.set_status_text(msg.into());
+    window.set_status_kind(kind.as_str().into());
+    window.set_status_nonce(token as i32);
+    if !msg.is_empty() && auto_dismiss {
+        let delay_ms = kind.default_duration_ms();
+        window.set_status_duration_ms(delay_ms as i32);
+        let weak = window.as_weak();
+        Timer::single_shot(Duration::from_millis(delay_ms), move || {
+            if is_status_gen(token)
+                && let Some(w) = weak.upgrade()
+            {
+                w.set_status_text("".into());
+            }
+        });
+    } else {
+        window.set_status_duration_ms(0);
+    }
 }
 
 pub(crate) fn center_window(handle: &slint::Window, screen: Option<(u32, u32)>) {

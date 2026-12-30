@@ -3,46 +3,119 @@ import { Theme, VfButton, VfCard, VfIcon, VfIconButton } from "components.slint"
 
 export component StatusBanner inherits Rectangle {
     in property <string> status-text: "";
-    in property <bool> is-error: false;
+    in property <string> status-kind: "info";
+    in property <int> duration-ms: 0;
+    in property <int> status-nonce: 0;
+    in property <bool> floating: false;
     callback dismiss();
 
+    private property <bool> is-success: root.status-kind == "success";
+    private property <bool> is-warning: root.status-kind == "warning";
+    private property <bool> is-error: root.status-kind == "error";
+    private property <color> accent-color: root.is-error ? Theme.danger-border
+        : root.is-warning ? Theme.warning
+        : root.is-success ? Theme.success
+        : Theme.accent;
+    private property <color> chip-bg: root.is-error ? Theme.danger-bg
+        : root.is-warning ? Theme.badge-warn-bg
+        : root.is-success ? Theme.success-bg
+        : Theme.badge-info-bg;
+    private property <color> chip-fg: root.is-error ? Theme.danger-text
+        : root.is-warning ? Theme.warning-text
+        : root.is-success ? Theme.success-text
+        : Theme.badge-info-fg;
+    private property <string> icon-path: root.is-success ? Icons.check
+        : (root.is-error || root.is-warning) ? Icons.alert
+        : Icons.info;
+    private property <float> enter: 0.0;
+    private property <int> elapsed-ms: 0;
+
+    init => {
+        root.enter = 1.0;
+    }
+    changed status-nonce => {
+        root.elapsed-ms = 0;
+    }
+
+    countdown := Timer {
+        interval: 50ms;
+        running: root.duration-ms > 0 && root.elapsed-ms < root.duration-ms;
+        triggered => {
+            root.elapsed-ms += 50;
+        }
+    }
+
     height: banner-layout.preferred-height;
-    background: root.is-error ? Theme.danger-bg : Theme.success-bg;
-    border-color: root.is-error ? Theme.danger-border : Theme.success;
+    opacity: root.enter;
+    background: Theme.surface;
+    border-color: root.floating ? Theme.border-strong : Theme.border;
     border-width: 1px;
-    border-radius: 10px;
+    border-radius: 11px;
+    drop-shadow-blur: root.floating ? 20px : 0px;
+    drop-shadow-color: root.floating ? (Theme.is-light ? #0f172a28 : #000000a6) : transparent;
+    drop-shadow-offset-y: root.floating ? 8px : 0px;
+
+    animate enter { duration: 160ms; easing: ease-out; }
 
     banner-layout := HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 7px;
-        padding-top: 7px;
-        padding-bottom: 7px;
-        spacing: 9px;
+        padding-left: 10px;
+        padding-right: 8px;
+        padding-top: 9px;
+        padding-bottom: root.duration-ms > 0 ? 13px : 9px;
+        spacing: 10px;
 
-        VfIcon {
-            commands: root.is-error ? Icons.alert : Icons.check;
-            size: 14px;
-            icon-color: root.is-error ? Theme.danger-text : Theme.success-text;
-            weight: 1.9px;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            border-radius: 8px;
+            background: root.chip-bg;
             y: (parent.height - self.height) / 2;
+            VfIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                commands: root.icon-path;
+                size: 13.5px;
+                icon-color: root.chip-fg;
+                weight: 1.9px;
+            }
         }
         Text {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.status-text;
-            color: root.is-error ? Theme.danger-text : Theme.success-text;
+            color: Theme.text;
             font-size: 12px;
+            font-weight: 500;
             wrap: word-wrap;
             vertical-alignment: center;
         }
         VfIconButton {
-            size: 22px;
+            size: 24px;
             icon-size: 12px;
             icon-commands: Icons.close;
-            icon-color: root.is-error ? Theme.danger-text : Theme.success-text;
-            hover-color: root.is-error ? Theme.danger-text : Theme.success-text;
+            icon-color: Theme.subtle;
+            hover-color: Theme.text;
             y: (parent.height - self.height) / 2;
             clicked => { root.dismiss(); }
+        }
+    }
+
+    if root.duration-ms > 0: Rectangle {
+        x: 11px;
+        y: parent.height - 5px;
+        width: parent.width - 22px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.border;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: parent.height;
+            border-radius: 1px;
+            width: parent.width * max(0.0, 1.0 - (1.0 * root.elapsed-ms) / max(1, root.duration-ms));
+            background: root.accent-color;
+            animate width { duration: 50ms; easing: linear; }
         }
     }
 }

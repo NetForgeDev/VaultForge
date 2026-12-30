@@ -12,7 +12,7 @@ use crate::job_types::UnlockActionMode;
 use crate::popup_common::{PopupEnv, PopupHooks, wire_popup_surface};
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
-    UiContext, fit_popup_and_center, refresh_ui, resize_and_center, set_status,
+    StatusKind, UiContext, fit_popup_and_center, refresh_ui, resize_and_center, set_status,
 };
 
 static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
@@ -42,20 +42,25 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
         }),
         on_resume_done: Rc::new(|win, st_done, timer_done, done| {
             let msg = done.message.clone();
+            let kind = if done.is_paused {
+                StatusKind::Info
+            } else {
+                StatusKind::Success
+            };
             if !done.is_paused {
                 st_done.borrow_mut().commit_lock_outcome(done);
                 st_done.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
                 win.set_view_mode("dashboard".into());
                 resize_and_center(win, &st_done.borrow(), "dashboard");
             }
-            set_status(win, timer_done, &msg, false);
+            set_status(win, timer_done, &msg, kind);
         }),
         on_rollback_done: Rc::new(|win, st_done, timer_done, record_id, msg| {
             st_done.borrow_mut().commit_rollback_outcome(&record_id);
             st_done.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
             win.set_view_mode("dashboard".into());
             resize_and_center(win, &st_done.borrow(), "dashboard");
-            set_status(win, timer_done, &msg, false);
+            set_status(win, timer_done, &msg, StatusKind::Success);
         }),
         on_unlock_done: Rc::new(|win, st_done, timer_done, batch| {
             let ok_count = batch.unlocked.len();
@@ -74,12 +79,26 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                 let msg = format!(
                     "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
                 );
-                set_status(win, timer_done, &msg, true);
+                set_status(
+                    win,
+                    timer_done,
+                    &msg,
+                    if ok_count > 0 {
+                        StatusKind::Warning
+                    } else {
+                        StatusKind::Error
+                    },
+                );
             } else if !batch.other_errors.is_empty() {
-                set_status(win, timer_done, &batch.other_errors.join(" | "), true);
+                set_status(
+                    win,
+                    timer_done,
+                    &batch.other_errors.join(" | "),
+                    StatusKind::Error,
+                );
             } else {
                 let msg = single_msg.unwrap_or_else(|| format!("Unlocked {ok_count} item(s)."));
-                set_status(win, timer_done, &msg, false);
+                set_status(win, timer_done, &msg, StatusKind::Success);
                 if win.get_auto_close_after_action() {
                     let _ = win.hide();
                 } else if ok_count == 1
@@ -149,7 +168,7 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             } else {
                 w.set_view_mode("dashboard".into());
                 resize_and_center(&w, &st.borrow(), "dashboard");
-                set_status(&w, &timer, "", false);
+                set_status(&w, &timer, "", StatusKind::Info);
                 refresh_ui(&w, &st.borrow());
             }
         }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use slint::ComponentHandle;
 
 use crate::ui::MainWindow;
-use crate::ui_helpers::{UiContext, auto_clear_toast, bump_status_gen, set_status};
+use crate::ui_helpers::{StatusKind, UiContext, set_status, show_toast};
 use crate::updater;
 
 pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
@@ -15,7 +15,7 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
         if let Some(w) = weak.upgrade()
             && let Err(e) = st.borrow().open_url(url.as_str())
         {
-            set_status(&w, &timer, &e, true);
+            set_status(&w, &timer, &e, StatusKind::Error);
         }
     });
 
@@ -23,9 +23,12 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
     let pending_cb = Arc::clone(&ctx.pending_update);
     window.on_check_updates(move || {
         if let Some(w) = weak.upgrade() {
-            bump_status_gen();
-            w.set_is_error(false);
-            w.set_status_text("Checking GitHub Releases for updates...".into());
+            show_toast(
+                &w,
+                "Checking GitHub Releases for updates...",
+                StatusKind::Info,
+                false,
+            );
         }
         let weak_cb = weak.clone();
         let pending_inner = Arc::clone(&pending_cb);
@@ -41,26 +44,30 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
                             *slot = None;
                         }
                         w.set_available_update("".into());
-                        w.set_is_error(false);
-                        w.set_status_text(format!("You are up to date (v{ver}).").into());
-                        auto_clear_toast(weak_cb.clone(), false);
+                        show_toast(
+                            &w,
+                            &format!("You are up to date (v{ver})."),
+                            StatusKind::Success,
+                            true,
+                        );
                     }
                     Ok(updater::UpdateCheck::Available(info)) => {
                         let ver = info.version.clone();
                         if let Ok(mut slot) = pending_inner.lock() {
                             *slot = Some(info);
                         }
-                        bump_status_gen();
                         w.set_available_update(ver.as_str().into());
-                        w.set_is_error(false);
-                        w.set_status_text(
-                            format!("Update v{ver} is available. Click the header badge to download & verify.").into(),
+                        show_toast(
+                            &w,
+                            &format!(
+                                "Update v{ver} is available. Click the sidebar badge to download & verify."
+                            ),
+                            StatusKind::Info,
+                            false,
                         );
                     }
                     Err(err) => {
-                        w.set_is_error(true);
-                        w.set_status_text(err.into());
-                        auto_clear_toast(weak_cb.clone(), true);
+                        show_toast(&w, &err, StatusKind::Error, true);
                     }
                 }
             });
@@ -74,10 +81,11 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
             return;
         };
         if let Some(w) = weak.upgrade() {
-            bump_status_gen();
-            w.set_is_error(false);
-            w.set_status_text(
-                format!("Downloading & verifying v{} (SHA-256)...", info.version).into(),
+            show_toast(
+                &w,
+                &format!("Downloading & verifying v{} (SHA-256)...", info.version),
+                StatusKind::Info,
+                false,
             );
         }
         let weak_cb = weak.clone();
@@ -98,22 +106,30 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
                                 .and_then(|n| n.to_str())
                                 .is_some_and(|n| n.ends_with("-setup.exe"));
                         if is_win_setup && std::process::Command::new(&path).spawn().is_ok() {
-                            w.set_is_error(false);
-                            w.set_status_text("Verified! Launching installer...".into());
+                            show_toast(
+                                &w,
+                                "Verified! Launching installer...",
+                                StatusKind::Success,
+                                false,
+                            );
                             let _ = w.hide();
                         } else {
-                            w.set_is_error(false);
-                            w.set_status_text(
-                                format!("SHA-256 verified! Saved to {}", path.display()).into(),
+                            show_toast(
+                                &w,
+                                &format!("SHA-256 verified! Saved to {}", path.display()),
+                                StatusKind::Success,
+                                true,
                             );
-                            auto_clear_toast(weak_cb.clone(), false);
                             let _ = platform.reveal_in_file_manager(&path);
                         }
                     }
                     Err(err) => {
-                        w.set_is_error(true);
-                        w.set_status_text(format!("{err} Opening release page.").into());
-                        auto_clear_toast(weak_cb.clone(), true);
+                        show_toast(
+                            &w,
+                            &format!("{err} Opening release page."),
+                            StatusKind::Error,
+                            true,
+                        );
                         let _ = platform.open_url(&fallback_url);
                     }
                 }
