@@ -38,10 +38,7 @@ impl AppController {
         } else {
             Some(VaultStore::open_or_create(&paths.db_path, None).map_err(|e| e.to_string())?)
         };
-        let mut presets = PublicPresets::load(&paths.config_dir);
-        if let Some(s) = &store {
-            presets.sync_from_store(s, &paths.config_dir);
-        }
+        let presets = PublicPresets::load(&paths.config_dir);
 
         let mut ctrl = Self {
             platform,
@@ -54,23 +51,15 @@ impl AppController {
             presets,
             selected_record_ids: HashSet::new(),
         };
+        // Flush pending events before syncing presets so new records and RK hashes are preserved.
         ctrl.flush_pending_sync();
+        ctrl.sync_presets();
         ctrl.scan_interrupted_journals();
         Ok(ctrl)
     }
 
     pub fn needs_master_password(&self) -> bool {
         self.store.is_none()
-    }
-
-    pub fn unlock_master(&mut self, password: &str) -> Result<(), String> {
-        let store =
-            VaultStore::open_or_create(&self.db_path, Some(password)).map_err(|e| e.to_string())?;
-        self.store = Some(store);
-        self.sync_presets();
-        self.flush_pending_sync();
-        self.scan_interrupted_journals();
-        Ok(())
     }
 
     pub fn sync_presets(&mut self) {
@@ -241,5 +230,7 @@ pub(super) fn sync_record_recovery(
 }
 
 pub(super) fn save_store_locked(db_path: &Path, store: &VaultStore) -> vault_db::DbResult<()> {
-    with_state_lock(db_path, || store.save())
+    with_state_lock(db_path, || store.save()).map_err(|err| {
+        vault_db::DbError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, err))
+    })?
 }

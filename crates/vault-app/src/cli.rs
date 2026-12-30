@@ -50,10 +50,12 @@ where
         "--dashboard" => LaunchAction::Dashboard,
         other => {
             let path = PathBuf::from(other);
-            if path.exists() {
-                LaunchAction::Unlock { path }
-            } else {
+            if !path.exists() {
                 LaunchAction::Dashboard
+            } else if let Some(vault_target) = vault_core::resolve_vault_target(&path) {
+                LaunchAction::Unlock { path: vault_target }
+            } else {
+                LaunchAction::Context { paths: vec![path] }
             }
         }
     }

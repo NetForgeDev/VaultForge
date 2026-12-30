@@ -11,6 +11,7 @@ const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/NetForgeDev/VaultForge/releases/latest";
 const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+const MAX_CHECKSUMS_BYTES: u64 = 1024 * 1024;
 const USER_AGENT: &str = concat!("VaultForge/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +117,8 @@ pub fn download_and_verify(info: &ReleaseInfo, dest_dir: &Path) -> Result<PathBu
         .call()
         .map_err(|e| format!("Failed to download checksums: {e}"))?
         .body_mut()
+        .with_config()
+        .limit(MAX_CHECKSUMS_BYTES)
         .read_to_string()
         .map_err(|e| format!("Failed to read checksums: {e}"))?;
 
@@ -162,6 +165,8 @@ pub fn current_asset_name(version: &str) -> String {
 
 fn http_agent() -> Result<ureq::Agent, String> {
     let config = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(5)
         .timeout_global(Some(Duration::from_secs(15)))
         .build();
     Ok(config.into())
@@ -173,8 +178,27 @@ fn parse_version(raw: &str) -> Result<Version, String> {
 }
 
 fn ensure_https(url: &str) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("Refusing non-HTTPS update URL.".to_owned());
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| "Refusing non-HTTPS update URL.".to_owned())?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("Refusing update URL with embedded credentials.".to_owned());
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let trusted = matches!(
+        host.as_str(),
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    );
+    if !trusted {
+        return Err(format!("Refusing update URL from untrusted host: {host}"));
     }
     Ok(())
 }
@@ -216,6 +240,8 @@ mod tests {
         assert_eq!(parse_sha256sums(&sums, "missing.zip"), None);
         assert!(ensure_https("https://github.com/NetForgeDev/VaultForge").is_ok());
         assert!(ensure_https("http://example.com/file.zip").is_err());
+        assert!(ensure_https("https://evil.example.com/VaultForge.exe").is_err());
+        assert!(ensure_https("https://github.com@evil.example.com/a").is_err());
         Ok(())
     }
 }

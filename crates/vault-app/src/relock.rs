@@ -11,7 +11,8 @@ use vault_platform::{
 };
 use zeroize::Zeroizing;
 
-use crate::app_state::{LockJob, execute_lock_job};
+use crate::job_types::LockJob;
+use crate::jobs::execute_lock_job;
 use crate::pending_sync::{
     PendingRecordData, PendingSyncEvent, enqueue_event, load_encrypted_json, queue_dir,
     save_encrypted_json, with_state_lock, zeroizing_string,
@@ -46,6 +47,8 @@ pub struct RelockSpec {
     pub delete_protected: bool,
     #[serde(default)]
     pub reuse_recovery_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
 }
 
 pub fn relock_queue_path(db_path: &Path) -> PathBuf {
@@ -115,7 +118,8 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
         );
         save_queue(db_path, &entries);
         true
-    });
+    })
+    .unwrap_or(false);
     if saved {
         notify_agent_state(true);
     }
@@ -123,7 +127,7 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
 
 /// Stores an encrypted relock recipe for `Lock on Close` / `Lock All Now` without adding an idle timer.
 pub fn save_manual_relock(db_path: &Path, spec: &RelockSpec) {
-    with_state_lock(db_path, || {
+    let _ = with_state_lock(db_path, || {
         let mut specs = load_all_specs(db_path);
         specs.insert(spec.id.clone(), spec.clone());
         let _ = save_all_specs(db_path, &specs);
@@ -136,7 +140,7 @@ pub fn pending_relock_count(db_path: &Path) -> usize {
 
 pub fn cancel_relock(db_path: &Path, record_id: &str) {
     let _ = delete_relock_spec(record_id);
-    with_state_lock(db_path, || {
+    let _ = with_state_lock(db_path, || {
         let mut specs = load_all_specs(db_path);
         if specs.remove(record_id).is_some() {
             let _ = save_all_specs(db_path, &specs);
@@ -151,7 +155,7 @@ pub fn cancel_relock(db_path: &Path, record_id: &str) {
 }
 
 pub fn clear_all_relocks(db_path: &Path) {
-    with_state_lock(db_path, || {
+    let _ = with_state_lock(db_path, || {
         for entry in load_queue(db_path) {
             let _ = delete_relock_spec(&entry.id);
         }
@@ -221,7 +225,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         paths: vec![spec.restored_path.clone()],
         skipped_already_locked: 0,
         secret: spec.password.clone(),
-        profile_id: None,
+        profile_id: spec.profile_id.clone(),
         auto_lock_secs: Some(spec.timeout_secs),
         mode: spec.mode,
         create_recovery: spec.create_recovery,
@@ -291,7 +295,9 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
                 };
                 let _ = store.save();
                 saved_id
-            });
+            })
+            .ok()
+            .flatten();
             if let Some(id) = saved_id {
                 match new_rk {
                     Some(key) => {

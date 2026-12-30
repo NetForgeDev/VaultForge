@@ -158,6 +158,61 @@ impl PlatformAdapter for LinuxAdapter {
         }
         Ok(removed)
     }
+
+    fn available_disk_space(&self, path: &Path) -> Option<u64> {
+        let probe = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let output = Command::new("df").args(["-PB1"]).arg(probe).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_df_avail_bytes(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
+        let mut zenity = Command::new("zenity");
+        zenity.args(["--file-selection", "--title", title]);
+        if vault_only {
+            zenity.args(["--file-filter", "VaultForge Containers (*.vfg) | *.vfg"]);
+        }
+        if let Some(p) = run_picker(zenity) {
+            return Some(p);
+        }
+        let mut kdialog = Command::new("kdialog");
+        kdialog.args(["--title", title, "--getopenfilename", "."]);
+        if vault_only {
+            kdialog.arg("*.vfg | VaultForge Containers");
+        }
+        run_picker(kdialog)
+    }
+
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        let mut zenity = Command::new("zenity");
+        zenity.args(["--file-selection", "--directory", "--title", title]);
+        if let Some(p) = run_picker(zenity) {
+            return Some(p);
+        }
+        let mut kdialog = Command::new("kdialog");
+        kdialog.args(["--title", title, "--getexistingdirectory", "."]);
+        run_picker(kdialog)
+    }
+}
+
+fn run_picker(mut cmd: Command) -> Option<PathBuf> {
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+}
+
+fn parse_df_avail_bytes(stdout: &str) -> Option<u64> {
+    let line = stdout.lines().nth(1)?;
+    line.split_whitespace().nth(3)?.parse::<u64>().ok()
 }
 
 fn parse_gdbus_idle_ms(stdout: &str) -> Option<u64> {

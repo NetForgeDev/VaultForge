@@ -154,6 +154,10 @@ pub(super) fn apply_folder_sealed_lock(folder: &Path, locked: bool) -> PlatformR
 fn restore_desktop_ini(folder: &Path, desktop_ini: &Path, backup: &Path) {
     if desktop_ini.exists() {
         let _ = apply_hidden_flags(desktop_ini, false, false);
+        let _ = Command::new("icacls")
+            .args([&desktop_ini.display().to_string(), "/remove:g", "*S-1-1-0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
         let _ = std::fs::remove_file(desktop_ini);
     }
     if backup.exists() {

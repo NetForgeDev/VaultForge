@@ -20,6 +20,10 @@ pub const MAX_HEADER_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
 pub const DEFAULT_QUICK_HEADER_BYTES: u64 = 4 * 1024 * 1024;
 pub const WRAPPED_DEK_LEN: usize = 32 + 16;
+pub const MIN_KDF_M_COST_KIB: u32 = 1024;
+pub const MAX_KDF_M_COST_KIB: u32 = 1024 * 1024;
+pub const MAX_KDF_T_COST: u32 = 32;
+pub const MAX_KDF_P_COST: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockMode {
@@ -70,6 +74,22 @@ impl Default for KdfParams {
             t_cost: 3,
             p_cost: 1,
         }
+    }
+}
+
+impl KdfParams {
+    /// Rejects untrusted header/backup KDF costs that could cause OOM or CPU DoS.
+    pub fn validate(&self) -> VaultResult<()> {
+        if !(MIN_KDF_M_COST_KIB..=MAX_KDF_M_COST_KIB).contains(&self.m_cost_kib)
+            || !(1..=MAX_KDF_T_COST).contains(&self.t_cost)
+            || !(1..=MAX_KDF_P_COST).contains(&self.p_cost)
+        {
+            return Err(VaultError::Kdf(format!(
+                "out-of-range Argon2id params (m={} KiB, t={}, p={})",
+                self.m_cost_kib, self.t_cost, self.p_cost
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -186,6 +206,7 @@ pub fn read_header<R: Read>(reader: &mut R) -> VaultResult<(PublicHeader, Vec<u8
         .map_err(|_| VaultError::InvalidFormat)?;
     let header: PublicHeader =
         serde_json::from_slice(&json).map_err(|_| VaultError::InvalidFormat)?;
+    header.kdf.validate()?;
     if (header.mode == LockMode::FullStream && header.chunk_size == 0)
         || header.password_slot.wrapped_dek.len() != WRAPPED_DEK_LEN
     {

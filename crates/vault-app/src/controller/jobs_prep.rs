@@ -212,45 +212,38 @@ impl AppController {
     }
 
     pub fn commit_unlock_outcome(&mut self, outcome: &UnlockJobOutcome) {
+        struct RelockDefaults {
+            id: String,
+            mode: vault_core::LockMode,
+            hide_mode: HideMode,
+            obfuscate_name: bool,
+            create_recovery: bool,
+            delete_protected: bool,
+            reuse_recovery_key: bool,
+            profile_id: Option<String>,
+        }
+
         let mut relock_info = None;
         if let Some(store) = self.store.as_mut() {
             let found = store
                 .records()
                 .iter()
                 .find(|r| r.vault_path == outcome.vault_path)
-                .map(|r| {
-                    (
-                        r.id.clone(),
-                        r.lock_mode,
-                        r.hide_mode,
-                        r.obfuscate_name,
-                        r.create_recovery,
-                        r.delete_protected,
-                        r.reuse_recovery_key,
-                    )
+                .map(|r| RelockDefaults {
+                    id: r.id.clone(),
+                    mode: r.lock_mode,
+                    hide_mode: r.hide_mode,
+                    obfuscate_name: r.obfuscate_name,
+                    create_recovery: r.create_recovery,
+                    delete_protected: r.delete_protected,
+                    reuse_recovery_key: r.reuse_recovery_key,
+                    profile_id: r.profile_id.clone(),
                 });
-            if let Some((
-                id,
-                mode,
-                hide_mode,
-                obfuscate_name,
-                create_recovery,
-                delete_protected,
-                reuse_recovery_key,
-            )) = found
-            {
-                let _ = store.set_record_auto_lock(&id, outcome.auto_lock_secs);
-                let _ = store.set_record_state(&id, ItemState::Unlocked);
+            if let Some(info) = found {
+                let _ = store.set_record_auto_lock(&info.id, outcome.auto_lock_secs);
+                let _ = store.set_record_state(&info.id, ItemState::Unlocked);
                 let _ = save_store_locked(&self.db_path, store);
-                relock_info = Some((
-                    id,
-                    mode,
-                    hide_mode,
-                    obfuscate_name,
-                    create_recovery,
-                    delete_protected,
-                    reuse_recovery_key,
-                ));
+                relock_info = Some(info);
             } else if let Ok(id) = store.upsert_record(NewRecord {
                 display_name: outcome.display_name.clone(),
                 item_kind: outcome.item_kind,
@@ -268,15 +261,16 @@ impl AppController {
             }) {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = save_store_locked(&self.db_path, store);
-                relock_info = Some((
+                relock_info = Some(RelockDefaults {
                     id,
-                    outcome.lock_mode,
-                    HideMode::None,
-                    false,
-                    true,
-                    false,
-                    false,
-                ));
+                    mode: outcome.lock_mode,
+                    hide_mode: HideMode::None,
+                    obfuscate_name: false,
+                    create_recovery: true,
+                    delete_protected: false,
+                    reuse_recovery_key: false,
+                    profile_id: None,
+                });
             }
         } else {
             enqueue_event(
@@ -292,17 +286,19 @@ impl AppController {
             );
             if let Some(p) = self.presets.find_for_path(&outcome.vault_path) {
                 let id = p.record_id.clone().unwrap_or_else(|| {
-                    format!("preset-{:016x}", simple_path_hash(&outcome.restored_path))
+                    let h = crate::presets::hash_path(&outcome.restored_path);
+                    format!("preset-{}", h.get(..16).unwrap_or("0"))
                 });
-                relock_info = Some((
+                relock_info = Some(RelockDefaults {
                     id,
-                    p.mode,
-                    p.hide_mode,
-                    p.obfuscate_name,
-                    p.create_recovery,
-                    p.delete_protected,
-                    p.reuse_recovery_key,
-                ));
+                    mode: p.mode,
+                    hide_mode: p.hide_mode,
+                    obfuscate_name: p.obfuscate_name,
+                    create_recovery: p.create_recovery,
+                    delete_protected: p.delete_protected,
+                    reuse_recovery_key: p.reuse_recovery_key,
+                    profile_id: p.profile_id.clone(),
+                });
             }
         }
         self.presets.mark_unlocked(
@@ -320,41 +316,36 @@ impl AppController {
             }
             None => None,
         };
-        let (
-            id,
-            mode,
-            hide_mode,
-            obfuscate_name,
-            create_recovery,
-            delete_protected,
-            reuse_recovery_key,
-        ) = relock_info.unwrap_or_else(|| {
-            (
-                format!("ad-hoc-{:016x}", simple_path_hash(&outcome.restored_path)),
-                settings.default_lock_mode,
-                settings.default_hide_mode,
-                settings.obfuscate_vault_names,
-                settings.default_create_recovery_key,
-                settings.default_delete_protection,
-                settings.default_reuse_recovery_key,
-            )
+        let info = relock_info.unwrap_or_else(|| {
+            let h = crate::presets::hash_path(&outcome.restored_path);
+            RelockDefaults {
+                id: format!("ad-hoc-{}", h.get(..16).unwrap_or("0")),
+                mode: settings.default_lock_mode,
+                hide_mode: settings.default_hide_mode,
+                obfuscate_name: settings.obfuscate_vault_names,
+                create_recovery: settings.default_create_recovery_key,
+                delete_protected: settings.default_delete_protection,
+                reuse_recovery_key: settings.default_reuse_recovery_key,
+                profile_id: None,
+            }
         });
         if outcome.auto_lock_secs != Some(0)
             && let Some(pw) = &outcome.relock_password
         {
             let spec = RelockSpec {
-                id,
+                id: info.id,
                 restored_path: outcome.restored_path.clone(),
                 vault_path: outcome.vault_path.clone(),
-                mode,
-                hide_mode,
-                obfuscate_name,
-                create_recovery,
+                mode: info.mode,
+                hide_mode: info.hide_mode,
+                obfuscate_name: info.obfuscate_name,
+                create_recovery: info.create_recovery,
                 quick_header_bytes: settings.quick_header_mb.clamp(1, 64) * 1024 * 1024,
                 password: pw.clone(),
                 timeout_secs: effective_timeout.unwrap_or(0),
-                delete_protected,
-                reuse_recovery_key,
+                delete_protected: info.delete_protected,
+                reuse_recovery_key: info.reuse_recovery_key,
+                profile_id: info.profile_id,
             };
             if effective_timeout.is_some() {
                 schedule_relock(&self.db_path, &spec);
@@ -362,7 +353,7 @@ impl AppController {
                 save_manual_relock(&self.db_path, &spec);
             }
         } else {
-            cancel_relock(&self.db_path, &id);
+            cancel_relock(&self.db_path, &info.id);
         }
         self.sync_agent();
     }
@@ -401,6 +392,7 @@ impl AppController {
             resume_path,
             secret: Zeroizing::new(secret_text.to_owned()),
             use_recovery,
+            delete_protected: rec.delete_protected,
         })
     }
 
@@ -559,13 +551,4 @@ impl AppController {
             .unwrap_or_else(|| resume_sibling_path(&rec.original_path));
         Ok((rec, rp))
     }
-}
-
-fn simple_path_hash(path: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    path.to_string_lossy()
-        .to_ascii_lowercase()
-        .hash(&mut hasher);
-    hasher.finish()
 }

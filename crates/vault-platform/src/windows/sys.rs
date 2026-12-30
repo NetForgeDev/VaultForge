@@ -161,7 +161,7 @@ pub(super) fn pick_file_dialog(title: &str, vault_only: bool) -> Option<PathBuf>
     let filter = if vault_only {
         "VaultForge Containers (*.vfg)|*.vfg|All files (*.*)|*.*"
     } else {
-        "All files (*.*)|*.*"
+        "All files (*.*)|*.*|VaultForge Containers (*.vfg)|*.vfg"
     };
     let safe_title = title.replace('\'', "");
     // Use an invisible TopMost owner form so dialogs open reliably above the frameless Dashboard.
@@ -226,8 +226,8 @@ pub(super) fn remove_windows_recent_links(target: &Path) -> usize {
             continue;
         };
         let lower_bytes: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
-        let content_match = contains_subslice(&lower_bytes, full_ascii)
-            || contains_subslice(&lower_bytes, &full_utf16);
+        let content_match = contains_path_match(&lower_bytes, full_ascii, false)
+            || contains_path_match(&lower_bytes, &full_utf16, true);
         if content_match && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
@@ -235,6 +235,74 @@ pub(super) fn remove_windows_recent_links(target: &Path) -> usize {
     removed
 }
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+fn is_path_end_byte(b: u8) -> bool {
+    b == 0
+        || b < 0x20
+        || matches!(
+            b,
+            b'\\' | b'/' | b'"' | b'\'' | b':' | b'?' | b'*' | b'<' | b'>' | b'|'
+        )
+}
+
+fn contains_path_match(haystack: &[u8], needle: &[u8], is_utf16: bool) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    let end_limit = haystack.len() - needle.len();
+    for i in 0..=end_limit {
+        if &haystack[i..i + needle.len()] != needle {
+            continue;
+        }
+        let after = i + needle.len();
+        let ok = if after >= haystack.len() {
+            true
+        } else if is_utf16 {
+            after + 1 < haystack.len()
+                && haystack[after + 1] == 0
+                && is_path_end_byte(haystack[after])
+        } else {
+            is_path_end_byte(haystack[after])
+        };
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_path_match_respects_boundaries() {
+        let needle = b"c:\\docs\\report";
+        assert!(contains_path_match(b"c:\\docs\\report\0", needle, false));
+        assert!(contains_path_match(
+            b"c:\\docs\\report\\notes.docx\0",
+            needle,
+            false
+        ));
+        assert!(!contains_path_match(
+            b"c:\\docs\\report_2026.pdf\0",
+            needle,
+            false
+        ));
+        assert!(!contains_path_match(
+            b"c:\\docs\\report.txt\0",
+            needle,
+            false
+        ));
+
+        let needle_u16: Vec<u8> = "c:\\docs\\report"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let mut exact_u16 = needle_u16.clone();
+        exact_u16.extend_from_slice(&[0, 0]);
+        let mut sibling_u16 = needle_u16.clone();
+        sibling_u16.extend_from_slice(&[b'_', 0, b'2', 0, 0, 0]);
+        assert!(contains_path_match(&exact_u16, &needle_u16, true));
+        assert!(!contains_path_match(&sibling_u16, &needle_u16, true));
+    }
 }

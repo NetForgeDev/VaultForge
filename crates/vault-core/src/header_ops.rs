@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -199,4 +199,67 @@ pub(crate) fn read_footer_parts(
     let (header, _) = read_header(&mut cursor)?;
     let pos = cursor.position() as usize;
     Ok((header, footer_bytes[pos..].to_vec(), payload_len))
+}
+
+pub(crate) fn read_u32_le<R: Read>(reader: &mut R) -> VaultResult<u32> {
+    let mut b = [0u8; 4];
+    reader.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+pub(crate) fn read_u64_le<R: Read>(reader: &mut R) -> VaultResult<u64> {
+    let mut b = [0u8; 8];
+    reader.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+pub fn measure_path_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| measure_path_bytes(&e.path()))
+        .fold(0u64, u64::saturating_add)
+}
+
+pub fn unique_numbered_path(dest_dir: &Path, stem: &str, ext: Option<&str>) -> PathBuf {
+    let format_name = |suffix: Option<u32>| -> String {
+        match (suffix, ext) {
+            (None, Some(e)) => format!("{stem}.{e}"),
+            (None, None) => stem.to_owned(),
+            (Some(n), Some(e)) => format!("{stem} ({n}).{e}"),
+            (Some(n), None) => format!("{stem} ({n})"),
+        }
+    };
+    let base = dest_dir.join(format_name(None));
+    if !base.exists() {
+        return base;
+    }
+    for n in 1..10_000 {
+        let candidate = dest_dir.join(format_name(Some(n)));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base
+}
+
+pub(crate) fn unique_restored_path(dest_dir: &Path, name: &str) -> PathBuf {
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext = path.extension().and_then(|e| e.to_str());
+    unique_numbered_path(dest_dir, stem, ext)
 }

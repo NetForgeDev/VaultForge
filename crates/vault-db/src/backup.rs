@@ -76,6 +76,7 @@ pub fn import_backup_bytes(data: &[u8], password: &str) -> DbResult<DbPayload> {
         t_cost: read_u32_le(&data[cursor + 4..cursor + 8])?,
         p_cost: read_u32_le(&data[cursor + 8..cursor + 12])?,
     };
+    kdf.validate()?;
     cursor += 12;
 
     let ct_len = read_u32_le(&data[cursor..cursor + 4])? as usize;
@@ -260,6 +261,24 @@ mod tests {
             Err(DbError::MasterPasswordRequired)
         ));
         Ok(())
+    }
+
+    #[test]
+    fn backup_rejects_out_of_range_kdf() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&BACKUP_MAGIC);
+        raw.extend_from_slice(&BACKUP_VERSION.to_le_bytes());
+        raw.extend_from_slice(&[0u8; SALT_LEN]);
+        raw.extend_from_slice(&[0u8; NONCE_LEN]);
+        raw.extend_from_slice(&u32::MAX.to_le_bytes());
+        raw.extend_from_slice(&3u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.push(0xAA);
+        assert!(matches!(
+            import_backup_bytes(&raw, "pw"),
+            Err(DbError::Core(vault_core::VaultError::Kdf(_)))
+        ));
     }
 
     #[test]

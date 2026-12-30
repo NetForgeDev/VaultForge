@@ -110,6 +110,7 @@ impl VaultStore {
                     t_cost: read_u32(&mut reader)?,
                     p_cost: read_u32(&mut reader)?,
                 };
+                kdf.validate()?;
                 let len = read_u32(&mut reader)? as usize;
                 if len == 0 || len > MAX_DB_BYTES {
                     return Err(DbError::InvalidFormat);

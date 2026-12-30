@@ -6,7 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::{VaultError, VaultResult};
 use std::sync::atomic::Ordering;
 
-use crate::sealed::ProgressTracker;
+use crate::header_ops::{measure_path_bytes, read_u32_le, read_u64_le};
+use crate::progress::ProgressTracker;
 
 const ENTRY_END: u8 = 0;
 const ENTRY_DIR: u8 = 1;
@@ -41,7 +42,7 @@ pub fn pack_paths_with_root_name<W: Write>(
     if let Some(p) = progress {
         let estimated = roots
             .iter()
-            .map(|r| measure_bytes(r))
+            .map(|r| measure_path_bytes(r))
             .fold(0u64, u64::saturating_add);
         p.files_total.store(1, Ordering::Relaxed);
         p.bytes_total.store(estimated, Ordering::Relaxed);
@@ -126,7 +127,7 @@ pub(crate) fn unpack_archive_unique_with_progress<R: Read>(
                     if let Some(parent) = target.parent() {
                         fs::create_dir_all(parent)?;
                     }
-                    let len = read_u64(reader)?;
+                    let len = read_u64_le(reader)?;
                     let mut file = File::create(&target)?;
                     copy_exact_with_progress(reader, &mut file, len, &mut buf, progress)?;
                     file.sync_all()?;
@@ -256,28 +257,6 @@ fn write_file_entry<W: Write>(
     Ok(len)
 }
 
-fn measure_bytes(path: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if meta.file_type().is_symlink() {
-        return 0;
-    }
-    if meta.is_file() {
-        return meta.len();
-    }
-    if !meta.is_dir() {
-        return 0;
-    }
-    let Ok(entries) = fs::read_dir(path) else {
-        return 0;
-    };
-    entries
-        .filter_map(Result::ok)
-        .map(|e| measure_bytes(&e.path()))
-        .fold(0u64, u64::saturating_add)
-}
-
 fn copy_exact_with_progress<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -316,7 +295,7 @@ fn write_entry_header<W: Write>(writer: &mut W, kind: u8, rel: &str) -> VaultRes
 }
 
 fn read_safe_rel_path<R: Read>(reader: &mut R) -> VaultResult<PathBuf> {
-    let len = read_u32(reader)? as usize;
+    let len = read_u32_le(reader)? as usize;
     if len == 0 || len > MAX_PATH_BYTES {
         return Err(VaultError::InvalidFormat);
     }
@@ -340,16 +319,4 @@ fn read_safe_rel_path<R: Read>(reader: &mut R) -> VaultResult<PathBuf> {
         return Err(VaultError::InvalidFormat);
     }
     Ok(safe)
-}
-
-fn read_u32<R: Read>(reader: &mut R) -> VaultResult<u32> {
-    let mut b = [0u8; 4];
-    reader.read_exact(&mut b)?;
-    Ok(u32::from_le_bytes(b))
-}
-
-fn read_u64<R: Read>(reader: &mut R) -> VaultResult<u64> {
-    let mut b = [0u8; 8];
-    reader.read_exact(&mut b)?;
-    Ok(u64::from_le_bytes(b))
 }

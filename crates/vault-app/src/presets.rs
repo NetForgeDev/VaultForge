@@ -83,6 +83,7 @@ impl PublicPresets {
             })
             .collect();
         self.locked_hashes.clear();
+        let mut next_defaults = HashMap::new();
         for rec in store.records() {
             let orig_h = hash_path(&rec.original_path);
             let vault_h = hash_path(&rec.vault_path);
@@ -106,9 +107,10 @@ impl PublicPresets {
                 record_id: Some(rec.id.clone()),
                 last_shown_rk_hash,
             };
-            self.item_defaults_by_hash.insert(orig_h, preset.clone());
-            self.item_defaults_by_hash.insert(vault_h, preset);
+            next_defaults.insert(orig_h, preset.clone());
+            next_defaults.insert(vault_h, preset);
         }
+        self.item_defaults_by_hash = next_defaults;
         self.save(config_dir);
     }
 
@@ -149,7 +151,7 @@ pub fn presets_dir_from_db(db_path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn hash_path(path: &Path) -> String {
+pub(crate) fn hash_path(path: &Path) -> String {
     let norm = path.to_string_lossy().to_ascii_lowercase();
     vault_core::crypto::hex_encode(&Sha256::digest(norm.as_bytes()))
 }

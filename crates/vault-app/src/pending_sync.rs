@@ -96,7 +96,15 @@ pub enum PendingSyncEvent {
 
 /// Persists event payloads in an AES-256-GCM encrypted file keyed by the OS keyring
 /// so large paths never hit OS credential-store blob size limits.
-pub(crate) fn with_state_lock<R, F: FnOnce() -> R>(db_path: &Path, f: F) -> R {
+struct StateLockGuard(PathBuf);
+
+impl Drop for StateLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn with_state_lock<R, F: FnOnce() -> R>(db_path: &Path, f: F) -> Result<R, String> {
     let dir = queue_dir(db_path);
     let _ = fs::create_dir_all(&dir);
     let lock_path = dir.join(STATE_LOCK_FILE);
@@ -126,15 +134,18 @@ pub(crate) fn with_state_lock<R, F: FnOnce() -> R>(db_path: &Path, f: F) -> R {
             }
         }
     }
-    let result = f();
-    if acquired {
-        let _ = fs::remove_file(&lock_path);
+    if !acquired {
+        return Err(
+            "Timed out waiting for VaultForge state lock (.vaultforge.lock). Please retry."
+                .to_owned(),
+        );
     }
-    result
+    let _guard = StateLockGuard(lock_path);
+    Ok(f())
 }
 
 pub fn enqueue_event(db_path: &Path, event: &PendingSyncEvent) {
-    with_state_lock(db_path, || {
+    let _ = with_state_lock(db_path, || {
         let path = queue_dir(db_path).join(PENDING_SYNC_ENC_FILE);
         let mut events: Vec<PendingSyncEvent> =
             load_encrypted_json(&path, PENDING_AAD).unwrap_or_default();
@@ -173,6 +184,7 @@ pub fn drain_events(db_path: &Path) -> Vec<PendingSyncEvent> {
         }
         events
     })
+    .unwrap_or_default()
 }
 
 pub(crate) fn load_encrypted_json<T: DeserializeOwned>(path: &Path, aad: &[u8]) -> Option<T> {

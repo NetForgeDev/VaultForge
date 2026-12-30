@@ -1,8 +1,7 @@
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -14,60 +13,11 @@ use crate::format::{
     ItemKind, LockMode, MAGIC, PublicHeader, SecretMetadata, read_header, write_header,
 };
 use crate::header_ops::{HeaderBuildSpec, seal_public_header, unix_now_secs, unlock_header_dek};
+use crate::progress::ProgressTracker;
 
 pub const SEALED_STORAGE_DIR: &str = ".vaultforge-data";
 const DATA_SUBDIR: &str = "data";
 const TAG_LEN: usize = 16;
-
-#[derive(Debug, Default)]
-pub struct ProgressTracker {
-    pub files_done: AtomicU64,
-    pub files_total: AtomicU64,
-    pub bytes_done: AtomicU64,
-    pub bytes_total: AtomicU64,
-    pub cancelled: AtomicBool,
-    pub paused: AtomicBool,
-    pub save_requested: AtomicBool,
-}
-
-impl ProgressTracker {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
-    }
-
-    pub fn is_save_requested(&self) -> bool {
-        self.save_requested.load(Ordering::Relaxed)
-    }
-
-    pub fn request_save_pause(&self) {
-        self.save_requested.store(true, Ordering::Relaxed);
-        self.paused.store(false, Ordering::Relaxed);
-    }
-
-    /// Blocks cleanly while paused and returns `true` if cancelled.
-    pub fn wait_while_paused(&self) -> bool {
-        while self.is_paused() && !self.is_cancelled() && !self.is_save_requested() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        self.is_cancelled()
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SealedFileEntry {
@@ -88,6 +38,8 @@ pub(crate) struct SealedManifest {
     pub(crate) in_place: bool,
     #[serde(default)]
     pub(crate) drive_subdirs: Vec<String>,
+    #[serde(default)]
+    pub(crate) drive_files: Vec<String>,
 }
 
 pub struct SealedLockOutput {
@@ -130,6 +82,18 @@ impl UnlockedStub {
         let root = crate::shield::drive_root_from_stub(&self.vault_path);
         self.manifest
             .drive_subdirs
+            .iter()
+            .filter_map(|name| validate_rel_path(name).ok().map(|rel| root.join(rel)))
+            .collect()
+    }
+
+    pub fn in_place_drive_files(&self) -> Vec<PathBuf> {
+        if !self.manifest.in_place || !self.manifest.drive_root {
+            return Vec::new();
+        }
+        let root = crate::shield::drive_root_from_stub(&self.vault_path);
+        self.manifest
+            .drive_files
             .iter()
             .filter_map(|name| validate_rel_path(name).ok().map(|rel| root.join(rel)))
             .collect()
@@ -223,6 +187,7 @@ pub fn lock_sealed_path(
         drive_root: false,
         in_place: false,
         drive_subdirs: Vec::new(),
+        drive_files: Vec::new(),
     };
 
     let write_res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -511,6 +476,7 @@ fn lock_drive_contents(
         drive_root: true,
         in_place: false,
         drive_subdirs: Vec::new(),
+        drive_files: Vec::new(),
     };
 
     let write_res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -738,11 +704,16 @@ fn collect_files(root: &Path) -> VaultResult<Vec<(String, u64)>> {
         out.push((String::new(), meta.len()));
         return Ok(out);
     }
-    walk_dir(root, "", &mut out)?;
+    walk_dir_files(root, "", false, &mut out)?;
     Ok(out)
 }
 
-fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResult<()> {
+pub(crate) fn walk_dir_files(
+    dir: &Path,
+    prefix: &str,
+    skip_nested_vaults: bool,
+    out: &mut Vec<(String, u64)>,
+) -> VaultResult<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -766,9 +737,17 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResu
             format!("{prefix}/{name}")
         };
         if meta.is_dir() {
-            walk_dir(&path, &rel, out)?;
+            walk_dir_files(&path, &rel, skip_nested_vaults, out)?;
         } else if meta.is_file() {
-            out.push((rel, meta.len()));
+            let skip = skip_nested_vaults
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(crate::format::VAULT_EXTENSION))
+                && crate::engine::is_vault_file(&path);
+            if !skip {
+                out.push((rel, meta.len()));
+            }
         }
     }
     Ok(())

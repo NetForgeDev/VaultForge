@@ -152,7 +152,9 @@ impl AppController {
         save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
 
         if prev_auto_lock != update.auto_lock {
-            if let Ok(exe) = std::env::current_exe() {
+            if !vault_platform::adapter::is_portable_mode()
+                && let Ok(exe) = std::env::current_exe()
+            {
                 let _ = self.platform.set_autostart_agent(&exe, update.auto_lock);
             }
             self.sync_agent();

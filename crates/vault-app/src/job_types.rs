@@ -111,6 +111,7 @@ pub struct RollbackJob {
     pub resume_path: PathBuf,
     pub secret: Zeroizing<String>,
     pub use_recovery: bool,
+    pub delete_protected: bool,
 }
 
 pub struct SettingsUpdate<'a> {

@@ -1,7 +1,6 @@
 #![cfg_attr(all(not(test), target_os = "windows"), windows_subsystem = "windows")]
 
 mod action_popup;
-mod app_state;
 mod callbacks;
 mod cli;
 mod controller;
@@ -20,9 +19,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app_state::AppController;
 use callbacks::wire_callbacks;
 use cli::{LaunchAction, parse_args};
+use controller::AppController;
 use slint::{ComponentHandle, Timer, TimerMode};
 use ui::{MainWindow, MasterDialog};
 use ui_helpers::{UiContext, center_window, refresh_lists, refresh_ui, resize_and_center};

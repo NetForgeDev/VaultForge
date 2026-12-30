@@ -6,7 +6,8 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, PhysicalSize, SharedString, Timer, TimerMode};
 use vault_core::ProgressTracker;
 
-use crate::app_state::{AppController, LockJob, LockRequest, UnlockActionMode};
+use crate::controller::AppController;
+use crate::job_types::{LockJob, LockJobOutcome, LockRequest, UnlockActionMode};
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{
     auto_lock_choice_to_ui, bump_status_gen, compute_target_summary, format_profile_names,
@@ -40,6 +41,7 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn set_selected_profile_index(&self, v: i32);
     fn get_password_input(&self) -> SharedString;
     fn set_password_input(&self, v: SharedString);
+    fn set_password_strength(&self, v: i32);
     fn get_lock_mode_index(&self) -> i32;
     fn set_lock_mode_index(&self, v: i32);
     fn get_hide_mode_index(&self) -> i32;
@@ -123,6 +125,9 @@ macro_rules! impl_popup_surface {
             }
             fn set_password_input(&self, v: SharedString) {
                 self.set_password_input(v);
+            }
+            fn set_password_strength(&self, v: i32) {
+                self.set_password_strength(v);
             }
             fn get_lock_mode_index(&self) -> i32 {
                 self.get_lock_mode_index()
@@ -288,6 +293,40 @@ pub(crate) fn prepare_lock_job_from_ui<W: PopupSurface>(
         reuse_recovery_key: win.get_reuse_recovery_key(),
     };
     ctrl.prepare_lock_job(&req)
+}
+
+pub(crate) struct LockUiOutcome {
+    pub is_paused: bool,
+    pub show_recovery: bool,
+}
+
+pub(crate) fn apply_lock_outcome<W: PopupSurface>(
+    win: &W,
+    ctrl: &mut AppController,
+    timer: &Timer,
+    done: LockJobOutcome,
+) -> LockUiOutcome {
+    win.set_password_input("".into());
+    win.set_password_strength(0);
+    let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
+    if let Some(key) = &done.recovery_key {
+        win.set_recovery_key_output(key.as_str().into());
+        win.set_multi_keys_generated(multi_keys);
+    }
+    let msg = done.message.clone();
+    let is_err = !done.failed_notes.is_empty();
+    let is_paused = done.is_paused;
+    let show_recovery = done.recovery_key.is_some() && done.recovery_key_changed;
+    let first_vault = done.first_vault_path.clone();
+    ctrl.commit_lock_outcome(done);
+    if let Some(vp) = first_vault {
+        ctrl.set_unlock_targets(vec![vp]);
+    }
+    set_banner(win, timer, &msg, is_err);
+    LockUiOutcome {
+        is_paused,
+        show_recovery,
+    }
 }
 
 pub(crate) fn sync_popup_common<W: PopupSurface>(

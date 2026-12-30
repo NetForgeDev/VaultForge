@@ -1,9 +1,11 @@
 use std::rc::Rc;
+use std::time::Duration;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::action_popup;
-use crate::app_state::{AppController, SettingsUpdate, UnlockActionMode};
+use crate::controller::AppController;
+use crate::job_types::{SettingsUpdate, UnlockActionMode};
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
     UiContext, auto_clear_toast, bump_status_gen, hide_mode_from_index, lock_mode_from_index,
@@ -181,23 +183,6 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     });
 
     let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
-    window.on_unlock_master(move |pw| {
-        if let Some(w) = weak.upgrade() {
-            match st.borrow_mut().unlock_master(pw.as_str()) {
-                Ok(()) => {
-                    w.set_master_password_input("".into());
-                    w.set_view_mode("dashboard".into());
-                    refresh_ui(&w, &st.borrow());
-                    set_status(&w, &timer, "Dashboard unlocked.", false);
-                }
-                Err(e) => set_status(&w, &timer, &e, true),
-            }
-        }
-    });
-
-    let weak = window.as_weak();
     let ctx_ur = ctx.clone();
     window.on_unlock_record(move |id| {
         if let Some(w) = weak.upgrade() {
@@ -255,18 +240,6 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
             && let Err(e) = st.borrow().reveal_record(id.as_str())
         {
             set_status(&w, &timer, &e, true);
-        }
-    });
-
-    let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
-    window.on_remove_record(move |id| {
-        if let Some(w) = weak.upgrade() {
-            if let Err(e) = st.borrow_mut().remove_record(id.as_str()) {
-                set_status(&w, &timer, &e, true);
-            }
-            refresh_ui(&w, &st.borrow());
         }
     });
 
@@ -332,46 +305,45 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let st = Rc::clone(&ctx.state);
     let timer = Rc::clone(&ctx.status_timer);
-    window.on_remove_profile(move |id| {
-        if let Some(w) = weak.upgrade() {
-            if let Err(e) = st.borrow_mut().remove_profile(id.as_str()) {
-                set_status(&w, &timer, &e, true);
-            }
-            refresh_ui(&w, &st.borrow());
-        }
-    });
-
-    let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
+    let save_timer = Rc::new(Timer::default());
     window.on_save_settings(move || {
-        if let Some(w) = weak.upgrade() {
-            let timeout_text = w.get_default_timeout_text();
-            let quick_mb_text = w.get_quick_header_mb_text();
-            let update = SettingsUpdate {
-                auto_lock: w.get_auto_lock_enabled(),
-                timeout_text: timeout_text.as_str(),
-                default_lock_mode: lock_mode_from_index(w.get_default_lock_mode_index()),
-                hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
-                obfuscate_names: w.get_obfuscate_names(),
-                quick_header_mb_text: quick_mb_text.as_str(),
-                check_updates: w.get_check_updates_startup(),
-                auto_close: w.get_auto_close_after_action(),
-                delete_protection: w.get_default_delete_protection(),
-                create_recovery: w.get_default_create_recovery(),
-                clear_recent_on_lock: w.get_clear_recent_on_lock(),
-                lock_on_close: w.get_lock_on_close(),
-                theme_index: w.get_theme_index().clamp(0, 7) as u8,
-                default_reuse_recovery_key: w.get_default_reuse_recovery(),
-            };
-            // Auto-save runs on every edit/toggle; ignore incomplete numeric text while typing.
-            if let Err(e) = st.borrow_mut().save_settings(&update)
-                && !timeout_text.trim().is_empty()
-                && !quick_mb_text.trim().is_empty()
-            {
-                set_status(&w, &timer, &e, true);
-            }
-        }
+        // Debounce rapid keystrokes so DB encryption/fsync runs once after editing pauses.
+        let w_inner = weak.clone();
+        let st_inner = Rc::clone(&st);
+        let t_inner = Rc::clone(&timer);
+        save_timer.stop();
+        save_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(250),
+            move || {
+                if let Some(w) = w_inner.upgrade() {
+                    let timeout_text = w.get_default_timeout_text();
+                    let quick_mb_text = w.get_quick_header_mb_text();
+                    let update = SettingsUpdate {
+                        auto_lock: w.get_auto_lock_enabled(),
+                        timeout_text: timeout_text.as_str(),
+                        default_lock_mode: lock_mode_from_index(w.get_default_lock_mode_index()),
+                        hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
+                        obfuscate_names: w.get_obfuscate_names(),
+                        quick_header_mb_text: quick_mb_text.as_str(),
+                        check_updates: w.get_check_updates_startup(),
+                        auto_close: w.get_auto_close_after_action(),
+                        delete_protection: w.get_default_delete_protection(),
+                        create_recovery: w.get_default_create_recovery(),
+                        clear_recent_on_lock: w.get_clear_recent_on_lock(),
+                        lock_on_close: w.get_lock_on_close(),
+                        theme_index: w.get_theme_index().clamp(0, 7) as u8,
+                        default_reuse_recovery_key: w.get_default_reuse_recovery(),
+                    };
+                    if let Err(e) = st_inner.borrow_mut().save_settings(&update)
+                        && !timeout_text.trim().is_empty()
+                        && !quick_mb_text.trim().is_empty()
+                    {
+                        set_status(&w, &t_inner, &e, true);
+                    }
+                }
+            },
+        );
     });
 
     let weak = window.as_weak();
@@ -384,19 +356,6 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
                     w.set_master_password_input("".into());
                     set_status(&w, &timer, "Master Password enabled.", false);
                 }
-                Err(e) => set_status(&w, &timer, &e, true),
-            }
-            refresh_ui(&w, &st.borrow());
-        }
-    });
-
-    let weak = window.as_weak();
-    let st = Rc::clone(&ctx.state);
-    let timer = Rc::clone(&ctx.status_timer);
-    window.on_disable_master_password(move || {
-        if let Some(w) = weak.upgrade() {
-            match st.borrow_mut().disable_master_password() {
-                Ok(()) => set_status(&w, &timer, "Master Password disabled.", false),
                 Err(e) => set_status(&w, &timer, &e, true),
             }
             refresh_ui(&w, &st.borrow());

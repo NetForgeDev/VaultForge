@@ -107,4 +107,78 @@ impl PlatformAdapter for MacosAdapter {
         }
         Ok(())
     }
+
+    fn set_hidden_flags(&self, path: &Path, hidden: bool, _system: bool) -> PlatformResult<()> {
+        let flag = if hidden { "hidden" } else { "nohidden" };
+        let status = Command::new("chflags").args([flag]).arg(path).status()?;
+        if !status.success() {
+            return Err(PlatformError::Os(format!(
+                "chflags {flag} failed with status {status}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn get_hidden_flags(&self, path: &Path) -> Option<(bool, bool)> {
+        let output = Command::new("stat")
+            .args(["-f", "%Sf"])
+            .arg(path)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let flags = String::from_utf8_lossy(&output.stdout);
+        Some((flags.split(',').any(|f| f.trim() == "hidden"), false))
+    }
+
+    fn available_disk_space(&self, path: &Path) -> Option<u64> {
+        let probe = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let output = Command::new("df").args(["-Pk"]).arg(probe).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .nth(1)?
+            .to_owned();
+        let avail_kib = line.split_whitespace().nth(3)?.parse::<u64>().ok()?;
+        Some(avail_kib.saturating_mul(1024))
+    }
+
+    fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
+        let safe_title = sanitize_applescript_str(title);
+        let filter = if vault_only { " of type {\"vfg\"}" } else { "" };
+        let script = format!("POSIX path of (choose file with prompt \"{safe_title}\"{filter})");
+        run_osascript(&script)
+    }
+
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        let safe_title = sanitize_applescript_str(title);
+        let script = format!("POSIX path of (choose folder with prompt \"{safe_title}\")");
+        run_osascript(&script)
+    }
+}
+
+fn sanitize_applescript_str(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .collect()
+}
+
+fn run_osascript(script: &str) -> Option<PathBuf> {
+    let output = Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path_str = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
 }

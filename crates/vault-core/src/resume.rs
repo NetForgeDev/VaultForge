@@ -9,8 +9,9 @@ use crate::crypto::{KEY_LEN, decrypt_bytes, derive_chunk_nonce, encrypt_bytes};
 use crate::engine::{LockResult, UnlockSecret};
 use crate::error::{RedactedSecret, VaultError, VaultResult};
 use crate::format::{FULL_FOOTER_MAGIC, PublicHeader, read_header, write_header};
+use crate::header_ops::{read_u32_le, read_u64_le};
 use crate::inplace_full::{TAG_LEN, chunk_aad, rollback_encrypted, unlock_dek};
-use crate::sealed::ProgressTracker;
+use crate::progress::ProgressTracker;
 
 pub const RESUME_MAGIC: [u8; 8] = *b"VFGRES1\0";
 pub const RESUME_EXTENSION: &str = "vfg-resume";
@@ -214,16 +215,17 @@ fn encrypt_chunk_range(
     recovery_key: Option<&RedactedSecret>,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<()> {
+    let make_paused = |idx: u32| VaultError::Paused {
+        resume_path: resume_path.to_path_buf(),
+        completed_chunks: idx,
+        total_chunks: num_chunks,
+        recovery_key: recovery_key.cloned(),
+    };
     let mut buf = vec![0u8; chunk_size];
     for idx in start_chunk..num_chunks {
         if progress.is_some_and(ProgressTracker::is_save_requested) {
             journal.file.sync_all()?;
-            return Err(VaultError::Paused {
-                resume_path: resume_path.to_path_buf(),
-                completed_chunks: idx,
-                total_chunks: num_chunks,
-                recovery_key: recovery_key.cloned(),
-            });
+            return Err(make_paused(idx));
         }
         if progress.is_some_and(ProgressTracker::wait_while_paused) {
             let tags = journal.read_tags(idx)?;
@@ -239,12 +241,7 @@ fn encrypt_chunk_range(
         }
         if progress.is_some_and(ProgressTracker::is_save_requested) {
             journal.file.sync_all()?;
-            return Err(VaultError::Paused {
-                resume_path: resume_path.to_path_buf(),
-                completed_chunks: idx,
-                total_chunks: num_chunks,
-                recovery_key: recovery_key.cloned(),
-            });
+            return Err(make_paused(idx));
         }
 
         let offset = (idx as u64) * (chunk_size as u64);
@@ -521,6 +518,8 @@ fn read_resume_state(resume_path: &Path) -> VaultResult<(ParsedResumeState, Vec<
         return Err(VaultError::InvalidFormat);
     }
 
+    let read_u32 = |f: &mut File| read_u32_le(f).map_err(|_| VaultError::InvalidFormat);
+    let read_u64 = |f: &mut File| read_u64_le(f).map_err(|_| VaultError::InvalidFormat);
     let payload_size = read_u64(&mut file)?;
     let chunk_size = read_u32(&mut file)?;
     let num_chunks = read_u32(&mut file)?;
@@ -575,20 +574,6 @@ fn read_resume_state(resume_path: &Path) -> VaultResult<(ParsedResumeState, Vec<
         },
         hdr_bytes,
     ))
-}
-
-fn read_u32<R: Read>(r: &mut R) -> VaultResult<u32> {
-    let mut b = [0u8; 4];
-    r.read_exact(&mut b)
-        .map_err(|_| VaultError::InvalidFormat)?;
-    Ok(u32::from_le_bytes(b))
-}
-
-fn read_u64<R: Read>(r: &mut R) -> VaultResult<u64> {
-    let mut b = [0u8; 8];
-    r.read_exact(&mut b)
-        .map_err(|_| VaultError::InvalidFormat)?;
-    Ok(u64::from_le_bytes(b))
 }
 
 #[cfg(test)]

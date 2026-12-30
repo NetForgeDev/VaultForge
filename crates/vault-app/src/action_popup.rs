@@ -6,15 +6,16 @@ use std::time::Duration;
 use slint::{ComponentHandle, Timer};
 use vault_core::ProgressTracker;
 
-use crate::app_state::{
-    AppController, UnlockActionMode, execute_lock_job, execute_resume_job, execute_rollback_job,
-    execute_unlock_batch,
+use crate::controller::AppController;
+use crate::job_types::UnlockActionMode;
+use crate::jobs::{
+    execute_lock_job, execute_resume_job, execute_rollback_job, execute_unlock_batch,
 };
 use crate::popup_common::{
-    PopupEnv, cancel_active_job, estimate_password_strength, fit_and_center_popup,
-    prepare_lock_job_from_ui, read_auto_lock, request_active_save_pause, set_banner,
-    skip_unlock_item_state, spawn_surface_job, switch_to_unlock_state, sync_popup_common,
-    sync_popup_item_overrides, toggle_active_pause,
+    PopupEnv, apply_lock_outcome, cancel_active_job, estimate_password_strength,
+    fit_and_center_popup, prepare_lock_job_from_ui, read_auto_lock, request_active_save_pause,
+    set_banner, skip_unlock_item_state, spawn_surface_job, switch_to_unlock_state,
+    sync_popup_common, sync_popup_item_overrides, toggle_active_pause,
 };
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{UiContext, bump_status_gen, refresh_lists};
@@ -227,28 +228,13 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
             move |win, st_done, timer_done, outcome| {
                 match outcome {
                     Ok(done) => {
-                        win.set_password_input("".into());
-                        win.set_password_strength(0);
-                        let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
-                        if let Some(key) = &done.recovery_key {
-                            win.set_recovery_key_output(key.as_str().into());
-                            win.set_multi_keys_generated(multi_keys);
-                        }
-                        let msg = done.message.clone();
-                        let is_err = !done.failed_notes.is_empty();
-                        let show_recovery =
-                            done.recovery_key.is_some() && done.recovery_key_changed;
-                        let first_vault = done.first_vault_path.clone();
-                        st_done.borrow_mut().commit_lock_outcome(done);
-                        if let Some(vp) = first_vault {
-                            st_done.borrow_mut().set_unlock_targets(vec![vp]);
-                        }
+                        let ui_res =
+                            apply_lock_outcome(win, &mut st_done.borrow_mut(), timer_done, done);
                         if let Some(d) = d_cb.upgrade() {
                             refresh_lists(&d, &st_done.borrow());
                         }
-                        set_banner(win, timer_done, &msg, is_err);
                         // Stay open on first lock or when the recovery key changed (even on Pause).
-                        if !show_recovery && win.get_auto_close_after_action() {
+                        if !ui_res.show_recovery && win.get_auto_close_after_action() {
                             let _ = win.hide();
                         }
                     }

@@ -11,7 +11,8 @@ use slint::{
 use vault_core::{LockMode, ProgressTracker};
 use vault_db::{HideMode, ItemState};
 
-use crate::app_state::{AppController, UnlockActionMode};
+use crate::controller::AppController;
+use crate::job_types::UnlockActionMode;
 use crate::popup_common::{
     PopupEnv, fit_and_center_popup, set_banner, spawn_surface_job, sync_popup_common,
     sync_popup_item_overrides,

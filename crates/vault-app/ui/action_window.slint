@@ -31,11 +31,11 @@ export component ActionWindow inherits Window {
     in-out property <int> password-strength: 0;
     init => {
         Theme.theme-index = root.theme-index;
-        Palette.color-scheme = (root.theme-index == 3 || root.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = Theme.is-light ? ColorScheme.light : ColorScheme.dark;
     }
     changed theme-index => {
         Theme.theme-index = self.theme-index;
-        Palette.color-scheme = (self.theme-index == 3 || self.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = Theme.is-light ? ColorScheme.light : ColorScheme.dark;
     }
 
     in-out property <string> target-summary: "";

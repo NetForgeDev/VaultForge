@@ -16,7 +16,7 @@ use crate::header_ops::{
     HeaderBuildSpec, decrypt_header_meta, sanitize_file_name, seal_public_header, unix_now_secs,
     unlock_header_dek,
 };
-use crate::sealed::ProgressTracker;
+use crate::progress::ProgressTracker;
 
 pub(crate) const TAG_LEN: usize = 16;
 

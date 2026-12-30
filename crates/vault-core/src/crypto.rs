@@ -29,6 +29,7 @@ pub fn derive_kek(
     salt: &[u8; SALT_LEN],
     params: &KdfParams,
 ) -> VaultResult<Zeroizing<[u8; KEY_LEN]>> {
+    params.validate()?;
     let argon_params = Params::new(
         params.m_cost_kib,
         params.t_cost,
@@ -319,5 +320,45 @@ mod tests {
         assert_eq!(legacy_parsed.len(), LEGACY_RECOVERY_KEY_BYTES);
         assert!(parse_recovery_key("1234").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn kdf_params_validation_rejects_dos_values() {
+        assert!(KdfParams::default().validate().is_ok());
+        assert!(fast_kdf().validate().is_ok());
+        for bad in [
+            KdfParams {
+                m_cost_kib: 128,
+                t_cost: 1,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost_kib: u32::MAX,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost_kib: 1024,
+                t_cost: 0,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost_kib: 1024,
+                t_cost: 100,
+                p_cost: 1,
+            },
+            KdfParams {
+                m_cost_kib: 1024,
+                t_cost: 1,
+                p_cost: 0,
+            },
+            KdfParams {
+                m_cost_kib: 1024,
+                t_cost: 1,
+                p_cost: 64,
+            },
+        ] {
+            assert!(bad.validate().is_err());
+        }
     }
 }

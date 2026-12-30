@@ -16,10 +16,11 @@ use crate::header_ops::{
     HeaderBuildSpec, decrypt_header_meta, sanitize_file_name, seal_public_header, unix_now_secs,
     unlock_header_dek,
 };
+use crate::progress::ProgressTracker;
 use crate::sealed::{
-    ProgressTracker, SealedFileEntry, SealedManifest, UnlockedStub, is_os_drive,
-    is_reserved_drive_entry, open_sealed_stub, random_id, rollback_headers, seal_file_header,
-    unseal_manifest_entries, write_stub_file,
+    SealedFileEntry, SealedManifest, UnlockedStub, is_os_drive, is_reserved_drive_entry,
+    open_sealed_stub, random_id, rollback_headers, seal_file_header, unseal_manifest_entries,
+    walk_dir_files, write_stub_file,
 };
 
 pub fn is_shield_footer(path: &Path) -> bool {
@@ -197,6 +198,7 @@ pub fn lock_folder_in_place(
         drive_root: false,
         in_place: true,
         drive_subdirs: Vec::new(),
+        drive_files: Vec::new(),
     };
 
     let res = write_stub_file(&meta_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -261,7 +263,7 @@ pub fn lock_drive_in_place(
     vault_path: &Path,
     opts: &LockOptions<'_>,
     progress: Option<&ProgressTracker>,
-) -> VaultResult<(LockResult, Vec<PathBuf>)> {
+) -> VaultResult<(LockResult, Vec<PathBuf>, Vec<PathBuf>)> {
     if is_os_drive(drive_root) {
         return Err(VaultError::InvalidPath(
             "refusing to lock the operating system drive".to_owned(),
@@ -275,7 +277,7 @@ fn lock_drive_in_place_inner(
     vault_path: &Path,
     opts: &LockOptions<'_>,
     progress: Option<&ProgressTracker>,
-) -> VaultResult<(LockResult, Vec<PathBuf>)> {
+) -> VaultResult<(LockResult, Vec<PathBuf>, Vec<PathBuf>)> {
     if !matches!(opts.mode, LockMode::QuickHeader | LockMode::ShieldAcl) {
         return Err(VaultError::InvalidFormat);
     }
@@ -287,6 +289,8 @@ fn lock_drive_in_place_inner(
 
     let mut subdirs: Vec<String> = Vec::new();
     let mut subdir_paths: Vec<PathBuf> = Vec::new();
+    let mut top_files: Vec<String> = Vec::new();
+    let mut top_file_paths: Vec<PathBuf> = Vec::new();
     let mut files: Vec<(String, u64)> = Vec::new();
 
     for entry in fs::read_dir(drive_root)? {
@@ -309,6 +313,8 @@ fn lock_drive_in_place_inner(
             subdirs.push(name.clone());
             subdir_paths.push(path);
         } else if meta.is_file() {
+            top_files.push(name.clone());
+            top_file_paths.push(path);
             files.push((name, meta.len()));
         }
     }
@@ -317,7 +323,7 @@ fn lock_drive_in_place_inner(
     if opts.mode == LockMode::QuickHeader {
         let mut all_nested = Vec::new();
         for dir_name in &subdirs {
-            collect_drive_nested(&drive_root.join(dir_name), dir_name, &mut all_nested)?;
+            walk_dir_files(&drive_root.join(dir_name), dir_name, true, &mut all_nested)?;
         }
         files.extend(all_nested);
     }
@@ -387,6 +393,7 @@ fn lock_drive_in_place_inner(
         drive_root: true,
         in_place: true,
         drive_subdirs: subdirs,
+        drive_files: top_files,
     };
 
     let res = write_stub_file(vault_path, &manifest, &dek, stream_nonce_prefix, opts);
@@ -402,6 +409,7 @@ fn lock_drive_in_place_inner(
             recovery_key,
         },
         subdir_paths,
+        top_file_paths,
     ))
 }
 
@@ -449,41 +457,6 @@ pub fn unlock_opened_drive_in_place(
         restored_path: drive_root,
         metadata: stub.manifest.meta,
     })
-}
-
-fn collect_drive_nested(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) -> VaultResult<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| VaultError::InvalidPath(path.display().to_string()))?;
-        if name.eq_ignore_ascii_case("desktop.ini")
-            || name.eq_ignore_ascii_case(".vaultforge-desktop.ini.bak")
-            || name.eq_ignore_ascii_case(FOLDER_META_FILE)
-        {
-            continue;
-        }
-        let rel = format!("{prefix}/{name}");
-        if meta.is_dir() {
-            collect_drive_nested(&path, &rel, out)?;
-        } else if meta.is_file() {
-            let is_nested_vault = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case(crate::format::VAULT_EXTENSION))
-                && crate::engine::is_vault_file(&path);
-            if !is_nested_vault {
-                out.push((rel, meta.len()));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn shield_aad(header: &PublicHeader) -> Vec<u8> {
@@ -577,9 +550,14 @@ mod tests {
         fs::write(dir.join("readme.txt"), b"hello drive")?;
 
         let stub = dir.join("Drive.vfg");
-        let (_, subdirs) =
+        let (_, subdirs, top_files) =
             lock_drive_in_place_inner(&dir, &stub, &test_opts(LockMode::QuickHeader), None)?;
         assert_eq!(subdirs.len(), 1);
+        assert_eq!(top_files, vec![dir.join("readme.txt")]);
+        assert_eq!(
+            open_sealed_stub(&stub, UnlockSecret::Password("pw"))?.in_place_drive_files(),
+            vec![dir.join("readme.txt")]
+        );
         assert!(
             lock_drive_in_place_inner(&dir, &stub, &test_opts(LockMode::QuickHeader), None)
                 .is_err()

@@ -9,14 +9,14 @@ use slint::{ComponentHandle, Timer, TimerMode};
 static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
 
 use crate::action_popup;
-use crate::app_state::{
-    UnlockActionMode, execute_lock_job, execute_resume_job, execute_rollback_job,
-    execute_unlock_batch,
+use crate::job_types::UnlockActionMode;
+use crate::jobs::{
+    execute_lock_job, execute_resume_job, execute_rollback_job, execute_unlock_batch,
 };
 use crate::popup_common::{
-    cancel_active_job, estimate_password_strength, fit_and_center_popup, prepare_lock_job_from_ui,
-    read_auto_lock, request_active_save_pause, skip_unlock_item_state, switch_to_unlock_state,
-    toggle_active_pause,
+    apply_lock_outcome, cancel_active_job, estimate_password_strength, fit_and_center_popup,
+    prepare_lock_job_from_ui, read_auto_lock, request_active_save_pause, skip_unlock_item_state,
+    switch_to_unlock_state, toggle_active_pause,
 };
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
@@ -113,13 +113,7 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                 &w,
                 &ctx_lf,
                 || vault_platform::current_platform().pick_file("Select a file to lock", false),
-                |win, ctx_done, path| {
-                    if win.get_view_mode() == "dashboard" {
-                        action_popup::open_lock(win, ctx_done, vec![path]);
-                    } else {
-                        open_lock_view(win, &ctx_done.state, &ctx_done.status_timer, vec![path]);
-                    }
-                },
+                handle_picked_for_lock,
             );
         }
     });
@@ -132,13 +126,7 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                 &w,
                 &ctx_ld,
                 || vault_platform::current_platform().pick_folder("Select a folder to lock"),
-                |win, ctx_done, path| {
-                    if win.get_view_mode() == "dashboard" {
-                        action_popup::open_lock(win, ctx_done, vec![path]);
-                    } else {
-                        open_lock_view(win, &ctx_done.state, &ctx_done.status_timer, vec![path]);
-                    }
-                },
+                handle_picked_for_lock,
             );
         }
     });
@@ -155,11 +143,35 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                         .pick_file("Select a .vfg container to unlock", true)
                 },
                 |win, ctx_done, path| {
-                    if win.get_view_mode() == "dashboard" {
-                        action_popup::open_unlock(win, ctx_done, vec![path]);
-                    } else {
-                        open_unlock_view(win, &ctx_done.state, &ctx_done.status_timer, path);
-                    }
+                    handle_picked_for_unlock(
+                        win,
+                        ctx_done,
+                        path,
+                        "Selected file is not a VaultForge container.",
+                    );
+                },
+            );
+        }
+    });
+
+    let weak = window.as_weak();
+    let ctx_ud = ctx.clone();
+    window.on_browse_unlock_folder(move || {
+        if let Some(w) = weak.upgrade() {
+            spawn_picker(
+                &w,
+                &ctx_ud,
+                || {
+                    vault_platform::current_platform()
+                        .pick_folder("Select a locked folder to unlock")
+                },
+                |win, ctx_done, path| {
+                    handle_picked_for_unlock(
+                        win,
+                        ctx_done,
+                        path,
+                        "Selected folder is not locked with VaultForge.",
+                    );
                 },
             );
         }
@@ -206,30 +218,16 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             move || execute_lock_job(job),
             |win, st_done, timer_done, outcome| match outcome {
                 Ok(done) => {
-                    win.set_password_input("".into());
-                    win.set_password_strength(0);
-                    let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
-                    if let Some(key) = &done.recovery_key {
-                        win.set_recovery_key_output(key.as_str().into());
-                        win.set_multi_keys_generated(multi_keys);
-                    }
-                    let msg = done.message.clone();
-                    let is_err = !done.failed_notes.is_empty();
-                    let is_paused = done.is_paused;
-                    let show_recovery = done.recovery_key.is_some() && done.recovery_key_changed;
-                    let first_vault = done.first_vault_path.clone();
-                    st_done.borrow_mut().commit_lock_outcome(done);
-                    if let Some(vp) = first_vault {
-                        st_done.borrow_mut().set_unlock_targets(vec![vp]);
-                    }
-                    set_status(win, timer_done, &msg, is_err);
-                    if is_paused {
-                        if !show_recovery && win.get_auto_close_after_action() {
+                    let ui_res =
+                        apply_lock_outcome(win, &mut st_done.borrow_mut(), timer_done, done);
+                    if ui_res.is_paused {
+                        if !ui_res.show_recovery && win.get_auto_close_after_action() {
                             let _ = win.hide();
                         }
-                    } else if win.get_auto_close_after_action() && !show_recovery {
+                    } else if win.get_auto_close_after_action() && !ui_res.show_recovery {
                         let _ = win.hide();
-                    } else if !show_recovery && !st_done.borrow().unlock_targets().is_empty() {
+                    } else if !ui_res.show_recovery && !st_done.borrow().unlock_targets().is_empty()
+                    {
                         win.set_view_mode("unlock".into());
                         resize_and_center(win, &st_done.borrow(), "unlock");
                     }
@@ -425,4 +423,38 @@ where
             cb(&w, &ctx_done, path);
         }
     });
+}
+
+fn handle_picked_for_lock(win: &MainWindow, ctx: &UiContext, path: PathBuf) {
+    // Route already-locked files/folders/drives straight to Unlock so users never double-lock them.
+    if let Some(vault_target) = vault_core::resolve_vault_target(&path) {
+        open_picked_unlock(win, ctx, vault_target);
+        return;
+    }
+    if win.get_view_mode() == "dashboard" {
+        action_popup::open_lock(win, ctx, vec![path]);
+    } else {
+        open_lock_view(win, &ctx.state, &ctx.status_timer, vec![path]);
+    }
+}
+
+fn handle_picked_for_unlock(
+    win: &MainWindow,
+    ctx: &UiContext,
+    path: PathBuf,
+    not_locked_msg: &str,
+) {
+    let Some(vault_target) = vault_core::resolve_vault_target(&path) else {
+        set_status(win, &ctx.status_timer, not_locked_msg, true);
+        return;
+    };
+    open_picked_unlock(win, ctx, vault_target);
+}
+
+fn open_picked_unlock(win: &MainWindow, ctx: &UiContext, vault_target: PathBuf) {
+    if win.get_view_mode() == "dashboard" {
+        action_popup::open_unlock(win, ctx, vec![vault_target]);
+    } else {
+        open_unlock_view(win, &ctx.state, &ctx.status_timer, vault_target);
+    }
 }

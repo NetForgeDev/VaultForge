@@ -149,17 +149,28 @@ impl AppController {
             .store
             .as_ref()
             .is_some_and(VaultStore::has_master_password);
+        let mut keyring_failed = Vec::new();
         for profile in &mut payload.profiles {
             if let Some(secret) = &profile.cached_secret {
-                let _ = store_profile_secret(&profile.id, secret.as_str());
-                if !has_master {
-                    profile.cached_secret = None;
+                match store_profile_secret(&profile.id, secret.as_str()) {
+                    Ok(()) if !has_master => profile.cached_secret = None,
+                    Ok(()) => {}
+                    Err(err) if !has_master => {
+                        keyring_failed.push(format!("{}: {err}", profile.name));
+                    }
+                    Err(_) => {}
                 }
             }
         }
+        if !keyring_failed.is_empty() {
+            return Err(format!(
+                "Could not store profile password(s) in OS keyring ({}). Enable a Master Password first to restore them into the encrypted DB.",
+                keyring_failed.join(" | ")
+            ));
+        }
         let db_path = self.db_path.clone();
         let store = self.store_mut()?;
-        with_state_lock(&db_path, || store.replace_payload(payload)).map_err(|e| e.to_string())?;
+        with_state_lock(&db_path, || store.replace_payload(payload))?.map_err(|e| e.to_string())?;
         self.sync_presets();
         Ok(())
     }
@@ -172,13 +183,14 @@ impl AppController {
         let store = self.store_mut()?;
         with_state_lock(&db_path, || {
             store.set_master_password(password, KdfParams::default())
-        })
+        })?
         .map_err(|e| e.to_string())
     }
 
     pub fn disable_master_password(&mut self) -> Result<(), String> {
         let db_path = self.db_path.clone();
         let store = self.store_mut()?;
-        with_state_lock(&db_path, || store.disable_master_password(true)).map_err(|e| e.to_string())
+        with_state_lock(&db_path, || store.disable_master_password(true))?
+            .map_err(|e| e.to_string())
     }
 }

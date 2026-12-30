@@ -3,7 +3,7 @@ import { Icons } from "icons.slint";
 
 export global Theme {
     in-out property <int> theme-index: 0;
-    private property <bool> is-light: theme-index == 3 || theme-index == 7;
+    out property <bool> is-light: theme-index == 3 || theme-index == 7;
 
     out property <color> bg:
         theme-index == 7 ? #f5f2eb :

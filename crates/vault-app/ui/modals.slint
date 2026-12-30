@@ -108,6 +108,7 @@ export component ConfirmModal inherits Rectangle {
 }
 
 export component LockPickerModal inherits Rectangle {
+    in property <bool> is-unlock: false;
     callback cancel();
     callback choose-file();
     callback choose-folder();
@@ -133,8 +134,19 @@ export component LockPickerModal inherits Rectangle {
                 alignment: space-between;
                 VerticalLayout {
                     spacing: 2px;
-                    Text { text: "Lock Item"; color: Theme.text; font-size: 16px; font-weight: 700; }
-                    Text { text: "Select what you want to protect with VaultForge."; color: Theme.muted; font-size: 12px; }
+                    Text {
+                        text: root.is-unlock ? "Unlock Item" : "Lock Item";
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.is-unlock
+                            ? "Choose a .vfg container file or a locked folder."
+                            : "Select what you want to protect with VaultForge.";
+                        color: Theme.muted;
+                        font-size: 12px;
+                    }
                 }
                 VfIconButton {
                     icon-commands: Icons.close;
@@ -159,7 +171,13 @@ export component LockPickerModal inherits Rectangle {
                             alignment: center;
                             VfIcon { commands: Icons.file; size: 26px; icon-color: file-touch.has-hover ? Theme.accent : Theme.muted; }
                         }
-                        Text { text: "File"; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+                        Text {
+                            text: root.is-unlock ? "Container (.vfg)" : "File";
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
                     }
                     file-touch := TouchArea {
                         mouse-cursor: pointer;
@@ -181,7 +199,13 @@ export component LockPickerModal inherits Rectangle {
                             alignment: center;
                             VfIcon { commands: Icons.folder; size: 26px; icon-color: folder-touch.has-hover ? Theme.accent : Theme.muted; }
                         }
-                        Text { text: "Folder"; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+                        Text {
+                            text: root.is-unlock ? "Locked Folder" : "Folder";
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
                     }
                     folder-touch := TouchArea {
                         mouse-cursor: pointer;

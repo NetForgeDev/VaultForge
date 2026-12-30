@@ -43,7 +43,7 @@ impl OpLockGuard {
             file.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;
             Ok(path)
-        })?;
+        })??;
         Ok(Self { lock_file })
     }
 }

@@ -58,6 +58,9 @@ jobs:
         shell: pwsh
         run: |
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/VaultForge.exe "dist/VaultForge-$ver-windows-x86_64-portable.exe"
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
@@ -67,7 +70,11 @@ jobs:
       - name: Package Linux archive
         if: runner.os == 'Linux'
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
           mkdir -p stage dist
           cp target/release/VaultForge LICENSE README.md stage/
           cp -r assets stage/assets
@@ -92,12 +99,19 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Run workspace tests
+        run: cargo test --workspace
+
       - name: Build single VaultForge release binary
         run: cargo build --release -p vault-app
 
       - name: Package macOS DMG
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
           mkdir -p stage dist
           cp target/release/VaultForge LICENSE README.md stage/
           cp -r assets stage/assets

@@ -49,11 +49,11 @@ export component MainWindow inherits Window {
     in-out property <int> password-strength: 0;
     init => {
         Theme.theme-index = root.theme-index;
-        Palette.color-scheme = (root.theme-index == 3 || root.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = Theme.is-light ? ColorScheme.light : ColorScheme.dark;
     }
     changed theme-index => {
         Theme.theme-index = self.theme-index;
-        Palette.color-scheme = (self.theme-index == 3 || self.theme-index == 7) ? ColorScheme.light : ColorScheme.dark;
+        Palette.color-scheme = Theme.is-light ? ColorScheme.light : ColorScheme.dark;
     }
 
     in-out property <string> target-summary: "";
@@ -87,6 +87,7 @@ export component MainWindow inherits Window {
     in-out property <bool> auto-close-after-action: false;
     in-out property <bool> is-portable: false;
     in-out property <bool> lock-picker-open: false;
+    in-out property <bool> unlock-picker-open: false;
     in-out property <int> hide-mode-index: 0;
     in-out property <bool> obfuscate-names: false;
     in-out property <bool> delete-protected: false;
@@ -115,21 +116,17 @@ export component MainWindow inherits Window {
     in-out property <string> new-profile-hint: "";
     in-out property <string> master-password-input: "";
 
-    callback unlock-master(string);
     callback submit-lock();
     callback submit-unlock();
     callback open-dashboard();
     callback unlock-record(string);
     callback lock-record(string);
     callback reveal-record(string);
-    callback remove-record(string);
     callback add-profile();
     callback save-profile-edit();
     callback cancel-profile-edit();
-    callback remove-profile(string);
     callback save-settings();
     callback set-master-password(string);
-    callback disable-master-password();
     callback register-shell();
     callback unregister-shell();
     callback open-url(string);
@@ -150,6 +147,7 @@ export component MainWindow inherits Window {
     callback browse-lock-file();
     callback browse-lock-folder();
     callback browse-unlock-file();
+    callback browse-unlock-folder();
     callback switch-to-unlock();
     callback skip-unlock-item();
     callback toggle-select-record(string);
@@ -434,7 +432,7 @@ export component MainWindow inherits Window {
                     root.confirm-visible = true;
                 }
                 open-lock-picker => { root.lock-picker-open = true; }
-                browse-unlock-file => { root.browse-unlock-file(); }
+                open-unlock-picker => { root.unlock-picker-open = true; }
                 filter-changed => { root.filter-changed(); }
                 unlock-record(id) => { root.unlock-record(id); }
                 lock-record(id) => { root.lock-record(id); }
@@ -578,5 +576,17 @@ export component MainWindow inherits Window {
         cancel => { root.lock-picker-open = false; }
         choose-file => { root.lock-picker-open = false; root.browse-lock-file(); }
         choose-folder => { root.lock-picker-open = false; root.browse-lock-folder(); }
+    }
+
+    if root.unlock-picker-open: LockPickerModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 200;
+        is-unlock: true;
+        cancel => { root.unlock-picker-open = false; }
+        choose-file => { root.unlock-picker-open = false; root.browse-unlock-file(); }
+        choose-folder => { root.unlock-picker-open = false; root.browse-unlock-folder(); }
     }
 }
