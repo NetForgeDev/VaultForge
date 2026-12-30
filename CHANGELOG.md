@@ -4,6 +4,15 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2026-12-30
+
+### Fixed
+- **Non-blocking file/folder picker (`callbacks/popup.rs`, `windows/sys.rs`):** Moved `pick_file` and `pick_folder` onto a background thread guarded by `PICKER_OPEN` so the Dashboard never freezes or shows "Not Responding" while the Windows picker is open, and attached an invisible `TopMost` owner form so dialogs open reliably above the frameless window.
+
+### Changed
+- **Visual theme swatch grid (`components.slint`, `settings_tab.slint`):** Replaced the long theme dropdown with a 1-click dual-swatch grid grouped into **Dark** (2×3) and **Light** (**Arctic Light** and **Sandstone Light** side by side), preserving existing saved `theme_index` values.
+- **Dead-code cleanup (`controller/records.rs`):** Removed the unused `AppController::pick_file` and `pick_folder` wrappers.
+
 ## [1.9.0] - 2026-12-30
 
 ### Added

@@ -164,8 +164,9 @@ pub(super) fn pick_file_dialog(title: &str, vault_only: bool) -> Option<PathBuf>
         "All files (*.*)|*.*"
     };
     let safe_title = title.replace('\'', "");
+    // Use an invisible TopMost owner form so dialogs open reliably above the frameless Dashboard.
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{safe_title}'; $d.Filter = '{filter}'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}"
+        "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form -Property @{{TopMost=$true}}; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{safe_title}'; $d.Filter = '{filter}'; if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}; $f.Dispose()"
     );
     run_hidden_ps(&script)
 }
@@ -173,7 +174,7 @@ pub(super) fn pick_file_dialog(title: &str, vault_only: bool) -> Option<PathBuf>
 pub(super) fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
     let safe_title = title.replace('\'', "");
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{safe_title}'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.SelectedPath) }}"
+        "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form -Property @{{TopMost=$true}}; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{safe_title}'; if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.SelectedPath) }}; $f.Dispose()"
     );
     run_hidden_ps(&script)
 }

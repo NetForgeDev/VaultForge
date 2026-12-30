@@ -1,7 +1,12 @@
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Timer, TimerMode};
+
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
 
 use crate::action_popup;
 use crate::app_state::{
@@ -103,54 +108,60 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
     let weak = window.as_weak();
     let ctx_lf = ctx.clone();
     window.on_browse_lock_file(move || {
-        let Some(w) = weak.upgrade() else {
-            return;
-        };
-        let picked = ctx_lf
-            .state
-            .borrow()
-            .pick_file("Select a file to lock", false);
-        if let Some(path) = picked {
-            if w.get_view_mode() == "dashboard" {
-                action_popup::open_lock(&w, &ctx_lf, vec![path]);
-            } else {
-                open_lock_view(&w, &ctx_lf.state, &ctx_lf.status_timer, vec![path]);
-            }
+        if let Some(w) = weak.upgrade() {
+            spawn_picker(
+                &w,
+                &ctx_lf,
+                || vault_platform::current_platform().pick_file("Select a file to lock", false),
+                |win, ctx_done, path| {
+                    if win.get_view_mode() == "dashboard" {
+                        action_popup::open_lock(win, ctx_done, vec![path]);
+                    } else {
+                        open_lock_view(win, &ctx_done.state, &ctx_done.status_timer, vec![path]);
+                    }
+                },
+            );
         }
     });
 
     let weak = window.as_weak();
     let ctx_ld = ctx.clone();
     window.on_browse_lock_folder(move || {
-        let Some(w) = weak.upgrade() else {
-            return;
-        };
-        let picked = ctx_ld.state.borrow().pick_folder("Select a folder to lock");
-        if let Some(path) = picked {
-            if w.get_view_mode() == "dashboard" {
-                action_popup::open_lock(&w, &ctx_ld, vec![path]);
-            } else {
-                open_lock_view(&w, &ctx_ld.state, &ctx_ld.status_timer, vec![path]);
-            }
+        if let Some(w) = weak.upgrade() {
+            spawn_picker(
+                &w,
+                &ctx_ld,
+                || vault_platform::current_platform().pick_folder("Select a folder to lock"),
+                |win, ctx_done, path| {
+                    if win.get_view_mode() == "dashboard" {
+                        action_popup::open_lock(win, ctx_done, vec![path]);
+                    } else {
+                        open_lock_view(win, &ctx_done.state, &ctx_done.status_timer, vec![path]);
+                    }
+                },
+            );
         }
     });
 
     let weak = window.as_weak();
     let ctx_uf = ctx.clone();
     window.on_browse_unlock_file(move || {
-        let Some(w) = weak.upgrade() else {
-            return;
-        };
-        let picked = ctx_uf
-            .state
-            .borrow()
-            .pick_file("Select a .vfg container to unlock", true);
-        if let Some(path) = picked {
-            if w.get_view_mode() == "dashboard" {
-                action_popup::open_unlock(&w, &ctx_uf, vec![path]);
-            } else {
-                open_unlock_view(&w, &ctx_uf.state, &ctx_uf.status_timer, path);
-            }
+        if let Some(w) = weak.upgrade() {
+            spawn_picker(
+                &w,
+                &ctx_uf,
+                || {
+                    vault_platform::current_platform()
+                        .pick_file("Select a .vfg container to unlock", true)
+                },
+                |win, ctx_done, path| {
+                    if win.get_view_mode() == "dashboard" {
+                        action_popup::open_unlock(win, ctx_done, vec![path]);
+                    } else {
+                        open_unlock_view(win, &ctx_done.state, &ctx_done.status_timer, path);
+                    }
+                },
+            );
         }
     });
 
@@ -378,6 +389,40 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                     },
                 );
             }
+        }
+    });
+}
+
+fn spawn_picker<F, C>(window: &MainWindow, ctx: &UiContext, worker: F, on_picked: C)
+where
+    F: FnOnce() -> Option<PathBuf> + Send + 'static,
+    C: FnOnce(&MainWindow, &UiContext, PathBuf) + 'static,
+{
+    if PICKER_OPEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let picked = worker();
+        PICKER_OPEN.store(false, Ordering::SeqCst);
+        let _ = tx.send(picked);
+    });
+
+    let poll = Rc::new(Timer::default());
+    let poll_ref = Rc::clone(&poll);
+    let weak = window.as_weak();
+    let ctx_done = ctx.clone();
+    let mut on_picked = Some(on_picked);
+    poll.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+        let Ok(picked) = rx.try_recv() else {
+            return;
+        };
+        poll_ref.stop();
+        if let Some(path) = picked
+            && let Some(w) = weak.upgrade()
+            && let Some(cb) = on_picked.take()
+        {
+            cb(&w, &ctx_done, path);
         }
     });
 }

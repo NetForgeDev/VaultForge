@@ -2,6 +2,7 @@ import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
 import {
     Theme, VfBadge, VfButton, VfCard, VfDivider, VfLineEdit, VfSectionTitle, VfSwitch,
+    VfThemeSwatch,
 } from "components.slint";
 
 export component SettingsTab inherits VfCard {
@@ -81,22 +82,32 @@ export component SettingsTab inherits VfCard {
 
             VfDivider {}
             VfSectionTitle { text: "APPEARANCE & DEFAULTS"; }
-            HorizontalLayout {
-                spacing: 12px;
-                alignment: space-between;
+            VerticalLayout {
+                spacing: 8px;
                 VerticalLayout {
-                    spacing: 2px;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
+                    spacing: 1px;
                     Text { text: "Appearance theme"; color: Theme.text; font-size: 12.5px; }
                     Text { text: "Applies immediately across Dashboard and popups"; color: Theme.subtle; font-size: 11px; }
                 }
-                ComboBox {
-                    height: 34px;
-                    width: 240px;
-                    model: ["Midnight Slate", "Obsidian Violet", "Emerald Forest", "Arctic Light", "Amber Dusk", "Crimson Noir", "Ocean Cyan", "Sandstone Light"];
-                    current-index <=> root.theme-index;
-                    selected => { root.save-settings(); }
+                Text { text: "DARK"; color: Theme.subtle; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; }
+                HorizontalLayout {
+                    spacing: 7px;
+                    VfThemeSwatch { name: "Midnight Slate"; preview-bg: #0f1726; preview-accent: #3b82f6; active: root.theme-index == 0; clicked => { root.theme-index = 0; root.save-settings(); } }
+                    VfThemeSwatch { name: "Obsidian Violet"; preview-bg: #12111e; preview-accent: #8b5cf6; active: root.theme-index == 1; clicked => { root.theme-index = 1; root.save-settings(); } }
+                    VfThemeSwatch { name: "Emerald Forest"; preview-bg: #0d1a18; preview-accent: #10b981; active: root.theme-index == 2; clicked => { root.theme-index = 2; root.save-settings(); } }
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    VfThemeSwatch { name: "Amber Dusk"; preview-bg: #18130c; preview-accent: #d97706; active: root.theme-index == 4; clicked => { root.theme-index = 4; root.save-settings(); } }
+                    VfThemeSwatch { name: "Crimson Noir"; preview-bg: #170d11; preview-accent: #e11d48; active: root.theme-index == 5; clicked => { root.theme-index = 5; root.save-settings(); } }
+                    VfThemeSwatch { name: "Ocean Cyan"; preview-bg: #0b1821; preview-accent: #0891b2; active: root.theme-index == 6; clicked => { root.theme-index = 6; root.save-settings(); } }
+                }
+                Text { text: "LIGHT"; color: Theme.subtle; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; }
+                HorizontalLayout {
+                    spacing: 7px;
+                    VfThemeSwatch { name: "Arctic Light"; preview-bg: #ffffff; preview-accent: #2563eb; active: root.theme-index == 3; clicked => { root.theme-index = 3; root.save-settings(); } }
+                    VfThemeSwatch { name: "Sandstone Light"; preview-bg: #faf6ee; preview-accent: #0f766e; active: root.theme-index == 7; clicked => { root.theme-index = 7; root.save-settings(); } }
+                    Rectangle { horizontal-stretch: 1; }
                 }
             }
             HorizontalLayout {

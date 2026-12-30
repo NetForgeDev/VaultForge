@@ -269,14 +269,6 @@ impl AppController {
         Ok(count)
     }
 
-    pub fn pick_file(&self, title: &str, vault_only: bool) -> Option<PathBuf> {
-        self.platform.pick_file(title, vault_only)
-    }
-
-    pub fn pick_folder(&self, title: &str) -> Option<PathBuf> {
-        self.platform.pick_folder(title)
-    }
-
     pub fn primary_screen_size(&self) -> Option<(u32, u32)> {
         self.platform.primary_screen_size()
     }
