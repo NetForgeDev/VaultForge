@@ -1,6 +1,5 @@
 use std::fmt;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use vault_core::crypto::{SALT_LEN, random_bytes};
@@ -253,10 +252,7 @@ pub fn new_id() -> VaultResult<String> {
 }
 
 pub fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    vault_core::unix_now_secs()
 }
 
 mod opt_zeroizing_string {

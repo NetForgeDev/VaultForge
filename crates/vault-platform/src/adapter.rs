@@ -82,6 +82,10 @@ pub trait PlatformAdapter {
         Ok(())
     }
 
+    fn get_hidden_flags(&self, _path: &Path) -> Option<(bool, bool)> {
+        None
+    }
+
     fn set_access_denied(&self, _path: &Path, _denied: bool) -> PlatformResult<()> {
         Ok(())
     }

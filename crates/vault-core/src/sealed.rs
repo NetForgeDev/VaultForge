@@ -3,7 +3,6 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -14,7 +13,7 @@ use crate::error::{VaultError, VaultResult};
 use crate::format::{
     ItemKind, LockMode, MAGIC, PublicHeader, SecretMetadata, read_header, write_header,
 };
-use crate::header_ops::{HeaderBuildSpec, seal_public_header, unlock_header_dek};
+use crate::header_ops::{HeaderBuildSpec, seal_public_header, unix_now_secs, unlock_header_dek};
 
 pub const SEALED_STORAGE_DIR: &str = ".vaultforge-data";
 const DATA_SUBDIR: &str = "data";
@@ -128,7 +127,7 @@ impl UnlockedStub {
         if !self.manifest.in_place || !self.manifest.drive_root {
             return Vec::new();
         }
-        let root = self.vault_path.parent().unwrap_or_else(|| Path::new("."));
+        let root = crate::shield::drive_root_from_stub(&self.vault_path);
         self.manifest
             .drive_subdirs
             .iter()
@@ -206,10 +205,7 @@ pub fn lock_sealed_path(
         Vec::new()
     };
 
-    let created_at_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let created_at_unix = unix_now_secs();
     let manifest = SealedManifest {
         meta: SecretMetadata {
             original_name,
@@ -501,10 +497,7 @@ fn lock_drive_contents(
         Vec::new()
     };
 
-    let created_at_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let created_at_unix = unix_now_secs();
     let manifest = SealedManifest {
         meta: SecretMetadata {
             original_name: "Drive".to_owned(),

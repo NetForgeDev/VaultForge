@@ -54,6 +54,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
+  { Request graceful close first so active in-place jobs can flush checkpoints before forced kill. }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM VaultForge.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(800);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM VaultForge.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(300);
   Result := '';

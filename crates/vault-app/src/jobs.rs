@@ -60,17 +60,22 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
     for src in paths {
         let target = classify_target(&src);
         let (parent, stem, display_name, kind) = describe_target(&src, &target);
-        let vault_path = match target_vault_path(
-            platform.as_ref(),
-            parent,
-            &stem,
-            job.hide_mode,
-            job.obfuscate_name,
-        ) {
-            Ok(vp) => vp,
-            Err(err) => {
-                failed_notes.push(format!("{display_name}: {err}"));
-                continue;
+        let vault_path = if matches!(target, LockTarget::Drive) {
+            // Keep whole-drive stubs directly at `<root>/Drive.vfg` so unlock and detection agree.
+            src.join(format!("Drive.{VAULT_EXTENSION}"))
+        } else {
+            match target_vault_path(
+                platform.as_ref(),
+                parent,
+                &stem,
+                job.hide_mode,
+                job.obfuscate_name,
+            ) {
+                Ok(vp) => vp,
+                Err(err) => {
+                    failed_notes.push(format!("{display_name}: {err}"));
+                    continue;
+                }
             }
         };
 
@@ -95,11 +100,16 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
                 resume_path,
                 completed_chunks,
                 total_chunks,
+                recovery_key,
             }) => {
                 hide_paused_artifacts(platform.as_ref(), &src, &resume_path, job.delete_protected);
+                let paused_rk = recovery_key.map(vault_core::RedactedSecret::into_inner);
+                if let Some(rk) = &paused_rk {
+                    generated_keys.push((display_name.clone(), rk.clone()));
+                }
                 new_records.push((
                     build_record(display_name, kind, src, vault_path, &job, Some(resume_path)),
-                    None,
+                    paused_rk,
                 ));
                 return Ok(LockJobOutcome {
                     message: format!(
@@ -204,16 +214,14 @@ pub fn execute_unlock_batch(job: UnlockBatchJob) -> Result<UnlockBatchOutcome, S
             auto_lock_secs: job.auto_lock_secs,
             delete_protected,
         };
-        match execute_unlock_job(single) {
+        match run_unlock_job(single) {
             Ok(outcome) => unlocked.push(outcome),
-            Err(err) => {
-                let lower = err.to_ascii_lowercase();
-                if lower.contains("authentication failed") {
-                    auth_failed.push(vault_path);
-                } else {
-                    let name = file_stem_or_default(&vault_path);
-                    other_errors.push(format!("{name}: {err}"));
-                }
+            Err(UnlockErr::Auth(_)) => {
+                auth_failed.push(vault_path);
+            }
+            Err(UnlockErr::Other(err)) => {
+                let name = file_stem_or_default(&vault_path);
+                other_errors.push(format!("{name}: {err}"));
             }
         }
         if total > 1 {
@@ -237,8 +245,36 @@ pub fn execute_unlock_batch(job: UnlockBatchJob) -> Result<UnlockBatchOutcome, S
     })
 }
 
+enum UnlockErr {
+    Auth(String),
+    Other(String),
+}
+
+impl UnlockErr {
+    fn from_vault(err: VaultError) -> Self {
+        let msg = err.to_string();
+        if matches!(err, VaultError::AuthenticationFailed) {
+            Self::Auth(msg)
+        } else {
+            Self::Other(msg)
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Auth(m) | Self::Other(m) => m,
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
+    run_unlock_job(job).map_err(UnlockErr::into_message)
+}
+
+fn run_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, UnlockErr> {
     let platform = current_platform();
+    let prev_hidden = platform.get_hidden_flags(&job.vault_path);
     let _ = platform.set_delete_protected(&job.vault_path, false);
     let _ = platform.set_access_denied(&job.vault_path, false);
     let _ = platform.set_hidden_flags(&job.vault_path, false, false);
@@ -247,6 +283,13 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
     let restore_delete_protection = |path: &Path| {
         if job.delete_protected {
             let _ = platform.set_delete_protected(path, true);
+        }
+    };
+    let restore_hidden = |path: &Path| {
+        if let Some((h, s)) = prev_hidden
+            && (h || s)
+        {
+            let _ = platform.set_hidden_flags(path, h, s);
         }
     };
 
@@ -270,9 +313,11 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
             Err(err) => {
                 if platform.supports_ntfs_acl(&folder) {
                     let _ = platform.set_folder_sealed_lock(&folder, true);
+                } else {
+                    restore_delete_protection(&folder);
                 }
-                restore_delete_protection(&folder);
-                return Err(err.to_string());
+                restore_hidden(&folder);
+                return Err(UnlockErr::from_vault(err));
             }
         };
         let mode = stub.lock_mode();
@@ -281,9 +326,11 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
             Err(err) => {
                 if platform.supports_ntfs_acl(&folder) {
                     let _ = platform.set_folder_sealed_lock(&folder, true);
+                } else {
+                    restore_delete_protection(&folder);
                 }
-                restore_delete_protection(&folder);
-                return Err(err.to_string());
+                restore_hidden(&folder);
+                return Err(UnlockErr::from_vault(err));
             }
         }
     } else if is_shield_footer(&job.vault_path) {
@@ -296,11 +343,14 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
         ) {
             Ok(res) => (res, LockMode::ShieldAcl),
             Err(err) => {
+                // `set_access_denied` already denies DE on NTFS; avoid stacking a duplicate ACE.
                 if platform.supports_ntfs_acl(&job.vault_path) {
                     let _ = platform.set_access_denied(&job.vault_path, true);
+                } else {
+                    restore_delete_protection(&job.vault_path);
                 }
-                restore_delete_protection(&job.vault_path);
-                return Err(err.to_string());
+                restore_hidden(&job.vault_path);
+                return Err(UnlockErr::from_vault(err));
             }
         }
     } else if is_sealed_stub(&job.vault_path) {
@@ -308,7 +358,8 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
             Ok(s) => s,
             Err(err) => {
                 restore_delete_protection(&job.vault_path);
-                return Err(err.to_string());
+                restore_hidden(&job.vault_path);
+                return Err(UnlockErr::from_vault(err));
             }
         };
         let mode = stub.lock_mode();
@@ -326,7 +377,8 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
                         }
                     }
                     restore_delete_protection(&job.vault_path);
-                    return Err(err.to_string());
+                    restore_hidden(&job.vault_path);
+                    return Err(UnlockErr::from_vault(err));
                 }
             }
         } else {
@@ -339,7 +391,8 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
                     let _ = platform.set_access_denied(&storage_dir, true);
                     let _ = platform.set_hidden_flags(&storage_dir, true, true);
                     restore_delete_protection(&job.vault_path);
-                    return Err(err.to_string());
+                    restore_hidden(&job.vault_path);
+                    return Err(UnlockErr::from_vault(err));
                 }
             }
         }
@@ -354,7 +407,8 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
             Ok(res) => (res, LockMode::FullStream),
             Err(err) => {
                 restore_delete_protection(&job.vault_path);
-                return Err(err.to_string());
+                restore_hidden(&job.vault_path);
+                return Err(UnlockErr::from_vault(err));
             }
         }
     } else {
@@ -368,7 +422,8 @@ pub fn execute_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, String> {
             Ok(res) => (res, LockMode::FullStream),
             Err(err) => {
                 restore_delete_protection(&job.vault_path);
-                return Err(err.to_string());
+                restore_hidden(&job.vault_path);
+                return Err(UnlockErr::from_vault(err));
             }
         }
     };
@@ -441,6 +496,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
             resume_path,
             completed_chunks,
             total_chunks,
+            ..
         }) => {
             hide_paused_artifacts(
                 platform.as_ref(),

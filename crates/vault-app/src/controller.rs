@@ -24,6 +24,7 @@ use crate::job_types::{
 };
 use crate::pending_sync::{
     PendingRecordData, PendingSyncEvent, drain_events, enqueue_event, has_pending_events,
+    with_state_lock,
 };
 use crate::presets::{ItemLockPreset, PublicPresets, presets_dir_from_db};
 use crate::relock::{
@@ -42,8 +43,7 @@ pub struct AppController {
     pub db_path: PathBuf,
     pub store: Option<VaultStore>,
     pub pending_lock_paths: Vec<PathBuf>,
-    pub pending_unlock_path: Option<PathBuf>,
-    pub pending_unlock_paths: Vec<PathBuf>,
+    pending_unlock_paths: Vec<PathBuf>,
     pub unlock_action_mode: UnlockActionMode,
     pub pending_paused_record_id: Option<String>,
     pub presets: PublicPresets,
@@ -70,7 +70,6 @@ impl AppController {
             db_path: paths.db_path,
             store,
             pending_lock_paths: Vec::new(),
-            pending_unlock_path: None,
             pending_unlock_paths: Vec::new(),
             unlock_action_mode: UnlockActionMode::Unlock,
             pending_paused_record_id: None,
@@ -196,7 +195,7 @@ impl AppController {
                 }
             }
         }
-        let _ = store.save();
+        let _ = save_store_locked(&self.db_path, store);
         self.sync_presets();
     }
 
@@ -220,7 +219,7 @@ impl AppController {
         for (id, rp) in updates {
             let _ = store.set_record_paused(&id, rp);
         }
-        let _ = store.save();
+        let _ = save_store_locked(&self.db_path, store);
         self.sync_presets();
     }
 
@@ -315,7 +314,7 @@ impl AppController {
             }
         }
         if let Some(store) = self.store.as_ref() {
-            let _ = store.save();
+            let _ = save_store_locked(&self.db_path, store);
         }
     }
 
@@ -349,15 +348,10 @@ impl AppController {
     }
 
     pub fn unlock_targets(&self) -> Vec<PathBuf> {
-        if !self.pending_unlock_paths.is_empty() {
-            self.pending_unlock_paths.clone()
-        } else {
-            self.pending_unlock_path.iter().cloned().collect()
-        }
+        self.pending_unlock_paths.clone()
     }
 
     pub fn set_unlock_targets(&mut self, paths: Vec<PathBuf>) {
-        self.pending_unlock_path = paths.first().cloned();
         self.pending_unlock_paths = paths;
     }
 
@@ -417,7 +411,7 @@ impl AppController {
             {
                 let _ = store.set_record_auto_lock(&id, outcome.auto_lock_secs);
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
-                let _ = store.save();
+                let _ = save_store_locked(&self.db_path, store);
                 relock_info = Some((
                     id,
                     mode,
@@ -443,7 +437,7 @@ impl AppController {
                 resume_path: None,
             }) {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
-                let _ = store.save();
+                let _ = save_store_locked(&self.db_path, store);
                 relock_info = Some((
                     id,
                     outcome.lock_mode,
@@ -583,7 +577,7 @@ impl AppController {
     pub fn commit_rollback_outcome(&mut self, record_id: &str) {
         if let Some(store) = self.store.as_mut() {
             let _ = store.set_record_state(record_id, ItemState::Unlocked);
-            let _ = store.save();
+            let _ = save_store_locked(&self.db_path, store);
             self.sync_presets();
         }
     }
@@ -610,6 +604,7 @@ impl AppController {
             )
         };
         let clean_hint = (!hint.trim().is_empty()).then(|| hint.trim().to_owned());
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         let id = store
             .add_profile(NewProfile {
@@ -626,7 +621,7 @@ impl AppController {
             let _ = store.remove_profile(&id);
             return Err(err.to_string());
         }
-        if let Err(err) = store.save() {
+        if let Err(err) = save_store_locked(&db_path, store) {
             let _ = delete_profile_secret(&id);
             let _ = store.remove_profile(&id);
             return Err(err.to_string());
@@ -658,6 +653,7 @@ impl AppController {
             )
         };
         let new_pw = (!password.is_empty()).then_some(password);
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         store
             .update_profile(
@@ -672,7 +668,7 @@ impl AppController {
         if let Some(pw) = new_pw {
             store_profile_secret(id, pw).map_err(|e| e.to_string())?;
         }
-        store.save().map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         self.sync_presets();
         Ok(())
     }
@@ -693,20 +689,27 @@ impl AppController {
         &mut self,
         id: &str,
     ) -> Result<Zeroizing<String>, String> {
-        let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
-        let rec = store
-            .records()
-            .iter()
-            .find(|r| r.id == id)
-            .ok_or("Record not found.")?;
-        if rec.state == ItemState::Locked {
-            return Err(
-                "Unlock this item first, then click New Key (or lock with 'Keep same Recovery Key' unchecked)."
-                    .to_owned(),
-            );
-        }
-        let fresh = generate_recovery_key().map_err(|e| e.to_string())?;
+        let fresh = {
+            let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
+            let rec = store
+                .records()
+                .iter()
+                .find(|r| r.id == id)
+                .ok_or("Record not found.")?;
+            if rec.state == ItemState::Locked {
+                return Err(
+                    "Unlock this item first, then click New Key (or lock with 'Keep same Recovery Key' unchecked)."
+                        .to_owned(),
+                );
+            }
+            generate_recovery_key().map_err(|e| e.to_string())?
+        };
         store_recovery_key(id, fresh.as_str()).map_err(|e| e.to_string())?;
+        if let Some(store) = self.store.as_mut() {
+            let _ = store.set_record_reuse_recovery(id, true);
+            let _ = save_store_locked(&self.db_path, store);
+            self.sync_presets();
+        }
         Ok(fresh)
     }
 
@@ -728,19 +731,21 @@ impl AppController {
     }
 
     pub fn remove_profile(&mut self, id: &str) -> Result<(), String> {
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         store.remove_profile(id).map_err(|e| e.to_string())?;
         let _ = delete_profile_secret(id);
-        store.save().map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         self.sync_presets();
         Ok(())
     }
 
     pub fn remove_record(&mut self, id: &str) -> Result<(), String> {
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         store.remove_record(id).map_err(|e| e.to_string())?;
         let _ = delete_recovery_key(id);
-        store.save().map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         cancel_relock(&self.db_path, id);
         self.selected_record_ids.remove(id);
         self.sync_agent();
@@ -749,6 +754,7 @@ impl AppController {
     }
 
     pub fn clear_all_records(&mut self) -> Result<usize, String> {
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         let ids: Vec<String> = store.records().iter().map(|r| r.id.clone()).collect();
         let count = ids.len();
@@ -756,7 +762,7 @@ impl AppController {
             let _ = store.remove_record(&id);
             let _ = delete_recovery_key(&id);
         }
-        store.save().map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         self.selected_record_ids.clear();
         clear_all_relocks(&self.db_path);
         self.sync_agent();
@@ -803,6 +809,7 @@ impl AppController {
             .map_err(|_| "Quick Lock header size must be a number (1-64 MB).")?
             .clamp(1, 64);
 
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         let prev_auto_lock = store.settings().auto_lock_enabled;
         let prev_timeout = store.settings().default_auto_lock_secs;
@@ -821,7 +828,7 @@ impl AppController {
         s.lock_on_close = update.lock_on_close;
         s.theme_index = update.theme_index;
         s.default_reuse_recovery_key = update.default_reuse_recovery_key;
-        store.save().map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
 
         if prev_auto_lock != update.auto_lock {
             if let Ok(exe) = std::env::current_exe() {
@@ -863,9 +870,9 @@ impl AppController {
                 }
             }
         }
-        self.store_mut()?
-            .replace_payload(payload)
-            .map_err(|e| e.to_string())?;
+        let db_path = self.db_path.clone();
+        let store = self.store_mut()?;
+        with_state_lock(&db_path, || store.replace_payload(payload)).map_err(|e| e.to_string())?;
         self.sync_presets();
         Ok(())
     }
@@ -874,15 +881,18 @@ impl AppController {
         if password.is_empty() {
             return Err("Master Password cannot be empty.".to_owned());
         }
-        self.store_mut()?
-            .set_master_password(password, KdfParams::default())
-            .map_err(|e| e.to_string())
+        let db_path = self.db_path.clone();
+        let store = self.store_mut()?;
+        with_state_lock(&db_path, || {
+            store.set_master_password(password, KdfParams::default())
+        })
+        .map_err(|e| e.to_string())
     }
 
     pub fn disable_master_password(&mut self) -> Result<(), String> {
-        self.store_mut()?
-            .disable_master_password(true)
-            .map_err(|e| e.to_string())
+        let db_path = self.db_path.clone();
+        let store = self.store_mut()?;
+        with_state_lock(&db_path, || store.disable_master_password(true)).map_err(|e| e.to_string())
     }
 
     pub fn register_shell(&self) -> Result<(), String> {
@@ -975,12 +985,13 @@ impl AppController {
     pub fn remove_selected_records(&mut self) -> Result<usize, String> {
         let ids: Vec<String> = self.selected_record_ids.iter().cloned().collect();
         let count = ids.len();
+        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         for id in &ids {
             let _ = store.remove_record(id);
             let _ = delete_recovery_key(id);
         }
-        store.save().map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         for id in &ids {
             cancel_relock(&self.db_path, id);
         }
@@ -1047,7 +1058,7 @@ impl AppController {
     }
 
     pub fn preferred_unlock_auto_lock(&self) -> Option<u64> {
-        let path = self.pending_unlock_path.as_ref()?;
+        let path = self.pending_unlock_paths.first()?;
         if let Some(store) = self.store.as_ref()
             && let Some(rec) = store.records().iter().rev().find(|r| &r.vault_path == path)
         {
@@ -1205,6 +1216,10 @@ fn sync_record_recovery(id: &str, create_recovery: bool, recovery_key: Option<Ze
         }
         None => {}
     }
+}
+
+fn save_store_locked(db_path: &Path, store: &VaultStore) -> vault_db::DbResult<()> {
+    with_state_lock(db_path, || store.save())
 }
 
 fn simple_path_hash(path: &Path) -> u64 {

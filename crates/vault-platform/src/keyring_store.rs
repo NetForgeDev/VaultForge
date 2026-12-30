@@ -124,27 +124,13 @@ const QUEUE_KEY_ACCOUNT: &str = "queue-key";
 /// so large JSON payloads never hit credential-store size limits (e.g. 2,560 bytes on Windows).
 pub fn load_or_create_queue_key() -> PlatformResult<Zeroizing<[u8; 32]>> {
     if let Some(hex) = load_profile_secret(QUEUE_KEY_ACCOUNT)?
-        && let Some(bytes) = decode_hex_32(hex.as_str())
+        && let Some(bytes) = vault_core::crypto::decode_hex_array::<32>(hex.as_str())
     {
-        return Ok(Zeroizing::new(bytes));
+        return Ok(bytes);
     }
     let key =
         vault_core::crypto::random_bytes::<32>().map_err(|e| PlatformError::Os(e.to_string()))?;
     let hex = Zeroizing::new(vault_core::crypto::hex_encode(&key));
     store_profile_secret(QUEUE_KEY_ACCOUNT, hex.as_str())?;
     Ok(Zeroizing::new(key))
-}
-
-fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        let hi = (pair[0] as char).to_digit(16)? as u8;
-        let lo = (pair[1] as char).to_digit(16)? as u8;
-        out[i] = (hi << 4) | lo;
-    }
-    Some(out)
 }

@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use zeroize::Zeroizing;
@@ -13,7 +13,8 @@ use crate::format::{
     SHIELD_FOOTER_TRAILER_LEN, SecretMetadata, write_header,
 };
 use crate::header_ops::{
-    HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
+    HeaderBuildSpec, decrypt_header_meta, sanitize_file_name, seal_public_header, unix_now_secs,
+    unlock_header_dek,
 };
 use crate::sealed::{
     ProgressTracker, SealedFileEntry, SealedManifest, UnlockedStub, is_os_drive,
@@ -415,6 +416,14 @@ pub fn unlock_drive_in_place(
     unlock_opened_drive_in_place(stub, progress)
 }
 
+pub(crate) fn drive_root_from_stub(vault_path: &Path) -> PathBuf {
+    let parent = vault_path.parent().unwrap_or_else(|| Path::new("."));
+    if parent.file_name().and_then(|n| n.to_str()) == Some(crate::sealed::SEALED_STORAGE_DIR) {
+        return parent.parent().unwrap_or(parent).to_path_buf();
+    }
+    parent.to_path_buf()
+}
+
 pub fn unlock_opened_drive_in_place(
     stub: UnlockedStub,
     progress: Option<&ProgressTracker>,
@@ -422,11 +431,7 @@ pub fn unlock_opened_drive_in_place(
     if !stub.manifest.in_place || !stub.manifest.drive_root {
         return Err(VaultError::InvalidFormat);
     }
-    let drive_root = stub
-        .vault_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
+    let drive_root = drive_root_from_stub(&stub.vault_path);
     unseal_manifest_entries(
         &drive_root,
         &stub.manifest.files,
@@ -463,7 +468,14 @@ fn collect_drive_nested(dir: &Path, prefix: &str, out: &mut Vec<(String, u64)>) 
         if meta.is_dir() {
             collect_drive_nested(&path, &rel, out)?;
         } else if meta.is_file() {
-            out.push((rel, meta.len()));
+            let is_nested_vault = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(crate::format::VAULT_EXTENSION))
+                && crate::engine::is_vault_file(&path);
+            if !is_nested_vault {
+                out.push((rel, meta.len()));
+            }
         }
     }
     Ok(())
@@ -476,15 +488,6 @@ fn shield_aad(header: &PublicHeader) -> Vec<u8> {
     aad.extend_from_slice(&header.password_slot.salt);
     aad.push(u8::from(header.recovery_slot.is_some()));
     aad
-}
-
-fn sanitize_file_name(name: &str) -> VaultResult<&str> {
-    let p = Path::new(name);
-    let mut comps = p.components();
-    match (comps.next(), comps.next()) {
-        (Some(Component::Normal(_)), None) if !name.contains('\0') => Ok(name),
-        _ => Err(VaultError::InvalidFormat),
-    }
 }
 
 #[cfg(test)]

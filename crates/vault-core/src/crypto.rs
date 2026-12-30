@@ -216,6 +216,20 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+pub fn decode_hex_array<const N: usize>(hex: &str) -> Option<Zeroizing<[u8; N]>> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let mut out = Zeroizing::new([0u8; N]);
+    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
 fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),

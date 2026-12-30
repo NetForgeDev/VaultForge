@@ -1,14 +1,11 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
 
-use slint::{
-    ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, TimerMode,
-    VecModel,
-};
+use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode};
 use vault_core::ProgressTracker;
 
 use crate::app_state::{
@@ -17,9 +14,9 @@ use crate::app_state::{
 };
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{
-    UiContext, auto_lock_choice_to_ui, bump_status_gen, format_progress, hide_mode_from_index,
-    hide_mode_to_index, is_status_gen, lock_mode_from_index, lock_mode_to_index,
-    parse_auto_lock_choice, refresh_lists,
+    UiContext, auto_lock_choice_to_ui, bump_status_gen, compute_target_summary,
+    format_profile_names, format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen,
+    lock_mode_from_index, lock_mode_to_index, parse_auto_lock_choice, refresh_lists,
 };
 
 pub(crate) fn open_lock(dash: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
@@ -98,6 +95,8 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     let weak = aw.as_weak();
     let dash_weak = dash.as_weak();
     let status_timer = Rc::new(Timer::default());
+    // Isolate progress tracking per ActionWindow so opening a second popup never hijacks the first job.
+    let local_progress: Arc<Mutex<Option<Arc<ProgressTracker>>>> = Arc::new(Mutex::new(None));
 
     let w_dis = weak.clone();
     let t_dis = Rc::clone(&status_timer);
@@ -109,7 +108,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
         }
     });
 
-    let prog_cancel = Arc::clone(&ctx.active_progress);
+    let prog_cancel = Arc::clone(&local_progress);
     aw.on_cancel_operation(move || {
         if let Ok(slot) = prog_cancel.lock()
             && let Some(t) = slot.as_ref()
@@ -119,7 +118,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     });
 
     let w_pause = weak.clone();
-    let prog_pause = Arc::clone(&ctx.active_progress);
+    let prog_pause = Arc::clone(&local_progress);
     aw.on_toggle_pause(move || {
         if let Ok(slot) = prog_pause.lock()
             && let Some(t) = slot.as_ref()
@@ -133,7 +132,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     });
 
     let w_save = weak.clone();
-    let prog_save = Arc::clone(&ctx.active_progress);
+    let prog_save = Arc::clone(&local_progress);
     aw.on_save_and_pause(move || {
         if let Ok(slot) = prog_save.lock()
             && let Some(t) = slot.as_ref()
@@ -205,6 +204,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     let d_lock = dash_weak.clone();
     let ctx_lock = ctx.clone();
     let t_lock = Rc::clone(&status_timer);
+    let p_lock = Arc::clone(&local_progress);
     aw.on_submit_lock(move || {
         let Some(w) = w_lock.upgrade() else {
             return;
@@ -241,10 +241,14 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
         };
         let tracker = Arc::clone(&job.progress);
         let d_cb = d_lock.clone();
+        let env_lock = PopupEnv {
+            state: Rc::clone(&ctx_lock.state),
+            progress: Arc::clone(&p_lock),
+            status_timer: Rc::clone(&t_lock),
+        };
         spawn_popup_job(
             &w,
-            &ctx_lock,
-            &t_lock,
+            &env_lock,
             tracker,
             "Preparing...",
             move || execute_lock_job(job),
@@ -258,7 +262,6 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                     }
                     let msg = done.message.clone();
                     let is_err = !done.failed_notes.is_empty();
-                    let is_paused = done.is_paused;
                     let has_recovery = done.recovery_key.is_some();
                     let first_vault = done.first_vault_path.clone();
                     st_done.borrow_mut().commit_lock_outcome(done);
@@ -269,7 +272,8 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                         refresh_lists(&d, &st_done.borrow());
                     }
                     set_popup_status(win, timer_done, &msg, is_err);
-                    if (is_paused || !has_recovery) && win.get_auto_close_after_action() {
+                    // Stay open when a recovery key was generated (even on Pause) so the user can copy it.
+                    if !has_recovery && win.get_auto_close_after_action() {
                         let _ = win.hide();
                     }
                 }
@@ -282,6 +286,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     let d_un = dash_weak;
     let ctx_un = ctx.clone();
     let t_un = status_timer;
+    let p_un = local_progress;
     aw.on_submit_unlock(move || {
         let Some(w) = w_un.upgrade() else {
             return;
@@ -289,6 +294,11 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
         let mode = ctx_un.state.borrow().unlock_action_mode;
         let secret = w.get_password_input();
         let use_rec = w.get_unlock_with_recovery();
+        let env_un = PopupEnv {
+            state: Rc::clone(&ctx_un.state),
+            progress: Arc::clone(&p_un),
+            status_timer: Rc::clone(&t_un),
+        };
         match mode {
             UnlockActionMode::Resume => {
                 let job = match ctx_un
@@ -306,8 +316,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 let d_cb = d_un.clone();
                 spawn_popup_job(
                     &w,
-                    &ctx_un,
-                    &t_un,
+                    &env_un,
                     tracker,
                     "Resuming lock...",
                     move || execute_resume_job(job),
@@ -346,8 +355,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 let d_cb = d_un.clone();
                 spawn_popup_job(
                     &w,
-                    &ctx_un,
-                    &t_un,
+                    &env_un,
                     ProgressTracker::new(),
                     "Rolling back...",
                     move || execute_rollback_job(job),
@@ -390,8 +398,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 let d_cb = d_un.clone();
                 spawn_popup_job(
                     &w,
-                    &ctx_un,
-                    &t_un,
+                    &env_un,
                     tracker,
                     "Unlocking...",
                     move || execute_unlock_batch(job),
@@ -432,10 +439,15 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     });
 }
 
+struct PopupEnv {
+    state: Rc<RefCell<AppController>>,
+    progress: Arc<Mutex<Option<Arc<ProgressTracker>>>>,
+    status_timer: Rc<Timer>,
+}
+
 fn spawn_popup_job<T, W, C>(
     aw: &ActionWindow,
-    ctx: &UiContext,
-    status_timer: &Rc<Timer>,
+    env: &PopupEnv,
     tracker: Arc<ProgressTracker>,
     initial_label: &str,
     worker: W,
@@ -445,14 +457,14 @@ fn spawn_popup_job<T, W, C>(
     W: FnOnce() -> Result<T, String> + Send + 'static,
     C: FnOnce(&ActionWindow, &Rc<RefCell<AppController>>, &Timer, Result<T, String>) + 'static,
 {
-    if let Ok(mut slot) = ctx.active_progress.lock() {
+    if let Ok(mut slot) = env.progress.lock() {
         *slot = Some(Arc::clone(&tracker));
     }
     aw.set_is_busy(true);
     aw.set_is_paused(false);
     aw.set_progress_value(0.0);
     aw.set_progress_label(initial_label.into());
-    set_popup_status(aw, status_timer, "", false);
+    set_popup_status(aw, &env.status_timer, "", false);
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -462,9 +474,9 @@ fn spawn_popup_job<T, W, C>(
     let poll_timer = Rc::new(Timer::default());
     let poll_ref = Rc::clone(&poll_timer);
     let weak_poll = aw.as_weak();
-    let st_done = Rc::clone(&ctx.state);
-    let t_done = Rc::clone(status_timer);
-    let prog_done = Arc::clone(&ctx.active_progress);
+    let st_done = Rc::clone(&env.state);
+    let t_done = Rc::clone(&env.status_timer);
+    let prog_done = Arc::clone(&env.progress);
     let mut on_done = Some(on_done);
 
     poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
@@ -503,40 +515,12 @@ fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
     aw.set_has_drive_root(ctrl.has_drive_in_pending_lock());
     aw.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
     aw.set_remaining_unlock_count(unlock_targets.len() as i32);
-    if !ctrl.pending_lock_paths.is_empty() {
-        let count = ctrl.pending_lock_paths.len();
-        aw.set_multi_select(count > 1);
-        aw.set_mixed_unlock_count(unlock_targets.len() as i32);
-        let summary = if !unlock_targets.is_empty() {
-            format!("{count} unlocked · {} locked", unlock_targets.len())
-        } else if count == 1 {
-            format!("Target: {}", ctrl.pending_lock_paths[0].display())
-        } else {
-            format!("{count} items selected")
-        };
+    if let Some((multi, mixed, summary)) = compute_target_summary(ctrl) {
+        if !ctrl.pending_lock_paths.is_empty() {
+            aw.set_multi_select(multi);
+        }
+        aw.set_mixed_unlock_count(mixed);
         aw.set_target_summary(summary.into());
-    } else if !unlock_targets.is_empty() {
-        aw.set_mixed_unlock_count(0);
-        let summary = if unlock_targets.len() == 1 {
-            format!("Container: {}", unlock_targets[0].display())
-        } else {
-            format!(
-                "{} containers selected — next: {}",
-                unlock_targets.len(),
-                unlock_targets[0].display()
-            )
-        };
-        aw.set_target_summary(summary.into());
-    } else if let Some(id) = &ctrl.pending_paused_record_id
-        && let Some(store) = ctrl.store.as_ref()
-        && let Some(rec) = store.records().iter().find(|r| &r.id == id)
-    {
-        let verb = if ctrl.unlock_action_mode == UnlockActionMode::Rollback {
-            "Rollback"
-        } else {
-            "Resume"
-        };
-        aw.set_target_summary(format!("{verb}: {}", rec.original_path.display()).into());
     }
 
     let settings = ctrl
@@ -544,17 +528,7 @@ fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
         .as_ref()
         .map(|s| s.settings())
         .unwrap_or(&ctrl.presets.settings);
-    let mut names = vec![SharedString::from("Custom password")];
-    if let Some(store) = ctrl.store.as_ref() {
-        for p in store.profiles() {
-            names.push(SharedString::from(p.name.as_str()));
-        }
-    } else {
-        for p in &ctrl.presets.profiles {
-            names.push(SharedString::from(p.name.as_str()));
-        }
-    }
-    aw.set_profile_names(ModelRc::from(Rc::new(VecModel::from(names))));
+    aw.set_profile_names(format_profile_names(ctrl));
     aw.set_auto_close_after_action(settings.auto_close_after_action);
     aw.set_theme_index(i32::from(settings.theme_index.min(3)));
 

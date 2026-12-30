@@ -42,8 +42,11 @@ pub(crate) fn open_lock_view(
     timer: &Timer,
     paths: Vec<PathBuf>,
 ) {
-    state.borrow_mut().pending_lock_paths = paths;
-    state.borrow_mut().pending_unlock_path = None;
+    {
+        let mut ctrl = state.borrow_mut();
+        ctrl.pending_lock_paths = paths;
+        ctrl.set_unlock_targets(Vec::new());
+    }
     window.set_recovery_key_output("".into());
     window.set_password_input("".into());
     window.set_view_mode("lock".into());
@@ -171,15 +174,10 @@ pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker)
     }
 }
 
-pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
+pub(crate) fn compute_target_summary(ctrl: &AppController) -> Option<(bool, i32, String)> {
     let unlock_targets = ctrl.unlock_targets();
-    window.set_has_drive_root(ctrl.has_drive_in_pending_lock());
-    window.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
-    window.set_remaining_unlock_count(unlock_targets.len() as i32);
     if !ctrl.pending_lock_paths.is_empty() {
         let count = ctrl.pending_lock_paths.len();
-        window.set_multi_select(count > 1);
-        window.set_mixed_unlock_count(unlock_targets.len() as i32);
         let summary = if !unlock_targets.is_empty() {
             format!("{count} unlocked · {} locked", unlock_targets.len())
         } else if count == 1 {
@@ -187,9 +185,9 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
         } else {
             format!("{count} items selected")
         };
-        window.set_target_summary(summary.into());
-    } else if !unlock_targets.is_empty() {
-        window.set_mixed_unlock_count(0);
+        return Some((count > 1, unlock_targets.len() as i32, summary));
+    }
+    if !unlock_targets.is_empty() {
         let summary = if unlock_targets.len() == 1 {
             format!("Container: {}", unlock_targets[0].display())
         } else {
@@ -199,8 +197,9 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
                 unlock_targets[0].display()
             )
         };
-        window.set_target_summary(summary.into());
-    } else if let Some(id) = &ctrl.pending_paused_record_id
+        return Some((false, 0, summary));
+    }
+    if let Some(id) = &ctrl.pending_paused_record_id
         && let Some(store) = ctrl.store.as_ref()
         && let Some(rec) = store.records().iter().find(|r| &r.id == id)
     {
@@ -209,7 +208,36 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
         } else {
             "Resume"
         };
-        window.set_target_summary(format!("{verb}: {}", rec.original_path.display()).into());
+        return Some((false, 0, format!("{verb}: {}", rec.original_path.display())));
+    }
+    None
+}
+
+pub(crate) fn format_profile_names(ctrl: &AppController) -> ModelRc<SharedString> {
+    let mut names = vec![SharedString::from("Custom password")];
+    if let Some(store) = ctrl.store.as_ref() {
+        for p in store.profiles() {
+            names.push(SharedString::from(p.name.as_str()));
+        }
+    } else {
+        for p in &ctrl.presets.profiles {
+            names.push(SharedString::from(p.name.as_str()));
+        }
+    }
+    ModelRc::from(Rc::new(VecModel::from(names)))
+}
+
+pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
+    let unlock_targets = ctrl.unlock_targets();
+    window.set_has_drive_root(ctrl.has_drive_in_pending_lock());
+    window.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
+    window.set_remaining_unlock_count(unlock_targets.len() as i32);
+    if let Some((multi, mixed, summary)) = compute_target_summary(ctrl) {
+        if !ctrl.pending_lock_paths.is_empty() {
+            window.set_multi_select(multi);
+        }
+        window.set_mixed_unlock_count(mixed);
+        window.set_target_summary(summary.into());
     }
 
     let settings = ctrl
@@ -268,7 +296,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             window.set_selected_profile_index(0);
             apply_auto_lock_to_ui(window, None);
         }
-    } else if ctrl.pending_unlock_path.is_some() {
+    } else if !ctrl.unlock_targets().is_empty() {
         apply_auto_lock_to_ui(window, ctrl.preferred_unlock_auto_lock());
     }
 }

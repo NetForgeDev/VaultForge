@@ -64,16 +64,21 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheck, String
 
     let version_str = latest.to_string();
     let wanted = current_asset_name(&version_str);
-    let fallback = format!(
-        "VaultForge-{version_str}-{}-{}-portable.exe",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
+    let fallback = cfg!(target_os = "windows").then(|| {
+        format!(
+            "VaultForge-{version_str}-windows-{}-portable.exe",
+            std::env::consts::ARCH
+        )
+    });
     let matched = release
         .assets
         .iter()
         .find(|a| a.name == wanted)
-        .or_else(|| release.assets.iter().find(|a| a.name == fallback));
+        .or_else(|| {
+            fallback
+                .as_deref()
+                .and_then(|fb| release.assets.iter().find(|a| a.name == fb))
+        });
     let checksums = release
         .assets
         .iter()

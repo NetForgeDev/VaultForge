@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use zeroize::Zeroizing;
@@ -13,7 +13,8 @@ use crate::format::{
     SecretMetadata,
 };
 use crate::header_ops::{
-    HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
+    HeaderBuildSpec, decrypt_header_meta, sanitize_file_name, seal_public_header, unix_now_secs,
+    unlock_header_dek,
 };
 use crate::sealed::ProgressTracker;
 
@@ -343,15 +344,6 @@ pub(crate) fn chunk_aad(index: u32, payload_size: u64) -> [u8; 12] {
     aad[..4].copy_from_slice(&index.to_le_bytes());
     aad[4..].copy_from_slice(&payload_size.to_le_bytes());
     aad
-}
-
-fn sanitize_file_name(name: &str) -> VaultResult<&str> {
-    let p = Path::new(name);
-    let mut comps = p.components();
-    match (comps.next(), comps.next()) {
-        (Some(Component::Normal(_)), None) if !name.contains('\0') => Ok(name),
-        _ => Err(VaultError::InvalidFormat),
-    }
 }
 
 #[cfg(test)]

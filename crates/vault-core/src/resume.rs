@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{KEY_LEN, decrypt_bytes, derive_chunk_nonce, encrypt_bytes};
 use crate::engine::{LockResult, UnlockSecret};
-use crate::error::{VaultError, VaultResult};
+use crate::error::{RedactedSecret, VaultError, VaultResult};
 use crate::format::{FULL_FOOTER_MAGIC, PublicHeader, read_header, write_header};
 use crate::inplace_full::{TAG_LEN, chunk_aad, rollback_encrypted, unlock_dek};
 use crate::sealed::ProgressTracker;
@@ -95,6 +95,7 @@ pub(crate) fn run_new_in_place_lock(req: NewInPlaceLock<'_>) -> VaultResult<Lock
         .read(true)
         .write(true)
         .open(req.source)?;
+    let recovery = req.recovery_key.map(RedactedSecret::new);
     let res = encrypt_chunk_range(
         &mut file,
         &mut journal,
@@ -105,6 +106,7 @@ pub(crate) fn run_new_in_place_lock(req: NewInPlaceLock<'_>) -> VaultResult<Lock
         req.num_chunks,
         req.chunk_size,
         req.payload_size,
+        recovery.as_ref(),
         req.progress,
     );
     finalize_or_abort(
@@ -114,7 +116,7 @@ pub(crate) fn run_new_in_place_lock(req: NewInPlaceLock<'_>) -> VaultResult<Lock
         req.source,
         req.vault_path,
         &resume_path,
-        req.recovery_key,
+        recovery.map(RedactedSecret::into_inner),
         req.progress,
     )
 }
@@ -125,7 +127,7 @@ pub fn resume_lock_file(
     secret: UnlockSecret<'_>,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<LockResult> {
-    let (mut state, header_bytes) = read_resume_state(resume_path)?;
+    let (mut state, _) = read_resume_state(resume_path)?;
     let dek = unlock_dek(&state.header, secret)?;
     let chunk_size = state.chunk_size as usize;
     let payload_size = state.payload_size;
@@ -155,9 +157,9 @@ pub fn resume_lock_file(
         state.num_chunks,
         chunk_size,
         payload_size,
+        None,
         progress,
     );
-    let _ = header_bytes;
     let vault_path = state.vault_path.clone();
     finalize_or_abort(
         res,
@@ -209,6 +211,7 @@ fn encrypt_chunk_range(
     num_chunks: u32,
     chunk_size: usize,
     payload_size: u64,
+    recovery_key: Option<&RedactedSecret>,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<()> {
     let mut buf = vec![0u8; chunk_size];
@@ -219,6 +222,7 @@ fn encrypt_chunk_range(
                 resume_path: resume_path.to_path_buf(),
                 completed_chunks: idx,
                 total_chunks: num_chunks,
+                recovery_key: recovery_key.cloned(),
             });
         }
         if progress.is_some_and(ProgressTracker::wait_while_paused) {
@@ -239,6 +243,7 @@ fn encrypt_chunk_range(
                 resume_path: resume_path.to_path_buf(),
                 completed_chunks: idx,
                 total_chunks: num_chunks,
+                recovery_key: recovery_key.cloned(),
             });
         }
 

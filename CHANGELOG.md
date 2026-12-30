@@ -4,6 +4,27 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.5] - 2026-12-30
+
+### Fixed
+- **Full AES directory staging name (`archive.rs`, `engine.rs`):** Preserved the original directory name when archiving staged `.vfglock` directories with `remove_source = true`, with a regression test covering full lock/unlock round-trip.
+- **Linux Auto-Lock idle parsing (`linux.rs`):** Parsed only the numeric value token from `gdbus` output (e.g. `(uint32 12345,)`) so the `32`/`64` type prefix is no longer concatenated into the idle duration, with unit tests.
+- **Linux Recent bookmarks cleanup (`linux.rs`):** Matched exact percent-encoded `href="file://..."` attributes in `recently-used.xbel` instead of substring matching, and escaped desktop-entry `Exec` paths.
+- **Windows Recent shortcut cleanup (`windows.rs`):** Moved the drive-root guard (`target.file_name().is_none()`) out of the missing-`APPDATA` branch so locking a drive never removes unrelated `.lnk` entries, and matched against the full target path inside `.lnk` data instead of bare filename stems.
+- **Whole-drive `Stealth` stub resolution (`jobs.rs`, `shield.rs`, `sealed.rs`):** Kept whole-drive stubs directly at `<root>/Drive.vfg` and resolved `.vaultforge-data` parents safely via `drive_root_from_stub`, preventing failed unlocks and ACL cleanup.
+- **Recovery Key preservation on `Save & Exit` (`error.rs`, `resume.rs`, `jobs.rs`, `action_popup.rs`, `callbacks.rs`):** Preserved generated recovery keys inside `VaultError::Paused` (wrapped in `RedactedSecret` so `Debug` prints `[REDACTED]`), saved them to the OS keyring, and kept the popup open so users can copy the key even when auto-close is enabled.
+- **Eliminated redundant Argon2id derivation (`engine.rs`):** Delegated `FullStream && remove_source` to `inplace_full::lock_file_in_place` before `build_header` so keys are derived once instead of twice.
+- **Cleared stale unlock targets & isolated popup progress (`controller.rs`, `ui_helpers.rs`, `action_popup.rs`):** Removed the redundant `pending_unlock_path` field, ensured `open_lock_view` clears unlock targets, isolated `ProgressTracker` per `ActionWindow` (with `PopupEnv`), and persisted `reuse_recovery_key` / `create_recovery` when rotating a key with **`New Key`**.
+- **Unlock failure attribute restoration (`adapter.rs`, `windows.rs`, `jobs.rs`):** Added `PlatformAdapter::get_hidden_flags` to restore `Hidden` / `Hidden + System` attributes on wrong password, replaced fragile string matching in `execute_unlock_batch` with typed `UnlockErr`, and stopped stacking duplicate `*S-1-1-0` deny ACEs on NTFS `Shield Lock` failures.
+- **Nested vault handling & updater fallback (`shield.rs`, `updater.rs`):** Skipped already-locked `.vfg` files when scanning subdirectories for Quick Vault drive locks, and limited the `-portable.exe` fallback asset lookup to Windows.
+
+### Changed
+- **Cross-process state locking (`pending_sync.rs`, `relock.rs`, `controller.rs`):** Guarded queue files (`pending-sync.enc`, `relock-specs.enc`, `relock-queue.json`) and `vault-db.vdb` writes with `.vaultforge.lock` (`with_state_lock`, including stale-lock reclamation).
+- **Zero-shell Windows URL opening (`windows.rs`):** Replaced `cmd /C start` with Win32 `ShellExecuteW`.
+- **Shared helpers & DRY cleanup (`vault-core`, `vault-db`, `vault-platform`, `vault-app`):** Reused `sanitize_file_name`, `temp_sibling_path`, `unix_now_secs`, `decode_hex_array`, `compute_target_summary`, and `format_profile_names`.
+- **Release & installer hardening (`release.yml`, `VaultForge.iss`):** Added `cargo test --workspace` before `build-core` packaging and switched the Windows installer to try graceful `taskkill /T` before forced `/F /T`.
+- **Docs alignment (`README.md`, `AGENTS.md`):** Corrected recovery key documentation to 120-bit Crockford Base32 (legacy 160-bit hex supported), documented `vault-presets.json` tradeoffs, and synced module/invariant descriptions.
+
 ## [1.8.2] - 2026-12-29
 
 ### Changed

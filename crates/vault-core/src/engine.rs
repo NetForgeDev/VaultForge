@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
@@ -13,7 +13,8 @@ use crate::format::{
     has_quick_footer_magic, read_header, write_header,
 };
 use crate::header_ops::{
-    HeaderBuildSpec, decrypt_header_meta, seal_public_header, unix_now_secs, unlock_header_dek,
+    HeaderBuildSpec, decrypt_header_meta, sanitize_file_name, seal_public_header,
+    temp_sibling_path, unix_now_secs, unlock_header_dek,
 };
 
 const TAG_LEN: usize = 16;
@@ -131,15 +132,16 @@ pub fn lock_path(
         )));
     }
 
+    // Delegate before build_header so Argon2id is not derived twice and discarded.
+    if opts.mode == LockMode::FullStream && opts.remove_source {
+        return crate::inplace_full::lock_file_in_place(source, vault_path, opts, None);
+    }
+
     let original_name = file_name_utf8(source)?;
     let payload_size = meta.len();
     let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
     let (header, recovery_key) =
         build_header(&dek, original_name, ItemKind::File, payload_size, opts)?;
-
-    if opts.mode == LockMode::FullStream && opts.remove_source {
-        return crate::inplace_full::lock_file_in_place(source, vault_path, opts, None);
-    }
 
     // In-place QuickHeader: encrypt only the leading chunk and append a tiny footer (zero body copy).
     if opts.mode == LockMode::QuickHeader && opts.remove_source {
@@ -241,7 +243,8 @@ pub fn lock_bundle_with_progress(
     };
 
     let dek = Zeroizing::new(random_bytes::<KEY_LEN>()?);
-    let (header, recovery_key) = build_header(&dek, display_name, kind, 0, &effective_opts)?;
+    let (header, recovery_key) =
+        build_header(&dek, display_name.clone(), kind, 0, &effective_opts)?;
 
     // Stage a single directory via atomic rename before packing so no file can be added/deleted mid-lock.
     let staged_dir = if effective_opts.remove_source
@@ -266,6 +269,8 @@ pub fn lock_bundle_with_progress(
         None => sources.iter().map(|p| (*p).to_path_buf()).collect(),
     };
     let pack_refs: Vec<&Path> = pack_sources.iter().map(PathBuf::as_path).collect();
+    // Preserve the original directory name inside the archive instead of the `.vfglock` staging name.
+    let pack_root_name = staged_dir.as_ref().map(|_| display_name.as_str());
 
     let temp_path = temp_sibling_path(vault_path);
     let result = (|| -> VaultResult<()> {
@@ -278,7 +283,7 @@ pub fn lock_bundle_with_progress(
             header.stream_nonce_prefix,
             effective_opts.chunk_size,
         );
-        archive::pack_paths_with_progress(&pack_refs, &mut enc, progress)?;
+        archive::pack_paths_with_root_name(&pack_refs, pack_root_name, &mut enc, progress)?;
         let mut out = enc.finish()?;
         out.flush()?;
         out.get_ref().sync_all()?;
@@ -713,26 +718,6 @@ pub(crate) fn unique_restored_path(dest_dir: &Path, name: &str) -> PathBuf {
     base
 }
 
-fn sanitize_file_name(name: &str) -> VaultResult<&str> {
-    let p = Path::new(name);
-    let mut comps = p.components();
-    match (comps.next(), comps.next()) {
-        (Some(Component::Normal(_)), None) if !name.contains('\0') => Ok(name),
-        _ => Err(VaultError::InvalidFormat),
-    }
-}
-
-fn temp_sibling_path(target: &Path) -> PathBuf {
-    let nonce = random_bytes::<4>().unwrap_or([0x5a; 4]);
-    let suffix = format!(
-        ".{:02x}{:02x}{:02x}{:02x}.tmp",
-        nonce[0], nonce[1], nonce[2], nonce[3]
-    );
-    let mut name = target.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    target.with_file_name(name)
-}
-
 struct ChunkedEncryptWriter<W: Write> {
     inner: W,
     dek: Zeroizing<[u8; KEY_LEN]>,
@@ -1028,6 +1013,29 @@ mod tests {
             unlock_vault_with_options(&vault, &dir, UnlockSecret::Password("fast-pw"), true)?;
         assert!(!vault.exists());
         assert_eq!(fs::read(&unlocked.restored_path)?, original);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn full_stream_directory_remove_source_preserves_original_name() -> VaultResult<()> {
+        let dir = unique_temp_dir("dir_rm")?;
+        let folder = dir.join("MyDocs");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("hello.txt"), b"keep folder name")?;
+        let vault = dir.join("MyDocs.vfg");
+        let mut opts = test_opts("pw", LockMode::FullStream);
+        opts.remove_source = true;
+
+        lock_path(&folder, &vault, &opts)?;
+        assert!(!folder.exists());
+        let unlocked = unlock_vault(&vault, &dir, UnlockSecret::Password("pw"))?;
+        assert_eq!(unlocked.restored_path, dir.join("MyDocs"));
+        assert_eq!(
+            fs::read(unlocked.restored_path.join("hello.txt"))?,
+            b"keep folder name"
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

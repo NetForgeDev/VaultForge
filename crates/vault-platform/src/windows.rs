@@ -130,8 +130,7 @@ impl PlatformAdapter for WindowsAdapter {
 
     fn open_url(&self, url: &str) -> PlatformResult<()> {
         validate_http_url(url)?;
-        Command::new("cmd").args(["/C", "start", "", url]).spawn()?;
-        Ok(())
+        open_url_shell(url)
     }
 
     fn primary_screen_size(&self) -> Option<(u32, u32)> {
@@ -140,6 +139,10 @@ impl PlatformAdapter for WindowsAdapter {
 
     fn set_hidden_flags(&self, path: &Path, hidden: bool, system: bool) -> PlatformResult<()> {
         apply_hidden_flags(path, hidden, system)
+    }
+
+    fn get_hidden_flags(&self, path: &Path) -> Option<(bool, bool)> {
+        query_hidden_flags(path)
     }
 
     fn set_access_denied(&self, path: &Path, denied: bool) -> PlatformResult<()> {
@@ -233,6 +236,41 @@ fn notify_explorer_assoc_changed() {
 }
 
 #[allow(unsafe_code)]
+fn open_url_shell(url: &str) -> PlatformResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let op: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(url)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `op` and `target` are valid null-terminated UTF-16 strings living for the call.
+    let res = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 {
+        return Err(PlatformError::Os(format!(
+            "ShellExecuteW failed with code {}",
+            res as isize
+        )));
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
 fn notify_path_attributes_changed(path: &Path) {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -305,6 +343,29 @@ fn apply_hidden_flags(path: &Path, hidden: bool, system: bool) -> PlatformResult
         return Err(PlatformError::Os("SetFileAttributesW failed".to_owned()));
     }
     Ok(())
+}
+
+#[allow(unsafe_code)]
+fn query_hidden_flags(path: &Path) -> Option<(bool, bool)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a valid null-terminated UTF-16 string living for the call.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return None;
+    }
+    Some((
+        (attrs & FILE_ATTRIBUTE_HIDDEN) != 0,
+        (attrs & FILE_ATTRIBUTE_SYSTEM) != 0,
+    ))
 }
 
 fn apply_access_denied(path: &Path, denied: bool) -> PlatformResult<()> {
@@ -612,11 +673,11 @@ fn is_ntfs_volume(path: &Path) -> bool {
 }
 
 fn remove_windows_recent_links(target: &Path) -> usize {
+    // Drive roots have no filename; matching "e:\" inside .lnk files would delete unrelated docs.
+    if target.file_name().is_none() {
+        return 0;
+    }
     let Some(appdata) = std::env::var_os("APPDATA") else {
-        // Drive roots have no filename; matching "e:\" inside .lnk files would delete unrelated docs.
-        if target.file_name().is_none() {
-            return 0;
-        }
         return 0;
     };
     let recent_dir = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent");
@@ -624,14 +685,6 @@ fn remove_windows_recent_links(target: &Path) -> usize {
         return 0;
     };
 
-    let target_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    let target_stem = target
-        .file_stem()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase());
     let full_lower = target.to_string_lossy().to_ascii_lowercase();
     let full_ascii = full_lower.as_bytes();
     let full_utf16: Vec<u8> = full_lower
@@ -649,22 +702,13 @@ fn remove_windows_recent_links(target: &Path) -> usize {
         {
             continue;
         }
-        let lnk_stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase());
-        let name_match = lnk_stem.as_deref().is_some_and(|ls| {
-            target_name.as_deref() == Some(ls) || target_stem.as_deref() == Some(ls)
-        });
-        let content_match = if !name_match && let Ok(bytes) = std::fs::read(&path) {
-            let lower_bytes: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
-            contains_subslice(&lower_bytes, full_ascii)
-                || contains_subslice(&lower_bytes, &full_utf16)
-        } else {
-            false
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
         };
-
-        if (name_match || content_match) && std::fs::remove_file(&path).is_ok() {
+        let lower_bytes: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
+        let content_match = contains_subslice(&lower_bytes, full_ascii)
+            || contains_subslice(&lower_bytes, &full_utf16);
+        if content_match && std::fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }

@@ -14,8 +14,9 @@ pub use engine::{
     lock_bundle_with_progress, lock_path, resolve_vault_target, unlock_vault,
     unlock_vault_with_progress,
 };
-pub use error::{VaultError, VaultResult};
+pub use error::{RedactedSecret, VaultError, VaultResult};
 pub use format::{ItemKind, KdfParams, LockMode, PublicHeader, SecretMetadata};
+pub use header_ops::{temp_sibling_path, unix_now_secs};
 pub use resume::{
     RESUME_EXTENSION, ResumeSummary, inspect_resume, resume_lock_file, resume_sibling_path,
     rollback_resumed_lock,

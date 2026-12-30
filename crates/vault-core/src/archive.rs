@@ -23,6 +23,15 @@ pub fn pack_paths_with_progress<W: Write>(
     writer: &mut W,
     progress: Option<&ProgressTracker>,
 ) -> VaultResult<u64> {
+    pack_paths_with_root_name(roots, None, writer, progress)
+}
+
+pub fn pack_paths_with_root_name<W: Write>(
+    roots: &[&Path],
+    single_root_name: Option<&str>,
+    writer: &mut W,
+    progress: Option<&ProgressTracker>,
+) -> VaultResult<u64> {
     if roots.is_empty() {
         return Err(VaultError::InvalidPath(
             "no input paths provided".to_owned(),
@@ -44,10 +53,13 @@ pub fn pack_paths_with_progress<W: Write>(
         if progress.is_some_and(ProgressTracker::wait_while_paused) {
             return Err(VaultError::Cancelled);
         }
-        let name = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| VaultError::InvalidPath(root.display().to_string()))?;
+        let name = match (roots.len(), single_root_name) {
+            (1, Some(override_name)) if !override_name.is_empty() => override_name,
+            _ => root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| VaultError::InvalidPath(root.display().to_string()))?,
+        };
         let meta = fs::symlink_metadata(root)?;
         if meta.file_type().is_symlink() {
             return Err(VaultError::InvalidPath(format!(

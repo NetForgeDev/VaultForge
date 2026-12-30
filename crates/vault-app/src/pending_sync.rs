@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 const LEGACY_PENDING_INDEX_FILE: &str = "pending-sync.json";
 const PENDING_SYNC_ENC_FILE: &str = "pending-sync.enc";
 const PENDING_AAD: &[u8] = b"VF-PENDING-SYNC-V1";
+const STATE_LOCK_FILE: &str = ".vaultforge.lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingRecordData {
@@ -95,12 +96,51 @@ pub enum PendingSyncEvent {
 
 /// Persists event payloads in an AES-256-GCM encrypted file keyed by the OS keyring
 /// so large paths never hit OS credential-store blob size limits.
+pub(crate) fn with_state_lock<R, F: FnOnce() -> R>(db_path: &Path, f: F) -> R {
+    let dir = queue_dir(db_path);
+    let _ = fs::create_dir_all(&dir);
+    let lock_path = dir.join(STATE_LOCK_FILE);
+    let mut acquired = false;
+    for _ in 0..100 {
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&lock_path)
+        {
+            Ok(_) => {
+                acquired = true;
+                break;
+            }
+            Err(_) => {
+                // Reclaim stale lock files left behind by a crashed or force-killed process.
+                if let Ok(meta) = fs::metadata(&lock_path)
+                    && let Ok(modified) = meta.modified()
+                    && modified
+                        .elapsed()
+                        .is_ok_and(|d| d > std::time::Duration::from_secs(10))
+                {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+    }
+    let result = f();
+    if acquired {
+        let _ = fs::remove_file(&lock_path);
+    }
+    result
+}
+
 pub fn enqueue_event(db_path: &Path, event: &PendingSyncEvent) {
-    let path = queue_dir(db_path).join(PENDING_SYNC_ENC_FILE);
-    let mut events: Vec<PendingSyncEvent> =
-        load_encrypted_json(&path, PENDING_AAD).unwrap_or_default();
-    events.push(event.clone());
-    let _ = save_encrypted_json(&path, PENDING_AAD, &events);
+    with_state_lock(db_path, || {
+        let path = queue_dir(db_path).join(PENDING_SYNC_ENC_FILE);
+        let mut events: Vec<PendingSyncEvent> =
+            load_encrypted_json(&path, PENDING_AAD).unwrap_or_default();
+        events.push(event.clone());
+        let _ = save_encrypted_json(&path, PENDING_AAD, &events);
+    });
 }
 
 pub fn has_pending_events(db_path: &Path) -> bool {
@@ -109,28 +149,30 @@ pub fn has_pending_events(db_path: &Path) -> bool {
 }
 
 pub fn drain_events(db_path: &Path) -> Vec<PendingSyncEvent> {
-    let dir = queue_dir(db_path);
-    let enc_path = dir.join(PENDING_SYNC_ENC_FILE);
-    let mut events: Vec<PendingSyncEvent> =
-        load_encrypted_json(&enc_path, PENDING_AAD).unwrap_or_default();
-    let _ = fs::remove_file(&enc_path);
+    with_state_lock(db_path, || {
+        let dir = queue_dir(db_path);
+        let enc_path = dir.join(PENDING_SYNC_ENC_FILE);
+        let mut events: Vec<PendingSyncEvent> =
+            load_encrypted_json(&enc_path, PENDING_AAD).unwrap_or_default();
+        let _ = fs::remove_file(&enc_path);
 
-    // Drain any legacy keyring-backed entries left by <= 1.7.0 installs.
-    let legacy_index = dir.join(LEGACY_PENDING_INDEX_FILE);
-    if let Ok(bytes) = fs::read(&legacy_index)
-        && let Ok(ids) = serde_json::from_slice::<Vec<String>>(&bytes)
-    {
-        for id in ids {
-            if let Ok(Some(raw)) = load_pending_sync(&id)
-                && let Ok(ev) = serde_json::from_str::<PendingSyncEvent>(raw.as_str())
-            {
-                events.push(ev);
+        // Drain any legacy keyring-backed entries left by <= 1.7.0 installs.
+        let legacy_index = dir.join(LEGACY_PENDING_INDEX_FILE);
+        if let Ok(bytes) = fs::read(&legacy_index)
+            && let Ok(ids) = serde_json::from_slice::<Vec<String>>(&bytes)
+        {
+            for id in ids {
+                if let Ok(Some(raw)) = load_pending_sync(&id)
+                    && let Ok(ev) = serde_json::from_str::<PendingSyncEvent>(raw.as_str())
+                {
+                    events.push(ev);
+                }
+                let _ = delete_pending_sync(&id);
             }
-            let _ = delete_pending_sync(&id);
+            let _ = fs::remove_file(&legacy_index);
         }
-        let _ = fs::remove_file(&legacy_index);
-    }
-    events
+        events
+    })
 }
 
 pub(crate) fn load_encrypted_json<T: DeserializeOwned>(path: &Path, aad: &[u8]) -> Option<T> {

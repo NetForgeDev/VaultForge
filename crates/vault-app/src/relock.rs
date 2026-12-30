@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::app_state::{LockJob, execute_lock_job};
 use crate::pending_sync::{
     PendingRecordData, PendingSyncEvent, enqueue_event, load_encrypted_json, queue_dir,
-    save_encrypted_json, zeroizing_string,
+    save_encrypted_json, with_state_lock, zeroizing_string,
 };
 use crate::presets::{ItemLockPreset, PublicPresets, presets_dir_from_db};
 
@@ -98,29 +98,36 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
         cancel_relock(db_path, &spec.id);
         return;
     }
-    let mut specs = load_all_specs(db_path);
-    specs.insert(spec.id.clone(), spec.clone());
-    if save_all_specs(db_path, &specs).is_err() {
-        return;
-    }
+    let saved = with_state_lock(db_path, || {
+        let mut specs = load_all_specs(db_path);
+        specs.insert(spec.id.clone(), spec.clone());
+        if save_all_specs(db_path, &specs).is_err() {
+            return false;
+        }
 
-    let mut entries = load_queue(db_path);
-    upsert_entry(
-        &mut entries,
-        QueueEntry {
-            id: spec.id.clone(),
-            timeout_secs: spec.timeout_secs,
-        },
-    );
-    save_queue(db_path, &entries);
-    notify_agent_state(true);
+        let mut entries = load_queue(db_path);
+        upsert_entry(
+            &mut entries,
+            QueueEntry {
+                id: spec.id.clone(),
+                timeout_secs: spec.timeout_secs,
+            },
+        );
+        save_queue(db_path, &entries);
+        true
+    });
+    if saved {
+        notify_agent_state(true);
+    }
 }
 
 /// Stores an encrypted relock recipe for `Lock on Close` / `Lock All Now` without adding an idle timer.
 pub fn save_manual_relock(db_path: &Path, spec: &RelockSpec) {
-    let mut specs = load_all_specs(db_path);
-    specs.insert(spec.id.clone(), spec.clone());
-    let _ = save_all_specs(db_path, &specs);
+    with_state_lock(db_path, || {
+        let mut specs = load_all_specs(db_path);
+        specs.insert(spec.id.clone(), spec.clone());
+        let _ = save_all_specs(db_path, &specs);
+    });
 }
 
 pub fn pending_relock_count(db_path: &Path) -> usize {
@@ -129,24 +136,28 @@ pub fn pending_relock_count(db_path: &Path) -> usize {
 
 pub fn cancel_relock(db_path: &Path, record_id: &str) {
     let _ = delete_relock_spec(record_id);
-    let mut specs = load_all_specs(db_path);
-    if specs.remove(record_id).is_some() {
-        let _ = save_all_specs(db_path, &specs);
-    }
-    let mut entries = load_queue(db_path);
-    let before = entries.len();
-    entries.retain(|e| e.id != record_id);
-    if entries.len() != before {
-        save_queue(db_path, &entries);
-    }
+    with_state_lock(db_path, || {
+        let mut specs = load_all_specs(db_path);
+        if specs.remove(record_id).is_some() {
+            let _ = save_all_specs(db_path, &specs);
+        }
+        let mut entries = load_queue(db_path);
+        let before = entries.len();
+        entries.retain(|e| e.id != record_id);
+        if entries.len() != before {
+            save_queue(db_path, &entries);
+        }
+    });
 }
 
 pub fn clear_all_relocks(db_path: &Path) {
-    for entry in load_queue(db_path) {
-        let _ = delete_relock_spec(&entry.id);
-    }
-    let _ = fs::remove_file(specs_path(db_path));
-    save_queue(db_path, &[]);
+    with_state_lock(db_path, || {
+        for entry in load_queue(db_path) {
+            let _ = delete_relock_spec(&entry.id);
+        }
+        let _ = fs::remove_file(specs_path(db_path));
+        save_queue(db_path, &[]);
+    });
 }
 
 /// Ensures the headless agent is running when items await auto-lock; when the queue is empty
@@ -249,22 +260,27 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
     }
 
     if let Some((rec, new_rk)) = outcome.new_records.into_iter().next() {
-        if !VaultStore::is_encrypted(&paths.db_path).unwrap_or(true)
-            && let Ok(mut store) = VaultStore::open_or_create(&paths.db_path, None)
-        {
-            let target_id = store
-                .records()
-                .iter()
-                .find(|r| r.id == spec.id || r.original_path == rec.original_path)
-                .map(|r| r.id.clone());
-            let saved_id = match target_id {
-                Some(id) => {
-                    let _ = store.set_record_state(&id, ItemState::Locked);
-                    let _ = store.relocate_record(&id, rec.vault_path);
-                    Some(id)
-                }
-                None => store.upsert_record(rec).ok(),
-            };
+        if !VaultStore::is_encrypted(&paths.db_path).unwrap_or(true) {
+            let saved_id = with_state_lock(&paths.db_path, || {
+                let Ok(mut store) = VaultStore::open_or_create(&paths.db_path, None) else {
+                    return None;
+                };
+                let target_id = store
+                    .records()
+                    .iter()
+                    .find(|r| r.id == spec.id || r.original_path == rec.original_path)
+                    .map(|r| r.id.clone());
+                let saved_id = match target_id {
+                    Some(id) => {
+                        let _ = store.set_record_state(&id, ItemState::Locked);
+                        let _ = store.relocate_record(&id, rec.vault_path);
+                        Some(id)
+                    }
+                    None => store.upsert_record(rec).ok(),
+                };
+                let _ = store.save();
+                saved_id
+            });
             if let Some(id) = saved_id {
                 match new_rk {
                     Some(key) => {
@@ -275,7 +291,6 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
                     }
                 }
             }
-            let _ = store.save();
         } else {
             // Queue the relocked record & its fresh Recovery Key for Dashboard unlock sync.
             let data = PendingRecordData::from_new_record(&rec, new_rk.as_ref());

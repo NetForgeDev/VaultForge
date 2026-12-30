@@ -31,12 +31,12 @@ Keep strict one-way dependencies:
 
 - `crates/vault-core` — pure Rust crypto, `.vfg` container format, key wrapping, Recovery Key, streaming/quick lock engines. **Must NOT depend on UI, DB, or OS shell crates.**
 - `crates/vault-db` — local index for locked items, profiles, and auto-lock rules (encrypted when Master Password is enabled).
-- `crates/vault-ipc` — single-instance collector (Named Pipe / Unix Socket) for multi-selection right-click and UI↔Agent messaging.
-- `crates/vault-platform` — `PlatformAdapter` trait + `windows.rs` / `macos.rs` / `linux.rs` (context menus, file associations, idle detection, icons).
+- `crates/vault-ipc` — single-instance collector (Named Pipe / Unix Socket) for multi-selection right-click and single-instance agent locking (`AgentPing` stale-socket check on macOS; idle queue is polled from `relock-queue.json`).
+- `crates/vault-platform` — `PlatformAdapter` trait + `keyring_store.rs` + `windows.rs` / `macos.rs` / `linux.rs` (context menus, file associations, idle detection, OS keyring, icons).
 - `crates/vault-agent` — headless on-demand user-session background agent for Auto-Lock; exits when no unlocked item awaits relock.
 - `crates/vault-app` — CLI entry, Slint unlock/lock popup, and management dashboard.
   - Includes `ui/components.slint` (custom design system), `About` tab, GitHub Releases updater (`updater.rs` with mandatory `SHA256SUMS.txt` verification), and encrypted backup/restore (`VFBAK1:` / `.vfbak`).
-  - Organized into `main.rs`, `controller.rs`, `jobs.rs`, `job_types.rs`, `ui_helpers.rs`, `callbacks.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, `updater.rs`, and modular `ui/*.slint` components (`types`, `components`, `master`, `lock_popup`, `unlock_popup`, `items_tab`, `profiles_tab`, `settings_tab`, `about_tab`, `modals`).
+  - Organized into `main.rs`, `action_popup.rs`, `app_state.rs`, `controller.rs`, `jobs.rs`, `job_types.rs`, `ui_helpers.rs`, `callbacks.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, `updater.rs`, and modular `ui/*.slint` components (`types`, `components`, `master`, `lock_popup`, `unlock_popup`, `action_window`, `items_tab`, `profiles_tab`, `settings_tab`, `about_tab`, `modals`).
 - `.github/workflows/` — cross-platform `ci.yml` and tag-triggered `release.yml` generating `SHA256SUMS.txt`.
 
 ## Core Design Invariants
@@ -51,6 +51,8 @@ Keep strict one-way dependencies:
 - **Self-contained Shield / in-place folder & drive locks (`shield.rs`):** Avoid creating `.vaultforge-data` unless the user explicitly selects `HideMode::Stealth`; validate `supports_ntfs_acl` before applying Windows folder/drive ACLs or delete protection; keep legacy `.vaultforge-data` unlocking intact.
 - **Power-loss-safe resume journal (`resume.rs`):** Persist active chunk shadow + tag before overwriting main file data, verify `idx == completed_chunks` during shadow recovery, and promote interrupted `.vfg-resume` items to `ItemState::Paused` on startup.
 - **Encrypted local queues (`pending-sync.enc` / `relock-specs.enc`):** Encrypt queue payloads with `AES-256-GCM` using a single 32-byte key stored in the OS keyring (`queue-key`) so long paths never hit OS credential-store size limits and zero plaintext metadata touches disk.
+- **Cross-process state locking (`.vaultforge.lock`):** Guard read-modify-write updates to `pending-sync.enc`, `relock-specs.enc`, `relock-queue.json`, and background `vault-db.vdb` writes via `pending_sync::with_state_lock` (with stale-lock reclamation).
+- **Redacted secrets in errors:** Wrap any recovery key carried inside `VaultError::Paused` with `RedactedSecret` so `Debug` formatting always prints `[REDACTED]`.
 - **Dashboard popups & bulk/lifecycle controls:** Dashboard Lock/Unlock/Resume/Rollback actions launch a dedicated separate `ActionWindow` (`action_popup.rs`) so the Dashboard stays open; `--relock-all` sweeps queued unlocked items (also triggered on Dashboard close when `lock_on_close` is enabled); `--check-locked` exits `2` for the Inno Setup Uninstall Guard; `clear_recent_entries` surgically removes Recent items matching locked paths.
 - **Coding style:** KISS, YAGNI, SRP (~150–400 lines per module), DRY (extract only truly shared logic), trait-based OS abstraction, flat early returns, explicit `thiserror` errors, and "why"-only comments.
 

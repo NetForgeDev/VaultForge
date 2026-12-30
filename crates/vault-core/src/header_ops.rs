@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -126,11 +126,31 @@ where
     Ok(serde_json::from_slice(&plain)?)
 }
 
-pub(crate) fn unix_now_secs() -> u64 {
+pub fn unix_now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+pub(crate) fn sanitize_file_name(name: &str) -> VaultResult<&str> {
+    let p = Path::new(name);
+    let mut comps = p.components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) if !name.contains('\0') => Ok(name),
+        _ => Err(VaultError::InvalidFormat),
+    }
+}
+
+pub fn temp_sibling_path(target: &Path) -> PathBuf {
+    let nonce = random_bytes::<4>().unwrap_or([0x5a; 4]);
+    let suffix = format!(
+        ".{:02x}{:02x}{:02x}{:02x}.tmp",
+        nonce[0], nonce[1], nonce[2], nonce[3]
+    );
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    target.with_file_name(name)
 }
 
 pub(crate) fn has_footer_magic(path: &Path, magic: &[u8; 8], trailer_len: usize) -> bool {

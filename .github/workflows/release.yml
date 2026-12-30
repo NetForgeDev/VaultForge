@@ -47,6 +47,9 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Run workspace tests
+        run: cargo test --workspace
+
       - name: Build single VaultForge release binary
         run: cargo build --release -p vault-app
 

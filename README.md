@@ -22,7 +22,7 @@
 
 - **Self-contained `.vfg` containers:** Every locked file, directory, or multi-item bundle stores its own encrypted metadata (`VAULTFG\0` header, salt, wrapped DEK, original filename, and type). Containers unlock on **any** Windows, macOS, or Linux machine with VaultForge—no registry or local database dependency.
 - **Strong authenticated encryption:** Streaming **`AES-256-GCM`** across chunks (with strict chunk ordering, truncation, and trailing-byte tamper checks) paired with **`Argon2id`** key derivation, **Key Wrapping**, and OS CSPRNG (`getrandom`).
-- **Printable Recovery Keys:** Optional 160-bit recovery key generated per lock so you can still unlock your data if a password is forgotten.
+- **Printable Recovery Keys:** Optional 120-bit Crockford Base32 recovery key generated per lock (legacy 160-bit hex keys remain supported) so you can still unlock your data if a password is forgotten.
 - **Optional Quick Lock mode:** Fast header-only encryption (configurable 1–64 MB) for very large media files when instant locking matters more than full-body secrecy.
 - **Hide modes (optional layer on top of encryption):** Choose between `Visible`, `Hidden`, `Hidden + System` (hidden even when Explorer shows hidden items), `Stealth` (hidden same-drive `.vaultforge-data` folder), and random hex filename obfuscation.
 - **Context menu & double-click unlock:** Lock single or multiple selected items at once (via single-instance IPC batching), either individually or packed into one `.vfg` container. Double-click any `.vfg` file to open the unlock dialog.
@@ -42,6 +42,7 @@
 
 - Losing **both** the container password **and** its Recovery Key results in permanent, unrecoverable data loss—there are no backdoors.
 - Your dashboard **Master Password** encrypts only the local index; it is never required to unlock an individual `.vfg` file.
+- When Master Password is enabled, `vault-presets.json` still caches non-secret settings, profile names/hints, and unsalted SHA-256 path hashes so context-menu locking works before unlocking the dashboard.
 - Same-volume invariant: VaultForge never moves your data off its original drive when locking or unlocking.
 
 ## Installation

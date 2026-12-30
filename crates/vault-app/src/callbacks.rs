@@ -92,10 +92,13 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             set_status(&w, &timer, "No container path available to unlock.", true);
             return;
         }
-        st.borrow_mut().set_unlock_targets(targets);
-        st.borrow_mut().pending_lock_paths.clear();
-        st.borrow_mut().unlock_action_mode = UnlockActionMode::Unlock;
-        st.borrow_mut().pending_paused_record_id = None;
+        {
+            let mut ctrl = st.borrow_mut();
+            ctrl.set_unlock_targets(targets);
+            ctrl.pending_lock_paths.clear();
+            ctrl.unlock_action_mode = UnlockActionMode::Unlock;
+            ctrl.pending_paused_record_id = None;
+        }
         w.set_unlock_action_label("Unlock Now".into());
         w.set_recovery_key_output("".into());
         w.set_multi_keys_generated(false);
@@ -256,7 +259,7 @@ fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                     }
                     set_status(win, timer_done, &msg, is_err);
                     if is_paused {
-                        if win.get_auto_close_after_action() {
+                        if !has_recovery && win.get_auto_close_after_action() {
                             let _ = win.hide();
                         }
                     } else if win.get_auto_close_after_action() && !has_recovery {

@@ -1,4 +1,31 @@
+use std::fmt;
+
 use thiserror::Error;
+use zeroize::Zeroizing;
+
+/// Wrapper whose `Debug` impl redacts secret material so recovery keys never leak into logs.
+#[derive(Clone)]
+pub struct RedactedSecret(Zeroizing<String>);
+
+impl RedactedSecret {
+    pub fn new(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn into_inner(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+impl fmt::Debug for RedactedSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum VaultError {
@@ -40,6 +67,7 @@ pub enum VaultError {
         resume_path: std::path::PathBuf,
         completed_chunks: u32,
         total_chunks: u32,
+        recovery_key: Option<RedactedSecret>,
     },
 
     #[error("not enough free disk space (need {needed} bytes, available {available} bytes)")]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use vault_core::crypto::{
     KEY_LEN, NONCE_LEN, SALT_LEN, decrypt_bytes, derive_kek, encrypt_bytes, random_bytes,
 };
-use vault_core::{ItemKind, KdfParams, LockMode};
+use vault_core::{ItemKind, KdfParams, LockMode, temp_sibling_path};
 use zeroize::Zeroizing;
 
 use crate::error::{DbError, DbResult};
@@ -448,6 +448,16 @@ impl VaultStore {
         Ok(())
     }
 
+    pub fn set_record_reuse_recovery(&mut self, id: &str, reuse: bool) -> DbResult<()> {
+        let rec = self.find_record_mut(id)?;
+        rec.reuse_recovery_key = reuse;
+        if reuse {
+            rec.create_recovery = true;
+        }
+        rec.updated_at_unix = unix_now();
+        Ok(())
+    }
+
     pub fn relocate_record(&mut self, id: &str, new_vault_path: PathBuf) -> DbResult<()> {
         let rec = self.find_record_mut(id)?;
         rec.vault_path = new_vault_path;
@@ -544,17 +554,6 @@ fn ct_eq(a: &[u8; KEY_LEN], b: &[u8; KEY_LEN]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
-}
-
-fn temp_sibling_path(target: &Path) -> PathBuf {
-    let nonce = random_bytes::<4>().unwrap_or([0x3c; 4]);
-    let suffix = format!(
-        ".{:02x}{:02x}{:02x}{:02x}.tmp",
-        nonce[0], nonce[1], nonce[2], nonce[3]
-    );
-    let mut name = target.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    target.with_file_name(name)
 }
 
 #[cfg(test)]

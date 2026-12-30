@@ -30,7 +30,7 @@ impl PlatformAdapter for LinuxAdapter {
     fn register_shell_integration(&self, cfg: &IntegrationConfig) -> PlatformResult<()> {
         let data_home = xdg_data_home()?;
         let ext = cfg.normalized_extension();
-        let exe = cfg.exe_path.display().to_string();
+        let exe = escape_desktop_exec(&cfg.exe_path.display().to_string());
         let icon = cfg
             .icon_path
             .as_ref()
@@ -85,7 +85,7 @@ impl PlatformAdapter for LinuxAdapter {
             fs::create_dir_all(&autostart_dir)?;
             let content = format!(
                 "[Desktop Entry]\nType=Application\nName=VaultForge Agent\nExec=\"{}\" --agent\nTerminal=false\nNoDisplay=true\n",
-                agent_exe.display()
+                escape_desktop_exec(&agent_exe.display().to_string())
             );
             fs::write(file, content)?;
         } else {
@@ -114,10 +114,8 @@ impl PlatformAdapter for LinuxAdapter {
             ));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let digits: String = stdout.chars().filter(char::is_ascii_digit).collect();
-        let ms: u64 = digits
-            .parse()
-            .map_err(|_| PlatformError::Os("failed to parse ScreenSaver idle time".to_owned()))?;
+        let ms = parse_gdbus_idle_ms(&stdout)
+            .ok_or_else(|| PlatformError::Os("failed to parse ScreenSaver idle time".to_owned()))?;
         Ok(Duration::from_millis(ms))
     }
 
@@ -162,9 +160,41 @@ impl PlatformAdapter for LinuxAdapter {
     }
 }
 
+fn parse_gdbus_idle_ms(stdout: &str) -> Option<u64> {
+    let inner = stdout
+        .trim()
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(stdout.trim());
+    // Take only the value token so type prefixes like `uint32` do not pollute the digits.
+    let first_field = inner.split(',').next()?.trim();
+    first_field.split_whitespace().last()?.parse::<u64>().ok()
+}
+
+fn escape_desktop_exec(path: &str) -> String {
+    path.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+}
+
+fn percent_encode_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn strip_xbel_bookmarks(xml: &str, target: &Path) -> (String, usize) {
-    let needle = target.to_string_lossy();
-    let encoded_needle = needle.replace(' ', "%20");
+    let target_str = target.to_string_lossy();
+    let file_uri = format!("file://{}", percent_encode_uri_path(&target_str));
+    let exact_href = format!("href=\"{file_uri}\"");
+    let exact_href_xml = format!("href=\"{}\"", xml_escape(&file_uri));
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     let mut removed = 0usize;
@@ -178,7 +208,8 @@ fn strip_xbel_bookmarks(xml: &str, target: &Path) -> (String, usize) {
         };
         let end = end_rel + "</bookmark>".len();
         let block = &after_start[..end];
-        if block.contains(needle.as_ref()) || block.contains(encoded_needle.as_str()) {
+        let open_tag = block.split('>').next().unwrap_or("");
+        if open_tag.contains(&exact_href) || open_tag.contains(&exact_href_xml) {
             removed += 1;
         } else {
             out.push_str(block);
@@ -202,5 +233,38 @@ fn remove_if_exists(path: &Path) -> PlatformResult<()> {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(PlatformError::Io(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_gdbus_idle_without_type_prefix_digits() {
+        assert_eq!(parse_gdbus_idle_ms("(uint32 12345,)\n"), Some(12345));
+        assert_eq!(parse_gdbus_idle_ms("(uint64 0,)"), Some(0));
+        assert_eq!(parse_gdbus_idle_ms("(4200,)"), Some(4200));
+        assert_eq!(parse_gdbus_idle_ms("invalid"), None);
+    }
+
+    #[test]
+    fn strip_xbel_matches_exact_href_only() {
+        let xml = concat!(
+            "<xbel>",
+            "<bookmark href=\"file:///home/u/doc\"></bookmark>",
+            "<bookmark href=\"file:///home/u/documents/a.txt\"></bookmark>",
+            "<bookmark href=\"file:///home/u/my%20doc.pdf\"></bookmark>",
+            "</xbel>"
+        );
+        let (out, removed) = strip_xbel_bookmarks(xml, Path::new("/home/u/doc"));
+        assert_eq!(removed, 1);
+        assert!(!out.contains("file:///home/u/doc\""));
+        assert!(out.contains("documents/a.txt"));
+
+        let (out2, removed2) = strip_xbel_bookmarks(&out, Path::new("/home/u/my doc.pdf"));
+        assert_eq!(removed2, 1);
+        assert!(!out2.contains("my%20doc.pdf"));
+        assert!(out2.contains("documents/a.txt"));
     }
 }
