@@ -32,11 +32,11 @@ Keep strict one-way dependencies:
 - `crates/vault-core` — pure Rust crypto, `.vfg` container format, key wrapping, Recovery Key, streaming/quick lock engines. **Must NOT depend on UI, DB, or OS shell crates.**
 - `crates/vault-db` — local index for locked items, profiles, and auto-lock rules (encrypted when Master Password is enabled).
 - `crates/vault-ipc` — single-instance collector (Named Pipe / Unix Socket) for multi-selection right-click and single-instance agent locking (`AgentPing` stale-socket check on macOS; idle queue is polled from `relock-queue.json`).
-- `crates/vault-platform` — `PlatformAdapter` trait + `keyring_store.rs` + `windows.rs` / `macos.rs` / `linux.rs` (context menus, file associations, idle detection, OS keyring, icons).
+- `crates/vault-platform` — `PlatformAdapter` trait + `keyring_store.rs` + `windows/{mod,acl,sys}.rs` / `macos.rs` / `linux.rs` (context menus, file associations, idle detection, OS keyring, NTFS ACLs, icons).
 - `crates/vault-agent` — headless on-demand user-session background agent for Auto-Lock; exits when no unlocked item awaits relock.
 - `crates/vault-app` — CLI entry, Slint unlock/lock popup, and management dashboard.
   - Includes `ui/components.slint` (custom design system), `About` tab, GitHub Releases updater (`updater.rs` with mandatory `SHA256SUMS.txt` verification), and encrypted backup/restore (`VFBAK1:` / `.vfbak`).
-  - Organized into `main.rs`, `action_popup.rs`, `app_state.rs`, `controller.rs`, `jobs.rs`, `job_types.rs`, `ui_helpers.rs`, `callbacks.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, `updater.rs`, and modular `ui/*.slint` components (`types`, `components`, `master`, `lock_popup`, `unlock_popup`, `action_window`, `items_tab`, `profiles_tab`, `settings_tab`, `about_tab`, `modals`).
+  - Organized into `main.rs`, `action_popup.rs`, `popup_common.rs`, `app_state.rs`, `controller/{mod,jobs_prep,profiles,records}.rs`, `callbacks/{mod,popup,dashboard,updater}.rs`, `jobs.rs`, `job_types.rs`, `ui_helpers.rs`, `presets.rs`, `pending_sync.rs`, `relock.rs`, `cli.rs`, `updater.rs`, and modular `ui/*.slint` components (`types`, `components`, `master`, `lock_popup`, `unlock_popup`, `action_window`, `items_tab`, `profiles_tab`, `settings_tab`, `about_tab`, `modals`).
 - `.github/workflows/` — cross-platform `ci.yml` and tag-triggered `release.yml` generating `SHA256SUMS.txt`.
 
 ## Core Design Invariants

@@ -6,13 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use slint::{
-    ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, TimerMode,
-    VecModel,
+    ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
 };
 use vault_core::{LockMode, ProgressTracker};
 use vault_db::{HideMode, ItemState};
 
 use crate::app_state::{AppController, UnlockActionMode};
+use crate::popup_common::{
+    PopupEnv, fit_and_center_popup, set_banner, spawn_surface_job, sync_popup_common,
+    sync_popup_item_overrides,
+};
 use crate::ui::{ActionWindow, MainWindow, ProfileRow, RecordRow};
 use crate::updater;
 
@@ -88,58 +91,28 @@ pub(crate) fn spawn_job_with_progress<T, W, C>(
     W: FnOnce() -> Result<T, String> + Send + 'static,
     C: FnOnce(&MainWindow, &Rc<RefCell<AppController>>, &Timer, Result<T, String>) + 'static,
 {
-    if let Ok(mut slot) = ctx.active_progress.lock() {
-        *slot = Some(Arc::clone(&tracker));
-    }
-
-    window.set_is_busy(true);
-    window.set_is_paused(false);
-    window.set_progress_value(0.0);
-    window.set_progress_label(initial_label.into());
-    set_status(window, &ctx.status_timer, "", false);
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(worker());
-    });
-
-    let poll_timer = Rc::new(Timer::default());
-    let poll_ref = Rc::clone(&poll_timer);
-    let weak_poll = window.as_weak();
-    let st_done = Rc::clone(&ctx.state);
-    let timer_done = Rc::clone(&ctx.status_timer);
-    let prog_done = Arc::clone(&ctx.active_progress);
-    let mut on_done = Some(on_done);
-
-    poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
-        if let Some(win) = weak_poll.upgrade() {
-            update_progress_ui(&win, &tracker);
-        }
-        let Ok(outcome) = rx.try_recv() else {
-            return;
-        };
-        poll_ref.stop();
-        if let Ok(mut slot) = prog_done.lock() {
-            *slot = None;
-        }
-        let Some(win) = weak_poll.upgrade() else {
-            return;
-        };
-        win.set_is_busy(false);
-        win.set_is_paused(false);
-        win.set_progress_value(0.0);
-        win.set_progress_label("".into());
-        if let Some(cb) = on_done.take() {
-            cb(&win, &st_done, &timer_done, outcome);
-        }
-        refresh_ui(&win, &st_done.borrow());
-        // Fit popup back to exact content height after VfProgressBar unmounts (e.g. wrong password).
-        let view = win.get_view_mode();
-        if view != "dashboard" {
-            let screen = st_done.borrow().primary_screen_size();
-            fit_popup_and_center(&win, screen, view.as_str());
-        }
-    });
+    let env = PopupEnv {
+        state: Rc::clone(&ctx.state),
+        progress: Arc::clone(&ctx.active_progress),
+        status_timer: Rc::clone(&ctx.status_timer),
+    };
+    spawn_surface_job(
+        window,
+        &env,
+        tracker,
+        initial_label,
+        worker,
+        move |win, st_done, timer_done, outcome| {
+            on_done(win, st_done, timer_done, outcome);
+            refresh_ui(win, &st_done.borrow());
+            // Fit popup back to exact content height after VfProgressBar unmounts (e.g. wrong password).
+            let view = win.get_view_mode();
+            if view != "dashboard" {
+                let screen = st_done.borrow().primary_screen_size();
+                fit_popup_and_center(win, screen, view.as_str());
+            }
+        },
+    );
 }
 
 pub(crate) fn format_progress(tracker: &ProgressTracker) -> Option<(f32, String)> {
@@ -164,13 +137,6 @@ pub(crate) fn format_progress(tracker: &ProgressTracker) -> Option<(f32, String)
         ))
     } else {
         None
-    }
-}
-
-pub(crate) fn update_progress_ui(window: &MainWindow, tracker: &ProgressTracker) {
-    if let Some((ratio, label)) = format_progress(tracker) {
-        window.set_progress_value(ratio);
-        window.set_progress_label(label.into());
     }
 }
 
@@ -228,17 +194,7 @@ pub(crate) fn format_profile_names(ctrl: &AppController) -> ModelRc<SharedString
 }
 
 pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
-    let unlock_targets = ctrl.unlock_targets();
-    window.set_has_drive_root(ctrl.has_drive_in_pending_lock());
-    window.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
-    window.set_remaining_unlock_count(unlock_targets.len() as i32);
-    if let Some((multi, mixed, summary)) = compute_target_summary(ctrl) {
-        if !ctrl.pending_lock_paths.is_empty() {
-            window.set_multi_select(multi);
-        }
-        window.set_mixed_unlock_count(mixed);
-        window.set_target_summary(summary.into());
-    }
+    sync_popup_common(window, ctrl, false);
 
     let settings = ctrl
         .store
@@ -254,51 +210,16 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
             .as_ref()
             .is_some_and(vault_db::VaultStore::has_master_password),
     );
-    window.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
     window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
     window.set_check_updates_startup(settings.check_updates_on_startup);
-    window.set_auto_close_after_action(settings.auto_close_after_action);
     window.set_default_delete_protection(settings.default_delete_protection);
     window.set_default_create_recovery(settings.default_create_recovery_key);
     window.set_clear_recent_on_lock(settings.clear_recent_on_lock);
     window.set_lock_on_close(settings.lock_on_close);
-    window.set_theme_index(i32::from(settings.theme_index.min(3)));
     window.set_default_reuse_recovery(settings.default_reuse_recovery_key);
 
-    // Keep the user's chosen Lock options visible while showing Recovery Key / Switch to Unlock.
-    let preserve_lock_form =
-        window.get_view_mode() == "lock" && !window.get_recovery_key_output().is_empty();
-    if !preserve_lock_form {
-        window.set_lock_mode_index(mode_idx);
-        window.set_create_recovery(settings.default_create_recovery_key);
-        window.set_reuse_recovery_key(settings.default_reuse_recovery_key);
-        window.set_obfuscate_names(settings.obfuscate_vault_names);
-        window.set_delete_protected(settings.default_delete_protection);
-    }
-
     refresh_lists(window, ctrl);
-
-    if preserve_lock_form {
-        return;
-    }
-
-    if !ctrl.pending_lock_paths.is_empty() {
-        if let Some(defaults) = ctrl.preferred_lock_defaults() {
-            window.set_selected_profile_index(defaults.profile_index.unwrap_or(0) as i32);
-            window.set_lock_mode_index(lock_mode_to_index(defaults.mode));
-            window.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
-            window.set_obfuscate_names(defaults.obfuscate_name);
-            window.set_create_recovery(defaults.create_recovery);
-            window.set_reuse_recovery_key(defaults.reuse_recovery_key);
-            window.set_delete_protected(defaults.delete_protected);
-            apply_auto_lock_to_ui(window, defaults.auto_lock_secs);
-        } else {
-            window.set_selected_profile_index(0);
-            apply_auto_lock_to_ui(window, None);
-        }
-    } else if !ctrl.unlock_targets().is_empty() {
-        apply_auto_lock_to_ui(window, ctrl.preferred_unlock_auto_lock());
-    }
+    sync_popup_item_overrides(window, ctrl);
 }
 
 pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
@@ -424,22 +345,7 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
 }
 
 pub(crate) fn set_status(window: &MainWindow, timer: &Timer, msg: &str, is_error: bool) {
-    let token = bump_status_gen();
-    timer.stop();
-    window.set_status_text(msg.into());
-    window.set_is_error(is_error);
-
-    if !msg.is_empty() {
-        let weak = window.as_weak();
-        let delay = Duration::from_secs(if is_error { 9 } else { 5 });
-        timer.start(TimerMode::SingleShot, delay, move || {
-            if STATUS_GEN.load(Ordering::Relaxed) == token
-                && let Some(w) = weak.upgrade()
-            {
-                w.set_status_text("".into());
-            }
-        });
-    }
+    set_banner(window, timer, msg, is_error);
 }
 
 pub(crate) fn auto_clear_toast(weak: slint::Weak<MainWindow>, is_error: bool) {
@@ -474,21 +380,7 @@ pub(crate) fn center_window(handle: &slint::Window, screen: Option<(u32, u32)>) 
 }
 
 pub(crate) fn fit_popup_and_center(window: &MainWindow, screen: Option<(u32, u32)>, view: &str) {
-    let logical_w = if view == "lock" { 540.0 } else { 500.0 };
-    let weak = window.as_weak();
-    Timer::single_shot(Duration::from_millis(25), move || {
-        let Some(w) = weak.upgrade() else {
-            return;
-        };
-        let handle = w.window();
-        let scale = handle.scale_factor().max(1.0);
-        // Never pass height = 1 to set_size; read the exact Slint layout height directly.
-        let logical_h = w.get_content_height().max(180.0);
-        let target_w = (logical_w * scale).round() as u32;
-        let target_h = (logical_h * scale).round() as u32;
-        handle.set_size(PhysicalSize::new(target_w, target_h));
-        center_window(handle, screen);
-    });
+    fit_and_center_popup(window, screen, view);
 }
 
 pub(crate) fn resize_and_center(window: &MainWindow, ctrl: &AppController, view: &str) {
@@ -576,20 +468,5 @@ pub(crate) fn auto_lock_choice_to_ui(secs: Option<u64>) -> (i32, Option<String>)
         Some(300) => (3, None),
         Some(900) => (4, None),
         Some(custom) => (5, Some(custom.to_string())),
-    }
-}
-
-pub(crate) fn auto_lock_from_ui(window: &MainWindow) -> Result<Option<u64>, String> {
-    parse_auto_lock_choice(
-        window.get_item_auto_lock_index(),
-        window.get_item_auto_lock_custom().as_str(),
-    )
-}
-
-pub(crate) fn apply_auto_lock_to_ui(window: &MainWindow, secs: Option<u64>) {
-    let (idx, custom) = auto_lock_choice_to_ui(secs);
-    window.set_item_auto_lock_index(idx);
-    if let Some(c) = custom {
-        window.set_item_auto_lock_custom(c.into());
     }
 }

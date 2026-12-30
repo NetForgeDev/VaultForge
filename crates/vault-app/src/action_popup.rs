@@ -1,23 +1,22 @@
-use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-
 use std::time::Duration;
 
-use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode};
+use slint::{ComponentHandle, Timer};
 use vault_core::ProgressTracker;
 
 use crate::app_state::{
-    AppController, LockRequest, UnlockActionMode, execute_lock_job, execute_resume_job,
-    execute_rollback_job, execute_unlock_batch,
+    AppController, UnlockActionMode, execute_lock_job, execute_resume_job, execute_rollback_job,
+    execute_unlock_batch,
+};
+use crate::popup_common::{
+    PopupEnv, cancel_active_job, fit_and_center_popup, prepare_lock_job_from_ui, read_auto_lock,
+    request_active_save_pause, set_banner, skip_unlock_item_state, spawn_surface_job,
+    switch_to_unlock_state, sync_popup_common, sync_popup_item_overrides, toggle_active_pause,
 };
 use crate::ui::{ActionWindow, MainWindow};
-use crate::ui_helpers::{
-    UiContext, auto_lock_choice_to_ui, bump_status_gen, compute_target_summary,
-    format_profile_names, format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen,
-    lock_mode_from_index, lock_mode_to_index, parse_auto_lock_choice, refresh_lists,
-};
+use crate::ui_helpers::{UiContext, bump_status_gen, refresh_lists};
 
 pub(crate) fn open_lock(dash: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
     {
@@ -79,7 +78,7 @@ fn show_popup(dash: &MainWindow, ctx: &UiContext, view: &str, unlock_label: &str
 
     let screen = ctx.state.borrow().primary_screen_size();
     let _ = aw.show();
-    fit_and_center(&aw, screen, view);
+    fit_and_center_popup(&aw, screen, view);
     wire_popup(&aw, dash, ctx);
 
     let weak = aw.as_weak();
@@ -89,6 +88,17 @@ fn show_popup(dash: &MainWindow, ctx: &UiContext, view: &str, unlock_label: &str
         }
     });
     *ctx.action_window.borrow_mut() = Some(aw);
+}
+
+fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
+    sync_popup_common(aw, ctrl, true);
+    sync_popup_item_overrides(aw, ctrl);
+}
+
+fn finalize_popup(aw: &ActionWindow, ctrl: &AppController) {
+    sync_popup(aw, ctrl);
+    let view = aw.get_view_mode();
+    fit_and_center_popup(aw, ctrl.primary_screen_size(), view.as_str());
 }
 
 fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
@@ -108,40 +118,22 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
         }
     });
 
-    let prog_cancel = Arc::clone(&local_progress);
-    aw.on_cancel_operation(move || {
-        if let Ok(slot) = prog_cancel.lock()
-            && let Some(t) = slot.as_ref()
-        {
-            t.cancel();
-        }
-    });
+    let p_cancel = Arc::clone(&local_progress);
+    aw.on_cancel_operation(move || cancel_active_job(&p_cancel));
 
     let w_pause = weak.clone();
-    let prog_pause = Arc::clone(&local_progress);
+    let p_pause = Arc::clone(&local_progress);
     aw.on_toggle_pause(move || {
-        if let Ok(slot) = prog_pause.lock()
-            && let Some(t) = slot.as_ref()
-        {
-            let next = !t.is_paused();
-            t.set_paused(next);
-            if let Some(w) = w_pause.upgrade() {
-                w.set_is_paused(next);
-            }
+        if let Some(w) = w_pause.upgrade() {
+            toggle_active_pause(&w, &p_pause);
         }
     });
 
     let w_save = weak.clone();
-    let prog_save = Arc::clone(&local_progress);
+    let p_save = Arc::clone(&local_progress);
     aw.on_save_and_pause(move || {
-        if let Ok(slot) = prog_save.lock()
-            && let Some(t) = slot.as_ref()
-        {
-            t.request_save_pause();
-            if let Some(w) = w_save.upgrade() {
-                w.set_is_paused(false);
-                w.set_progress_label("Saving resume checkpoint...".into());
-            }
+        if let Some(w) = w_save.upgrade() {
+            request_active_save_pause(&w, &p_save);
         }
     });
 
@@ -149,7 +141,7 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     let t_copy = Rc::clone(&status_timer);
     aw.on_copied_recovery_key(move || {
         if let Some(w) = w_copy.upgrade() {
-            set_popup_status(&w, &t_copy, "Recovery Key copied to clipboard.", false);
+            set_banner(&w, &t_copy, "Recovery Key copied to clipboard.", false);
         }
     });
 
@@ -157,455 +149,240 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     let st_sw = Rc::clone(&ctx.state);
     let t_sw = Rc::clone(&status_timer);
     aw.on_switch_to_unlock(move || {
-        let Some(w) = w_sw.upgrade() else {
-            return;
-        };
-        let has_targets = !st_sw.borrow().unlock_targets().is_empty();
-        if !has_targets {
-            set_popup_status(&w, &t_sw, "No container path available to unlock.", true);
-            return;
-        }
+        if let Some(w) = w_sw.upgrade()
+            && switch_to_unlock_state(&w, &st_sw, &t_sw)
         {
-            let mut ctrl = st_sw.borrow_mut();
-            ctrl.pending_lock_paths.clear();
-            ctrl.unlock_action_mode = UnlockActionMode::Unlock;
-            ctrl.pending_paused_record_id = None;
+            finalize_popup(&w, &st_sw.borrow());
+            w.invoke_focus_password();
         }
-        w.set_unlock_action_label("Unlock Now".into());
-        w.set_recovery_key_output("".into());
-        w.set_multi_keys_generated(false);
-        w.set_password_input("".into());
-        w.set_view_mode("unlock".into());
-        set_popup_status(&w, &t_sw, "", false);
-        sync_popup(&w, &st_sw.borrow());
-        let screen = st_sw.borrow().primary_screen_size();
-        fit_and_center(&w, screen, "unlock");
-        w.invoke_focus_password();
     });
 
     let w_skip = weak.clone();
     let st_skip = Rc::clone(&ctx.state);
     let t_skip = Rc::clone(&status_timer);
     aw.on_skip_unlock_item(move || {
-        let Some(w) = w_skip.upgrade() else {
-            return;
-        };
-        let remaining = st_skip.borrow_mut().skip_first_unlock_target();
-        if remaining.is_empty() {
-            let _ = w.hide();
-            return;
+        if let Some(w) = w_skip.upgrade()
+            && skip_unlock_item_state(&w, &st_skip, &t_skip)
+        {
+            sync_popup(&w, &st_skip.borrow());
         }
-        w.set_password_input("".into());
-        set_popup_status(&w, &t_skip, "Skipped item.", false);
-        sync_popup(&w, &st_skip.borrow());
     });
 
     let w_lock = weak.clone();
     let d_lock = dash_weak.clone();
-    let ctx_lock = ctx.clone();
+    let st_lock = Rc::clone(&ctx.state);
     let t_lock = Rc::clone(&status_timer);
     let p_lock = Arc::clone(&local_progress);
     aw.on_submit_lock(move || {
         let Some(w) = w_lock.upgrade() else {
             return;
         };
-        let auto_lock_secs = match parse_auto_lock_choice(
-            w.get_item_auto_lock_index(),
-            w.get_item_auto_lock_custom().as_str(),
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                set_popup_status(&w, &t_lock, &e, true);
-                return;
-            }
-        };
-        let pw = w.get_password_input();
-        let req = LockRequest {
-            typed_password: pw.as_str(),
-            profile_index: w.get_selected_profile_index().max(0) as usize,
-            mode: lock_mode_from_index(w.get_lock_mode_index()),
-            create_recovery: w.get_create_recovery(),
-            bundle_multi: w.get_bundle_multi(),
-            hide_mode: hide_mode_from_index(w.get_hide_mode_index()),
-            obfuscate_name: w.get_obfuscate_names(),
-            auto_lock_secs,
-            delete_protected: w.get_delete_protected(),
-            reuse_recovery_key: w.get_reuse_recovery_key(),
-        };
-        let job = match ctx_lock.state.borrow().prepare_lock_job(&req) {
+        let job = match prepare_lock_job_from_ui(&w, &st_lock.borrow()) {
             Ok(j) => j,
             Err(e) => {
-                set_popup_status(&w, &t_lock, &e, true);
+                set_banner(&w, &t_lock, &e, true);
                 return;
             }
         };
         let tracker = Arc::clone(&job.progress);
         let d_cb = d_lock.clone();
-        let env_lock = PopupEnv {
-            state: Rc::clone(&ctx_lock.state),
+        let env = PopupEnv {
+            state: Rc::clone(&st_lock),
             progress: Arc::clone(&p_lock),
             status_timer: Rc::clone(&t_lock),
         };
-        spawn_popup_job(
+        spawn_surface_job(
             &w,
-            &env_lock,
+            &env,
             tracker,
             "Preparing...",
             move || execute_lock_job(job),
-            move |win, st_done, timer_done, outcome| match outcome {
-                Ok(done) => {
-                    win.set_password_input("".into());
-                    let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
-                    if let Some(key) = &done.recovery_key {
-                        win.set_recovery_key_output(key.as_str().into());
-                        win.set_multi_keys_generated(multi_keys);
+            move |win, st_done, timer_done, outcome| {
+                match outcome {
+                    Ok(done) => {
+                        win.set_password_input("".into());
+                        let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
+                        if let Some(key) = &done.recovery_key {
+                            win.set_recovery_key_output(key.as_str().into());
+                            win.set_multi_keys_generated(multi_keys);
+                        }
+                        let msg = done.message.clone();
+                        let is_err = !done.failed_notes.is_empty();
+                        let has_recovery = done.recovery_key.is_some();
+                        let first_vault = done.first_vault_path.clone();
+                        st_done.borrow_mut().commit_lock_outcome(done);
+                        if let Some(vp) = first_vault {
+                            st_done.borrow_mut().set_unlock_targets(vec![vp]);
+                        }
+                        if let Some(d) = d_cb.upgrade() {
+                            refresh_lists(&d, &st_done.borrow());
+                        }
+                        set_banner(win, timer_done, &msg, is_err);
+                        // Stay open when a recovery key was generated (even on Pause) so the user can copy it.
+                        if !has_recovery && win.get_auto_close_after_action() {
+                            let _ = win.hide();
+                        }
                     }
-                    let msg = done.message.clone();
-                    let is_err = !done.failed_notes.is_empty();
-                    let has_recovery = done.recovery_key.is_some();
-                    let first_vault = done.first_vault_path.clone();
-                    st_done.borrow_mut().commit_lock_outcome(done);
-                    if let Some(vp) = first_vault {
-                        st_done.borrow_mut().set_unlock_targets(vec![vp]);
-                    }
-                    if let Some(d) = d_cb.upgrade() {
-                        refresh_lists(&d, &st_done.borrow());
-                    }
-                    set_popup_status(win, timer_done, &msg, is_err);
-                    // Stay open when a recovery key was generated (even on Pause) so the user can copy it.
-                    if !has_recovery && win.get_auto_close_after_action() {
-                        let _ = win.hide();
-                    }
+                    Err(e) => set_banner(win, timer_done, &e, true),
                 }
-                Err(e) => set_popup_status(win, timer_done, &e, true),
+                finalize_popup(win, &st_done.borrow());
             },
         );
     });
 
     let w_un = weak;
     let d_un = dash_weak;
-    let ctx_un = ctx.clone();
+    let st_un = Rc::clone(&ctx.state);
     let t_un = status_timer;
     let p_un = local_progress;
     aw.on_submit_unlock(move || {
         let Some(w) = w_un.upgrade() else {
             return;
         };
-        let mode = ctx_un.state.borrow().unlock_action_mode;
+        let mode = st_un.borrow().unlock_action_mode;
         let secret = w.get_password_input();
         let use_rec = w.get_unlock_with_recovery();
-        let env_un = PopupEnv {
-            state: Rc::clone(&ctx_un.state),
+        let env = PopupEnv {
+            state: Rc::clone(&st_un),
             progress: Arc::clone(&p_un),
             status_timer: Rc::clone(&t_un),
         };
         match mode {
             UnlockActionMode::Resume => {
-                let job = match ctx_un
-                    .state
-                    .borrow()
-                    .prepare_resume_job(secret.as_str(), use_rec)
-                {
+                let job = match st_un.borrow().prepare_resume_job(secret.as_str(), use_rec) {
                     Ok(j) => j,
                     Err(e) => {
-                        set_popup_status(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, true);
                         return;
                     }
                 };
                 let tracker = Arc::clone(&job.progress);
                 let d_cb = d_un.clone();
-                spawn_popup_job(
+                spawn_surface_job(
                     &w,
-                    &env_un,
+                    &env,
                     tracker,
                     "Resuming lock...",
                     move || execute_resume_job(job),
-                    move |win, st_done, timer_done, outcome| match outcome {
-                        Ok(done) => {
-                            win.set_password_input("".into());
-                            let msg = done.message.clone();
-                            let paused = done.is_paused;
-                            if !paused {
-                                st_done.borrow_mut().commit_lock_outcome(done);
-                                if let Some(d) = d_cb.upgrade() {
-                                    refresh_lists(&d, &st_done.borrow());
+                    move |win, st_done, timer_done, outcome| {
+                        match outcome {
+                            Ok(done) => {
+                                win.set_password_input("".into());
+                                let msg = done.message.clone();
+                                if !done.is_paused {
+                                    st_done.borrow_mut().commit_lock_outcome(done);
+                                    if let Some(d) = d_cb.upgrade() {
+                                        refresh_lists(&d, &st_done.borrow());
+                                    }
+                                    let _ = win.hide();
+                                } else {
+                                    set_banner(win, timer_done, &msg, false);
                                 }
-                                let _ = win.hide();
-                            } else {
-                                set_popup_status(win, timer_done, &msg, false);
                             }
+                            Err(e) => set_banner(win, timer_done, &e, true),
                         }
-                        Err(e) => set_popup_status(win, timer_done, &e, true),
+                        finalize_popup(win, &st_done.borrow());
                     },
                 );
             }
             UnlockActionMode::Rollback => {
-                let job = match ctx_un
-                    .state
+                let job = match st_un
                     .borrow()
                     .prepare_rollback_job(secret.as_str(), use_rec)
                 {
                     Ok(j) => j,
                     Err(e) => {
-                        set_popup_status(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, true);
                         return;
                     }
                 };
                 let record_id = job.record_id.clone();
                 let d_cb = d_un.clone();
-                spawn_popup_job(
+                spawn_surface_job(
                     &w,
-                    &env_un,
+                    &env,
                     ProgressTracker::new(),
                     "Rolling back...",
                     move || execute_rollback_job(job),
-                    move |win, st_done, timer_done, outcome| match outcome {
-                        Ok(_) => {
-                            win.set_password_input("".into());
-                            st_done.borrow_mut().commit_rollback_outcome(&record_id);
-                            if let Some(d) = d_cb.upgrade() {
-                                refresh_lists(&d, &st_done.borrow());
+                    move |win, st_done, timer_done, outcome| {
+                        match outcome {
+                            Ok(_) => {
+                                win.set_password_input("".into());
+                                st_done.borrow_mut().commit_rollback_outcome(&record_id);
+                                if let Some(d) = d_cb.upgrade() {
+                                    refresh_lists(&d, &st_done.borrow());
+                                }
+                                let _ = win.hide();
                             }
-                            let _ = win.hide();
+                            Err(e) => set_banner(win, timer_done, &e, true),
                         }
-                        Err(e) => set_popup_status(win, timer_done, &e, true),
+                        finalize_popup(win, &st_done.borrow());
                     },
                 );
             }
             UnlockActionMode::Unlock => {
-                let auto_lock_secs = match parse_auto_lock_choice(
-                    w.get_item_auto_lock_index(),
-                    w.get_item_auto_lock_custom().as_str(),
-                ) {
+                let auto_lock_secs = match read_auto_lock(&w) {
                     Ok(v) => v,
                     Err(e) => {
-                        set_popup_status(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, true);
                         return;
                     }
                 };
-                let job = match ctx_un.state.borrow().prepare_unlock_batch_job(
+                let job = match st_un.borrow().prepare_unlock_batch_job(
                     secret.as_str(),
                     use_rec,
                     auto_lock_secs,
                 ) {
                     Ok(j) => j,
                     Err(e) => {
-                        set_popup_status(&w, &t_un, &e, true);
+                        set_banner(&w, &t_un, &e, true);
                         return;
                     }
                 };
                 let tracker = Arc::clone(&job.progress);
                 let d_cb = d_un.clone();
-                spawn_popup_job(
+                spawn_surface_job(
                     &w,
-                    &env_un,
+                    &env,
                     tracker,
                     "Unlocking...",
                     move || execute_unlock_batch(job),
-                    move |win, st_done, timer_done, outcome| match outcome {
-                        Ok(batch) => {
-                            win.set_password_input("".into());
-                            let ok_count = batch.unlocked.len();
-                            for item in &batch.unlocked {
-                                st_done.borrow_mut().commit_unlock_outcome(item);
+                    move |win, st_done, timer_done, outcome| {
+                        match outcome {
+                            Ok(batch) => {
+                                win.set_password_input("".into());
+                                let ok_count = batch.unlocked.len();
+                                for item in &batch.unlocked {
+                                    st_done.borrow_mut().commit_unlock_outcome(item);
+                                }
+                                if let Some(d) = d_cb.upgrade() {
+                                    refresh_lists(&d, &st_done.borrow());
+                                }
+                                if !batch.auth_failed.is_empty() {
+                                    let rem = batch.auth_failed.len();
+                                    st_done.borrow_mut().set_unlock_targets(batch.auth_failed);
+                                    sync_popup(win, &st_done.borrow());
+                                    let msg = format!(
+                                        "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
+                                    );
+                                    set_banner(win, timer_done, &msg, true);
+                                } else if !batch.other_errors.is_empty() {
+                                    set_banner(
+                                        win,
+                                        timer_done,
+                                        &batch.other_errors.join(" | "),
+                                        true,
+                                    );
+                                } else {
+                                    let _ = win.hide();
+                                }
                             }
-                            if let Some(d) = d_cb.upgrade() {
-                                refresh_lists(&d, &st_done.borrow());
-                            }
-                            if !batch.auth_failed.is_empty() {
-                                let rem = batch.auth_failed.len();
-                                st_done.borrow_mut().set_unlock_targets(batch.auth_failed);
-                                sync_popup(win, &st_done.borrow());
-                                let msg = format!(
-                                    "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
-                                );
-                                set_popup_status(win, timer_done, &msg, true);
-                            } else if !batch.other_errors.is_empty() {
-                                set_popup_status(
-                                    win,
-                                    timer_done,
-                                    &batch.other_errors.join(" | "),
-                                    true,
-                                );
-                            } else {
-                                let _ = win.hide();
-                            }
+                            Err(e) => set_banner(win, timer_done, &e, true),
                         }
-                        Err(e) => set_popup_status(win, timer_done, &e, true),
+                        finalize_popup(win, &st_done.borrow());
                     },
                 );
             }
         }
     });
-}
-
-struct PopupEnv {
-    state: Rc<RefCell<AppController>>,
-    progress: Arc<Mutex<Option<Arc<ProgressTracker>>>>,
-    status_timer: Rc<Timer>,
-}
-
-fn spawn_popup_job<T, W, C>(
-    aw: &ActionWindow,
-    env: &PopupEnv,
-    tracker: Arc<ProgressTracker>,
-    initial_label: &str,
-    worker: W,
-    on_done: C,
-) where
-    T: Send + 'static,
-    W: FnOnce() -> Result<T, String> + Send + 'static,
-    C: FnOnce(&ActionWindow, &Rc<RefCell<AppController>>, &Timer, Result<T, String>) + 'static,
-{
-    if let Ok(mut slot) = env.progress.lock() {
-        *slot = Some(Arc::clone(&tracker));
-    }
-    aw.set_is_busy(true);
-    aw.set_is_paused(false);
-    aw.set_progress_value(0.0);
-    aw.set_progress_label(initial_label.into());
-    set_popup_status(aw, &env.status_timer, "", false);
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(worker());
-    });
-
-    let poll_timer = Rc::new(Timer::default());
-    let poll_ref = Rc::clone(&poll_timer);
-    let weak_poll = aw.as_weak();
-    let st_done = Rc::clone(&env.state);
-    let t_done = Rc::clone(&env.status_timer);
-    let prog_done = Arc::clone(&env.progress);
-    let mut on_done = Some(on_done);
-
-    poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
-        if let Some(win) = weak_poll.upgrade()
-            && let Some((ratio, label)) = format_progress(&tracker)
-        {
-            win.set_progress_value(ratio);
-            win.set_progress_label(label.into());
-        }
-        let Ok(outcome) = rx.try_recv() else {
-            return;
-        };
-        poll_ref.stop();
-        if let Ok(mut slot) = prog_done.lock() {
-            *slot = None;
-        }
-        let Some(win) = weak_poll.upgrade() else {
-            return;
-        };
-        win.set_is_busy(false);
-        win.set_is_paused(false);
-        win.set_progress_value(0.0);
-        win.set_progress_label("".into());
-        if let Some(cb) = on_done.take() {
-            cb(&win, &st_done, &t_done, outcome);
-        }
-        sync_popup(&win, &st_done.borrow());
-        let screen = st_done.borrow().primary_screen_size();
-        let view = win.get_view_mode();
-        fit_and_center(&win, screen, view.as_str());
-    });
-}
-
-fn sync_popup(aw: &ActionWindow, ctrl: &AppController) {
-    let unlock_targets = ctrl.unlock_targets();
-    aw.set_has_drive_root(ctrl.has_drive_in_pending_lock());
-    aw.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
-    aw.set_remaining_unlock_count(unlock_targets.len() as i32);
-    if let Some((multi, mixed, summary)) = compute_target_summary(ctrl) {
-        if !ctrl.pending_lock_paths.is_empty() {
-            aw.set_multi_select(multi);
-        }
-        aw.set_mixed_unlock_count(mixed);
-        aw.set_target_summary(summary.into());
-    }
-
-    let settings = ctrl
-        .store
-        .as_ref()
-        .map(|s| s.settings())
-        .unwrap_or(&ctrl.presets.settings);
-    aw.set_profile_names(format_profile_names(ctrl));
-    aw.set_auto_close_after_action(settings.auto_close_after_action);
-    aw.set_theme_index(i32::from(settings.theme_index.min(3)));
-
-    let preserve = aw.get_view_mode() == "lock" && !aw.get_recovery_key_output().is_empty();
-    if preserve {
-        return;
-    }
-
-    aw.set_lock_mode_index(lock_mode_to_index(settings.default_lock_mode));
-    aw.set_hide_mode_index(hide_mode_to_index(settings.default_hide_mode));
-    aw.set_create_recovery(settings.default_create_recovery_key);
-    aw.set_reuse_recovery_key(settings.default_reuse_recovery_key);
-    aw.set_obfuscate_names(settings.obfuscate_vault_names);
-    aw.set_delete_protected(settings.default_delete_protection);
-
-    if !ctrl.pending_lock_paths.is_empty() {
-        if let Some(defaults) = ctrl.preferred_lock_defaults() {
-            aw.set_selected_profile_index(defaults.profile_index.unwrap_or(0) as i32);
-            aw.set_lock_mode_index(lock_mode_to_index(defaults.mode));
-            aw.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
-            aw.set_obfuscate_names(defaults.obfuscate_name);
-            aw.set_create_recovery(defaults.create_recovery);
-            aw.set_reuse_recovery_key(defaults.reuse_recovery_key);
-            aw.set_delete_protected(defaults.delete_protected);
-            apply_auto_lock_to_popup(aw, defaults.auto_lock_secs);
-        } else {
-            aw.set_selected_profile_index(0);
-            apply_auto_lock_to_popup(aw, None);
-        }
-    } else if !unlock_targets.is_empty() {
-        apply_auto_lock_to_popup(aw, ctrl.preferred_unlock_auto_lock());
-    }
-}
-
-fn fit_and_center(aw: &ActionWindow, screen: Option<(u32, u32)>, view: &str) {
-    let logical_w = if view == "lock" { 540.0 } else { 500.0 };
-    let weak = aw.as_weak();
-    Timer::single_shot(Duration::from_millis(25), move || {
-        let Some(w) = weak.upgrade() else {
-            return;
-        };
-        let handle = w.window();
-        let scale = handle.scale_factor().max(1.0);
-        let logical_h = w.get_content_height().max(180.0);
-        let tw = (logical_w * scale).round() as u32;
-        let th = (logical_h * scale).round() as u32;
-        handle.set_size(PhysicalSize::new(tw, th));
-        if let Some((sw, sh)) = screen {
-            let x = sw.saturating_sub(tw) / 2;
-            let y = sh.saturating_sub(th) / 2;
-            handle.set_position(PhysicalPosition::new(x as i32, y as i32));
-        }
-    });
-}
-
-fn set_popup_status(aw: &ActionWindow, timer: &Timer, msg: &str, is_error: bool) {
-    let token = bump_status_gen();
-    timer.stop();
-    aw.set_status_text(msg.into());
-    aw.set_is_error(is_error);
-    if !msg.is_empty() {
-        let weak = aw.as_weak();
-        let delay = Duration::from_secs(if is_error { 9 } else { 5 });
-        timer.start(TimerMode::SingleShot, delay, move || {
-            if is_status_gen(token)
-                && let Some(w) = weak.upgrade()
-            {
-                w.set_status_text("".into());
-            }
-        });
-    }
-}
-
-fn apply_auto_lock_to_popup(aw: &ActionWindow, secs: Option<u64>) {
-    let (idx, custom) = auto_lock_choice_to_ui(secs);
-    aw.set_item_auto_lock_index(idx);
-    if let Some(c) = custom {
-        aw.set_item_auto_lock_custom(c.into());
-    }
 }

@@ -4,6 +4,15 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.6] - 2026-12-30
+
+### Changed
+- **Unified `PopupSurface` abstraction (`popup_common.rs`):** Extracted shared Lock/Unlock popup state syncing, defaults, auto-lock parsing, job spawning/progress polling, pause/cancel/save controls, status banners, and window sizing into a single trait implemented by both `MainWindow` and `ActionWindow`, eliminating duplication between `action_popup.rs`, `callbacks/popup.rs`, and `ui_helpers.rs`.
+- **Modularized `controller` (`controller/{mod,jobs_prep,profiles,records}.rs`):** Split the ~870-line `controller.rs` into four focused single-responsibility modules without changing public behavior or `.vfg` compatibility.
+- **Modularized `callbacks` (`callbacks/{mod,popup,dashboard,updater}.rs`):** Split the ~750-line `callbacks.rs` into dedicated popup, dashboard, and updater modules with shared profile-form cleanup.
+- **Modularized Windows platform adapter (`windows/{mod,acl,sys}.rs`):** Split `windows.rs` into shell/registry adapter, NTFS ACL/`desktop.ini` management, and Win32/picker/Recent helpers.
+- **Updated architecture docs (`AGENTS.md`):** Reflected the new submodule layout across `vault-app` and `vault-platform`.
+
 ## [1.8.5] - 2026-12-30
 
 ### Fixed

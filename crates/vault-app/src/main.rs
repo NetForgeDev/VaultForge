@@ -8,6 +8,7 @@ mod controller;
 mod job_types;
 mod jobs;
 mod pending_sync;
+mod popup_common;
 mod presets;
 mod relock;
 mod ui_helpers;
