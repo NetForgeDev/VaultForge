@@ -36,6 +36,7 @@ pub fn execute_lock_job(mut job: LockJob) -> Result<LockJobOutcome, String> {
         chunk_size: vault_core::format::DEFAULT_CHUNK_SIZE,
         quick_header_bytes: job.quick_header_bytes,
         fixed_recovery_key: None,
+        password_hint: job.password_hint.as_deref(),
     };
 
     let skipped_note = if job.skipped_already_locked > 0 {

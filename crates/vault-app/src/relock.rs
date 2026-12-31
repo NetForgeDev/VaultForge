@@ -49,6 +49,8 @@ pub struct RelockSpec {
     pub reuse_recovery_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_hint: Option<String>,
 }
 
 pub fn relock_queue_path(db_path: &Path) -> PathBuf {
@@ -241,6 +243,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         reuse_recovery_key: spec.reuse_recovery_key,
         existing_recovery_keys,
         last_shown_rk_hashes: HashMap::new(),
+        password_hint: spec.password_hint.clone(),
     };
 
     // On failure (e.g. file open in Word/VLC), keep the spec so the agent retries after cooldown.
@@ -268,6 +271,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
                 reuse_recovery_key: rec.reuse_recovery_key,
                 record_id: Some(spec.id.clone()),
                 last_shown_rk_hash,
+                password_hint: rec.password_hint.clone(),
             },
             &dir,
         );

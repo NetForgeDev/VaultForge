@@ -41,7 +41,7 @@ Keep strict one-way dependencies:
 
 ## Core Design Invariants
 
-- **Self-contained `.vfg` files:** All decryption metadata (magic bytes `VAULTFG\0`, format version, mode, KDF params, salt, wrapped DEK, encrypted original filename/type) lives inside the `.vfg` header. Files MUST unlock on any machine/OS without the local DB or registry.
+- **Self-contained `.vfg` files:** All decryption metadata (magic bytes `VAULTFG\0`, format version, mode, KDF params, salt, wrapped DEK, encrypted original filename/type, and optional unencrypted `password_hint` up to 256 bytes bound into metadata AAD when present) lives inside the `.vfg` header. Files MUST unlock and display their hint on any machine/OS without the local DB or registry.
 - **Same-volume operations:** Never move user files off their original drive when locking or unlocking.
 - **Independent Master Password:** Panel Master Password encrypts the local DB only; it MUST NOT be required to unlock an individual `.vfg` file.
 - **Mandatory update checksums:** Never accept or execute a downloaded release asset without verifying its SHA-256 against `SHA256SUMS.txt` over HTTPS.

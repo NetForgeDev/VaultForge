@@ -150,10 +150,21 @@ export component ItemsTab inherits VfCard {
             alignment: center;
             HorizontalLayout {
                 alignment: center;
-                Image {
-                    source: @image-url("../../../assets/vaultforge-locked.svg");
+                Rectangle {
                     width: 58px;
                     height: 58px;
+                    border-radius: 16px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    VfIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        commands: Icons.lock;
+                        size: 26px;
+                        icon-color: Theme.accent;
+                        weight: 1.7px;
+                    }
                 }
             }
             Text {

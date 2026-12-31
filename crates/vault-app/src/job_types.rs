@@ -24,6 +24,7 @@ pub struct LockRequest<'a> {
     pub auto_lock_secs: Option<u64>,
     pub delete_protected: bool,
     pub reuse_recovery_key: bool,
+    pub password_hint: Option<&'a str>,
 }
 
 pub struct LockJob {
@@ -44,6 +45,7 @@ pub struct LockJob {
     pub reuse_recovery_key: bool,
     pub existing_recovery_keys: std::collections::HashMap<PathBuf, Zeroizing<String>>,
     pub last_shown_rk_hashes: std::collections::HashMap<PathBuf, String>,
+    pub password_hint: Option<String>,
 }
 
 pub struct LockJobOutcome {
@@ -103,6 +105,7 @@ pub struct ResumeJob {
     pub obfuscate_name: bool,
     pub create_recovery: bool,
     pub reuse_recovery_key: bool,
+    pub password_hint: Option<String>,
 }
 
 pub struct RollbackJob {
@@ -140,4 +143,5 @@ pub struct LastLockDefaults {
     pub auto_lock_secs: Option<u64>,
     pub delete_protected: bool,
     pub reuse_recovery_key: bool,
+    pub password_hint: Option<String>,
 }

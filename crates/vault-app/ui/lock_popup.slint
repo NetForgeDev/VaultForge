@@ -1,8 +1,8 @@
 import { ComboBox } from "std-widgets.slint";
 import { Icons } from "icons.slint";
 import {
-    Theme, VfAccordionHeader, VfAutoLockRow, VfButton, VfCard, VfIcon, VfLineEdit,
-    VfModeCard, VfPasswordField, VfProgressBar, VfSwitch, VfTargetCard,
+    Theme, VfAccordionHeader, VfAutoLockRow, VfButton, VfCard, VfIcon, VfIconButton,
+    VfLineEdit, VfModeCard, VfPasswordField, VfProgressBar, VfSwitch, VfTargetCard,
 } from "components.slint";
 
 export component LockPopup inherits VfCard {
@@ -10,6 +10,8 @@ export component LockPopup inherits VfCard {
     in property <[string]> profile-names: ["Custom password"];
     in-out property <int> selected-profile-index: 0;
     in-out property <string> password-input: "";
+    in-out property <string> hint-input: "";
+    in-out property <bool> hint-open: false;
     in property <int> password-strength: 0;
     in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
@@ -41,6 +43,7 @@ export component LockPopup inherits VfCard {
     callback copied-recovery-key();
     callback layout-changed();
     callback password-edited(string);
+    callback profile-changed(int);
 
     vertical-stretch: 0;
     VerticalLayout {
@@ -64,6 +67,7 @@ export component LockPopup inherits VfCard {
                     width: 210px;
                     model: root.profile-names;
                     current-index <=> root.selected-profile-index;
+                    selected => { root.profile-changed(self.current-index); }
                 }
             }
             VfPasswordField {
@@ -79,6 +83,70 @@ export component LockPopup inherits VfCard {
                 text <=> root.password-input;
                 edited(val) => { root.password-edited(val); }
                 accepted => { if !root.is-busy { root.submit-lock(); } }
+            }
+            if !root.hint-open && root.hint-input == "": HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    height: 22px;
+                    width: hint-toggle-row.preferred-width + 8px;
+                    border-radius: 6px;
+                    background: hint-touch.has-hover ? Theme.surface-hover : transparent;
+                    hint-toggle-row := HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 5px;
+                        VfIcon {
+                            commands: Icons.info;
+                            size: 12px;
+                            icon-color: hint-touch.has-hover ? Theme.accent : Theme.subtle;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            text: "Add optional password hint";
+                            color: hint-touch.has-hover ? Theme.text : Theme.subtle;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                    hint-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.hint-open = true;
+                            root.layout-changed();
+                        }
+                    }
+                }
+            }
+            if root.hint-open || root.hint-input != "": VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VfLineEdit {
+                        height: 34px;
+                        horizontal-stretch: 1;
+                        icon-commands: Icons.info;
+                        placeholder-text: "Password hint (optional)";
+                        text <=> root.hint-input;
+                    }
+                    VfIconButton {
+                        size: 34px;
+                        icon-size: 13px;
+                        bordered: true;
+                        icon-commands: Icons.close;
+                        clicked => {
+                            root.hint-input = "";
+                            root.hint-open = false;
+                            root.layout-changed();
+                        }
+                    }
+                }
+                Text {
+                    text: "Stored unencrypted in the .vfg header so it stays visible on any PC or drive.";
+                    color: Theme.subtle;
+                    font-size: 10.5px;
+                    wrap: word-wrap;
+                }
             }
         }
 

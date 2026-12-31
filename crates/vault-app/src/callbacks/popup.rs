@@ -76,6 +76,11 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             if !batch.auth_failed.is_empty() {
                 let rem = batch.auth_failed.len();
                 st_done.borrow_mut().set_unlock_targets(batch.auth_failed);
+                let next_hint = st_done.borrow().peek_unlock_hint().unwrap_or_default();
+                win.set_password_hint(next_hint.into());
+                if !win.get_password_hint().is_empty() {
+                    win.set_hint_revealed(true);
+                }
                 let msg = format!(
                     "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
                 );

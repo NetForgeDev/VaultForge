@@ -63,6 +63,11 @@ pub fn inspect_resume(resume_path: &Path) -> VaultResult<ResumeSummary> {
     })
 }
 
+pub fn peek_resume_hint(resume_path: &Path) -> VaultResult<Option<String>> {
+    let (state, _) = read_resume_state(resume_path)?;
+    Ok(state.header.password_hint)
+}
+
 pub(crate) struct NewInPlaceLock<'a> {
     pub source: &'a Path,
     pub vault_path: &'a Path,
@@ -598,6 +603,7 @@ mod tests {
             chunk_size: 16,
             quick_header_bytes: 0,
             fixed_recovery_key: None,
+            password_hint: None,
         }
     }
 

@@ -13,7 +13,7 @@ use crate::crypto::{
 };
 use crate::engine::UnlockSecret;
 use crate::error::{VaultError, VaultResult};
-use crate::format::{KdfParams, LockMode, PublicHeader, read_header};
+use crate::format::{KdfParams, LockMode, MAX_HINT_BYTES, PublicHeader, read_header};
 
 pub(crate) struct HeaderBuildSpec<'a> {
     pub mode: LockMode,
@@ -24,6 +24,7 @@ pub(crate) struct HeaderBuildSpec<'a> {
     pub password: &'a str,
     pub create_recovery_key: bool,
     pub fixed_recovery_key: Option<&'a str>,
+    pub password_hint: Option<&'a str>,
 }
 
 pub(crate) fn seal_public_header<T, F>(
@@ -65,6 +66,7 @@ where
         (None, None)
     };
 
+    let password_hint = normalize_hint(spec.password_hint)?;
     let meta_nonce = random_bytes::<NONCE_LEN>()?;
     let meta_json = Zeroizing::new(serde_json::to_vec(meta_value)?);
     let mut header = PublicHeader {
@@ -77,10 +79,23 @@ where
         recovery_slot,
         meta_nonce,
         encrypted_meta: Vec::new(),
+        password_hint,
     };
     let aad = aad_fn(&header);
     header.encrypted_meta = encrypt_bytes(dek, &header.meta_nonce, &meta_json, &aad)?;
     Ok((header, recovery_key))
+}
+
+fn normalize_hint(raw: Option<&str>) -> VaultResult<Option<String>> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if text.len() > MAX_HINT_BYTES {
+        return Err(VaultError::InvalidPath(format!(
+            "password hint is too long (max {MAX_HINT_BYTES} bytes)"
+        )));
+    }
+    Ok(Some(text.to_owned()))
 }
 
 pub(crate) fn unlock_header_dek(

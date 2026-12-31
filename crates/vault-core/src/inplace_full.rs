@@ -342,6 +342,7 @@ pub(crate) fn build_header(
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
         fixed_recovery_key: opts.fixed_recovery_key,
+        password_hint: opts.password_hint,
     };
     seal_public_header(dek, spec, &meta, meta_aad)
 }
@@ -365,6 +366,7 @@ fn meta_aad(header: &PublicHeader) -> Vec<u8> {
     aad.extend_from_slice(&header.stream_nonce_prefix);
     aad.extend_from_slice(&header.password_slot.salt);
     aad.push(u8::from(header.recovery_slot.is_some()));
+    crate::format::append_hint_aad(&mut aad, header.password_hint.as_deref());
     aad
 }
 
@@ -395,6 +397,7 @@ mod tests {
             chunk_size: 17,
             quick_header_bytes: 0,
             fixed_recovery_key: None,
+            password_hint: None,
         }
     }
 

@@ -43,6 +43,7 @@ pub struct NewRecord {
     pub delete_protected: bool,
     pub reuse_recovery_key: bool,
     pub resume_path: Option<PathBuf>,
+    pub password_hint: Option<String>,
 }
 
 struct MasterAuth {
@@ -391,6 +392,7 @@ impl VaultStore {
             delete_protected: req.delete_protected,
             reuse_recovery_key: req.reuse_recovery_key,
             resume_path: req.resume_path,
+            password_hint: req.password_hint,
         });
         Ok(id)
     }
@@ -417,6 +419,7 @@ impl VaultStore {
             existing.delete_protected = req.delete_protected;
             existing.reuse_recovery_key = req.reuse_recovery_key;
             existing.resume_path = req.resume_path;
+            existing.password_hint = req.password_hint;
             return Ok(existing.id.clone());
         }
         self.add_record(req)
@@ -610,6 +613,7 @@ mod tests {
             delete_protected: false,
             reuse_recovery_key: false,
             resume_path: None,
+            password_hint: None,
         })?;
         assert!(!store.needs_background_agent());
 

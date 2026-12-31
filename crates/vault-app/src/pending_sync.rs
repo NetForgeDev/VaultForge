@@ -39,6 +39,8 @@ pub struct PendingRecordData {
     pub delete_protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_hint: Option<String>,
 }
 
 impl PendingRecordData {
@@ -58,6 +60,7 @@ impl PendingRecordData {
             recovery_key: recovery_key.cloned(),
             delete_protected: rec.delete_protected,
             resume_path: rec.resume_path.clone(),
+            password_hint: rec.password_hint.clone(),
         }
     }
 
@@ -76,6 +79,7 @@ impl PendingRecordData {
             reuse_recovery_key: self.reuse_recovery_key,
             delete_protected: self.delete_protected,
             resume_path: self.resume_path,
+            password_hint: self.password_hint,
         };
         (rec, self.recovery_key)
     }

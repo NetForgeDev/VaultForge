@@ -17,6 +17,7 @@ pub const SHIELD_FOOTER_MAGIC: [u8; 8] = *b"VFGSHD1\0";
 pub const SHIELD_FOOTER_TRAILER_LEN: usize = 4 + 8;
 pub const FOLDER_META_FILE: &str = ".vaultforge-meta.vfg";
 pub const MAX_HEADER_BYTES: usize = 1024 * 1024;
+pub const MAX_HINT_BYTES: usize = 256;
 pub const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
 pub const DEFAULT_QUICK_HEADER_BYTES: u64 = 4 * 1024 * 1024;
 pub const WRAPPED_DEK_LEN: usize = 32 + 16;
@@ -111,6 +112,8 @@ pub struct PublicHeader {
     pub recovery_slot: Option<KeySlot>,
     pub meta_nonce: [u8; NONCE_LEN],
     pub encrypted_meta: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +160,15 @@ pub fn slot_aad(label: &[u8], mode: LockMode, kdf: &KdfParams, salt: &[u8; SALT_
     aad.extend_from_slice(&kdf.p_cost.to_le_bytes());
     aad.extend_from_slice(salt);
     aad
+}
+
+pub(crate) fn append_hint_aad(aad: &mut Vec<u8>, hint: Option<&str>) {
+    // Only extend AAD when a hint is present so legacy v1.0-v1.9.3 headers keep identical AAD.
+    if let Some(h) = hint {
+        aad.push(1);
+        aad.extend_from_slice(&(h.len() as u32).to_le_bytes());
+        aad.extend_from_slice(h.as_bytes());
+    }
 }
 
 pub fn write_header<W: Write>(writer: &mut W, header: &PublicHeader) -> VaultResult<Vec<u8>> {
@@ -207,6 +219,11 @@ pub fn read_header<R: Read>(reader: &mut R) -> VaultResult<(PublicHeader, Vec<u8
     let header: PublicHeader =
         serde_json::from_slice(&json).map_err(|_| VaultError::InvalidFormat)?;
     header.kdf.validate()?;
+    if let Some(hint) = &header.password_hint
+        && (hint.is_empty() || hint.len() > MAX_HINT_BYTES)
+    {
+        return Err(VaultError::InvalidFormat);
+    }
     if (header.mode == LockMode::FullStream && header.chunk_size == 0)
         || header.password_slot.wrapped_dek.len() != WRAPPED_DEK_LEN
     {

@@ -155,6 +155,7 @@ export global Theme {
 export component VfIcon inherits Path {
     in property <length> size: 16px;
     in property <brush> icon-color: Theme.text;
+    in property <brush> icon-fill: transparent;
     in property <length> weight: 1.6px;
 
     width: root.size;
@@ -167,7 +168,70 @@ export component VfIcon inherits Path {
     stroke-width: root.weight;
     stroke-line-cap: round;
     stroke-line-join: round;
-    fill: transparent;
+    fill: root.icon-fill;
+}
+
+/// Optically centers visible glyphs against icons/pills using live OS font metrics.
+export component VfLabel inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: Theme.text;
+    in property <length> font-size: 12px;
+    in property <int> font-weight: 500;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <TextOverflow> overflow: clip;
+
+    preferred-width: txt.preferred-width;
+    preferred-height: txt.preferred-height;
+    min-width: root.overflow == TextOverflow.elide ? 0px : txt.min-width;
+    min-height: txt.min-height;
+
+    txt := Text {
+        private property <length> glyph-mid: self.font-metrics.x-height > 0px
+            ? (self.font-metrics.ascent - self.font-metrics.x-height * 0.64)
+            : (self.font-metrics.ascent - self.font-metrics.descent) / 2;
+
+        width: parent.width;
+        y: parent.height / 2 - glyph-mid;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        horizontal-alignment: root.horizontal-alignment;
+        overflow: root.overflow;
+    }
+}
+
+export component VfBrandLogo inherits Rectangle {
+    in property <length> size: 32px;
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size * 0.24;
+    border-width: root.size >= 24px ? 1px : 0px;
+    border-color: Theme.is-light ? Theme.accent-end : Theme.border-strong;
+    background: Theme.is-light
+        ? Theme.accent-grad
+        : @linear-gradient(155deg, Theme.accent-soft 0%, Theme.bg 100%);
+
+    VfIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: Icons.shield;
+        size: root.size * 0.72;
+        icon-color: Theme.is-light ? #ffffff : #e2e8f0;
+        icon-fill: Theme.is-light ? #ffffff22 : #ffffff10;
+        weight: 1.9px;
+    }
+
+    VfIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + root.size * 0.02;
+        commands: Icons.lock;
+        size: root.size * 0.36;
+        icon-color: Theme.is-light ? #ffffff : Theme.accent;
+        icon-fill: Theme.is-light ? #ffffff30 : transparent;
+        weight: 2.1px;
+    }
 }
 
 export component VfCard inherits Rectangle {
@@ -199,18 +263,20 @@ export component VfBadge inherits Rectangle {
     in property <color> dot-color: transparent;
     callback clicked();
 
-    height: 22px;
+    height: 24px;
     min-width: badge-row.preferred-width + 14px;
     background: root.bg-color;
     border-color: root.outline-color;
     border-width: root.outline-color == transparent ? 0px : 1px;
-    border-radius: 11px;
+    border-radius: 12px;
 
     badge-row := HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         alignment: center;
         spacing: 5px;
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 9px;
+        padding-right: 9px;
         if root.dot-color != transparent: Rectangle {
             width: 6px;
             height: 6px;
@@ -225,12 +291,11 @@ export component VfBadge inherits Rectangle {
             weight: 1.7px;
             y: (parent.height - self.height) / 2;
         }
-        Text {
+        VfLabel {
             text: root.text;
-            color: root.fg-color;
+            text-color: root.fg-color;
             font-size: 11px;
             font-weight: 600;
-            vertical-alignment: center;
         }
     }
 
@@ -268,6 +333,8 @@ export component VfButton inherits Rectangle {
     animate background, border-color { duration: 110ms; }
 
     btn-row := HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         alignment: center;
         spacing: 6px;
         padding-left: root.compact ? 10px : 14px;
@@ -279,12 +346,11 @@ export component VfButton inherits Rectangle {
             weight: 1.7px;
             y: (parent.height - self.height) / 2;
         }
-        Text {
+        VfLabel {
             text: root.text;
-            color: root.primary || root.danger ? #ffffff : Theme.text;
+            text-color: root.primary || root.danger ? #ffffff : Theme.text;
             font-size: root.compact ? 12px : 13px;
             font-weight: 600;
-            vertical-alignment: center;
         }
     }
 
@@ -439,6 +505,8 @@ export component VfTabButton inherits Rectangle {
     animate background { duration: 100ms; }
 
     HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         alignment: center;
         spacing: 6px;
         if root.icon-commands != "": VfIcon {
@@ -448,12 +516,11 @@ export component VfTabButton inherits Rectangle {
             weight: 1.65px;
             y: (parent.height - self.height) / 2;
         }
-        Text {
+        VfLabel {
             text: root.text;
-            color: root.active ? #ffffff : (touch.has-hover ? Theme.text : Theme.muted);
+            text-color: root.active ? #ffffff : (touch.has-hover ? Theme.text : Theme.muted);
             font-size: 12px;
             font-weight: 600;
-            vertical-alignment: center;
         }
     }
 
@@ -479,6 +546,8 @@ export component VfNavItem inherits Rectangle {
     animate background { duration: 100ms; }
 
     HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         padding-left: 12px;
         padding-right: 10px;
         spacing: 10px;
@@ -489,12 +558,11 @@ export component VfNavItem inherits Rectangle {
             weight: 1.65px;
             y: (parent.height - self.height) / 2;
         }
-        Text {
+        VfLabel {
             text: root.text;
-            color: root.active ? Theme.text : (touch.has-hover ? Theme.text : Theme.muted);
+            text-color: root.active ? Theme.text : (touch.has-hover ? Theme.text : Theme.muted);
             font-size: 13px;
             font-weight: root.active ? 600 : 500;
-            vertical-alignment: center;
         }
     }
 
@@ -1037,11 +1105,7 @@ export component VfTitleBar inherits Rectangle {
                     spacing: 8px;
                     VerticalLayout {
                         alignment: center;
-                        Image {
-                            source: @image-url("../../../assets/vaultforge-app.svg");
-                            width: 15px;
-                            height: 15px;
-                        }
+                        VfBrandLogo { size: 16px; }
                     }
                     Text {
                         horizontal-stretch: 1;
@@ -1151,6 +1215,8 @@ export component VfThemeSwatch inherits Rectangle {
     animate background, border-color { duration: 100ms; }
 
     HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         padding-left: 9px;
         padding-right: 9px;
         spacing: 8px;
@@ -1175,14 +1241,13 @@ export component VfThemeSwatch inherits Rectangle {
             }
         }
 
-        Text {
+        VfLabel {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.name;
-            color: root.active ? Theme.text : Theme.muted;
+            text-color: root.active ? Theme.text : Theme.muted;
             font-size: 11.5px;
             font-weight: root.active ? 700 : 500;
-            vertical-alignment: center;
             overflow: elide;
         }
     }

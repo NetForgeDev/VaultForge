@@ -15,7 +15,7 @@ mod unlock_resume;
 
 pub use engine::{
     LockOptions, LockResult, UnlockResult, UnlockSecret, inspect_vault, is_vault_file, lock_bundle,
-    lock_bundle_with_progress, lock_path, resolve_vault_target, unlock_vault,
+    lock_bundle_with_progress, lock_path, peek_vault_hint, resolve_vault_target, unlock_vault,
     unlock_vault_with_progress,
 };
 pub use error::{RedactedSecret, VaultError, VaultResult};
@@ -23,8 +23,8 @@ pub use format::{ItemKind, KdfParams, LockMode, PublicHeader, SecretMetadata};
 pub use header_ops::{measure_path_bytes, temp_sibling_path, unique_numbered_path, unix_now_secs};
 pub use progress::ProgressTracker;
 pub use resume::{
-    RESUME_EXTENSION, ResumeSummary, inspect_resume, resume_lock_file, resume_sibling_path,
-    rollback_resumed_lock,
+    RESUME_EXTENSION, ResumeSummary, inspect_resume, peek_resume_hint, resume_lock_file,
+    resume_sibling_path, rollback_resumed_lock,
 };
 pub use sealed::{
     SEALED_STORAGE_DIR, SealedLockOutput, UnlockedStub, is_drive_root, is_os_drive, is_sealed_stub,

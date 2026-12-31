@@ -593,6 +593,7 @@ pub(crate) fn write_stub_file(
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
         fixed_recovery_key: opts.fixed_recovery_key,
+        password_hint: opts.password_hint,
     };
     let (header, recovery_key) = seal_public_header(dek, spec, manifest, stub_aad)?;
 
@@ -782,6 +783,7 @@ fn stub_aad(header: &PublicHeader) -> Vec<u8> {
     aad.extend_from_slice(&header.stream_nonce_prefix);
     aad.extend_from_slice(&header.password_slot.salt);
     aad.push(u8::from(header.recovery_slot.is_some()));
+    crate::format::append_hint_aad(&mut aad, header.password_hint.as_deref());
     aad
 }
 
@@ -808,6 +810,7 @@ mod tests {
             chunk_size: 16,
             quick_header_bytes: 32,
             fixed_recovery_key: None,
+            password_hint: None,
         }
     }
 

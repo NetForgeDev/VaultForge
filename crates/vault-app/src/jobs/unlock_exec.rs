@@ -332,6 +332,7 @@ pub fn execute_resume_job(job: ResumeJob) -> Result<LockJobOutcome, String> {
                         reuse_recovery_key: job.reuse_recovery_key,
                         delete_protected: job.delete_protected,
                         resume_path: None,
+                        password_hint: job.password_hint,
                     },
                     None,
                 )],

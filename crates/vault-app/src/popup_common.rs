@@ -46,6 +46,12 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn set_selected_profile_index(&self, v: i32);
     fn get_password_input(&self) -> SharedString;
     fn set_password_input(&self, v: SharedString);
+    fn get_hint_input(&self) -> SharedString;
+    fn set_hint_input(&self, v: SharedString);
+    fn set_hint_open(&self, v: bool);
+    fn get_password_hint(&self) -> SharedString;
+    fn set_password_hint(&self, v: SharedString);
+    fn set_hint_revealed(&self, v: bool);
     fn set_password_strength(&self, v: i32);
     fn get_lock_mode_index(&self) -> i32;
     fn set_lock_mode_index(&self, v: i32);
@@ -83,6 +89,7 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn on_copied_recovery_key(&self, f: impl Fn() + 'static);
     fn on_layout_changed(&self, f: impl Fn() + 'static);
     fn on_password_edited(&self, f: impl Fn(SharedString) + 'static);
+    fn on_profile_changed(&self, f: impl Fn(i32) + 'static);
     fn on_switch_to_unlock(&self, f: impl Fn() + 'static);
     fn on_skip_unlock_item(&self, f: impl Fn() + 'static);
     fn on_submit_lock(&self, f: impl Fn() + 'static);
@@ -145,6 +152,24 @@ macro_rules! impl_popup_surface {
             }
             fn set_password_input(&self, v: SharedString) {
                 self.set_password_input(v);
+            }
+            fn get_hint_input(&self) -> SharedString {
+                self.get_hint_input()
+            }
+            fn set_hint_input(&self, v: SharedString) {
+                self.set_hint_input(v);
+            }
+            fn set_hint_open(&self, v: bool) {
+                self.set_hint_open(v);
+            }
+            fn get_password_hint(&self) -> SharedString {
+                self.get_password_hint()
+            }
+            fn set_password_hint(&self, v: SharedString) {
+                self.set_password_hint(v);
+            }
+            fn set_hint_revealed(&self, v: bool) {
+                self.set_hint_revealed(v);
             }
             fn set_password_strength(&self, v: i32) {
                 self.set_password_strength(v);
@@ -257,6 +282,9 @@ macro_rules! impl_popup_surface {
             fn on_password_edited(&self, f: impl Fn(SharedString) + 'static) {
                 self.on_password_edited(f);
             }
+            fn on_profile_changed(&self, f: impl Fn(i32) + 'static) {
+                self.on_profile_changed(f);
+            }
             fn on_switch_to_unlock(&self, f: impl Fn() + 'static) {
                 self.on_switch_to_unlock(f);
             }
@@ -363,6 +391,7 @@ pub(crate) fn prepare_lock_job_from_ui<W: PopupSurface>(
 ) -> Result<LockJob, String> {
     let auto_lock_secs = read_auto_lock(win)?;
     let pw = win.get_password_input();
+    let hint = win.get_hint_input();
     let req = LockRequest {
         typed_password: pw.as_str(),
         profile_index: win.get_selected_profile_index().max(0) as usize,
@@ -374,6 +403,7 @@ pub(crate) fn prepare_lock_job_from_ui<W: PopupSurface>(
         auto_lock_secs,
         delete_protected: win.get_delete_protected(),
         reuse_recovery_key: win.get_reuse_recovery_key(),
+        password_hint: Some(hint.as_str()),
     };
     ctrl.prepare_lock_job(&req)
 }
@@ -450,6 +480,12 @@ pub(crate) fn sync_popup_common<W: PopupSurface>(
     win.set_auto_close_after_action(settings.auto_close_after_action);
     win.set_theme_index(i32::from(settings.theme_index.min(7)));
 
+    let next_hint = ctrl.peek_unlock_hint().unwrap_or_default();
+    if win.get_password_hint().as_str() != next_hint {
+        win.set_password_hint(next_hint.into());
+        win.set_hint_revealed(false);
+    }
+
     let preserve = win.view_mode() == "lock" && !win.recovery_key_output().is_empty();
     if preserve {
         return;
@@ -469,7 +505,14 @@ pub(crate) fn sync_popup_item_overrides<W: PopupSurface>(win: &W, ctrl: &AppCont
     }
     if !ctrl.pending_lock_paths.is_empty() {
         if let Some(defaults) = ctrl.preferred_lock_defaults() {
-            win.set_selected_profile_index(defaults.profile_index.unwrap_or(0) as i32);
+            let prof_idx = defaults.profile_index.unwrap_or(0);
+            let hint = defaults
+                .password_hint
+                .or_else(|| ctrl.profile_hint(prof_idx))
+                .unwrap_or_default();
+            win.set_selected_profile_index(prof_idx as i32);
+            win.set_hint_open(!hint.is_empty());
+            win.set_hint_input(hint.into());
             win.set_lock_mode_index(lock_mode_to_index(defaults.mode));
             win.set_hide_mode_index(hide_mode_to_index(defaults.hide_mode));
             win.set_obfuscate_names(defaults.obfuscate_name);
@@ -479,6 +522,8 @@ pub(crate) fn sync_popup_item_overrides<W: PopupSurface>(win: &W, ctrl: &AppCont
             apply_auto_lock(win, defaults.auto_lock_secs);
         } else {
             win.set_selected_profile_index(0);
+            win.set_hint_input("".into());
+            win.set_hint_open(false);
             apply_auto_lock(win, None);
         }
     } else if !ctrl.unlock_targets().is_empty() {
@@ -542,10 +587,15 @@ pub(crate) fn switch_to_unlock_state<W: PopupSurface>(
         ctrl.unlock_action_mode = UnlockActionMode::Unlock;
         ctrl.pending_paused_record_id = None;
     }
+    let hint = state.borrow().peek_unlock_hint().unwrap_or_default();
     win.set_unlock_action_label("Unlock Now".into());
     win.set_recovery_key_output("".into());
     win.set_multi_keys_generated(false);
     win.set_password_input("".into());
+    win.set_hint_input("".into());
+    win.set_hint_open(false);
+    win.set_password_hint(hint.into());
+    win.set_hint_revealed(false);
     win.set_view_mode("unlock".into());
     set_banner(win, timer, "", StatusKind::Info);
     true
@@ -643,6 +693,24 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
     win.on_password_edited(move |pw| {
         if let Some(w) = w_pw.upgrade() {
             w.set_password_strength(estimate_password_strength(pw.as_str()));
+        }
+    });
+
+    let w_prof = weak.clone();
+    let st_prof = Rc::clone(&env.state);
+    win.on_profile_changed(move |idx| {
+        if let Some(w) = w_prof.upgrade() {
+            let hint = st_prof
+                .borrow()
+                .profile_hint(idx.max(0) as usize)
+                .unwrap_or_default();
+            w.set_hint_open(!hint.is_empty());
+            w.set_hint_input(hint.into());
+            let view = w.view_mode();
+            if view != "dashboard" {
+                let screen = st_prof.borrow().primary_screen_size();
+                fit_and_center_popup(&w, screen, view.as_str());
+            }
         }
     });
 
@@ -764,7 +832,12 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                                 surface.set_password_input("".into());
                                 h_done(surface, st_done, timer_done, done);
                             }
-                            Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
+                            Err(e) => {
+                                if !surface.get_password_hint().is_empty() {
+                                    surface.set_hint_revealed(true);
+                                }
+                                set_banner(surface, timer_done, &e, StatusKind::Error);
+                            }
                         }
                         h_fin(surface, &st_done.borrow());
                     },
@@ -796,7 +869,12 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                                 surface.set_password_input("".into());
                                 h_done(surface, st_done, timer_done, record_id, msg);
                             }
-                            Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
+                            Err(e) => {
+                                if !surface.get_password_hint().is_empty() {
+                                    surface.set_hint_revealed(true);
+                                }
+                                set_banner(surface, timer_done, &e, StatusKind::Error);
+                            }
                         }
                         h_fin(surface, &st_done.borrow());
                     },
@@ -836,7 +914,12 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                                 surface.set_password_input("".into());
                                 h_done(surface, st_done, timer_done, batch);
                             }
-                            Err(e) => set_banner(surface, timer_done, &e, StatusKind::Error),
+                            Err(e) => {
+                                if !surface.get_password_hint().is_empty() {
+                                    surface.set_hint_revealed(true);
+                                }
+                                set_banner(surface, timer_done, &e, StatusKind::Error);
+                            }
                         }
                         h_fin(surface, &st_done.borrow());
                     },

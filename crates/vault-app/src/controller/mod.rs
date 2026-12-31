@@ -152,6 +152,7 @@ impl AppController {
                                 reuse_recovery_key: false,
                                 delete_protected: false,
                                 resume_path: None,
+                                password_hint: None,
                             })
                             .ok()
                     });

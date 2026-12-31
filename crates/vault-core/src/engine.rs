@@ -33,6 +33,7 @@ pub struct LockOptions<'a> {
     pub chunk_size: usize,
     pub quick_header_bytes: u64,
     pub fixed_recovery_key: Option<&'a str>,
+    pub password_hint: Option<&'a str>,
 }
 
 impl<'a> LockOptions<'a> {
@@ -46,6 +47,7 @@ impl<'a> LockOptions<'a> {
             chunk_size: DEFAULT_CHUNK_SIZE,
             quick_header_bytes: DEFAULT_QUICK_HEADER_BYTES,
             fixed_recovery_key: None,
+            password_hint: None,
         }
     }
 }
@@ -239,6 +241,7 @@ pub fn lock_bundle_with_progress(
         chunk_size: opts.chunk_size,
         quick_header_bytes: opts.quick_header_bytes,
         fixed_recovery_key: opts.fixed_recovery_key,
+        password_hint: opts.password_hint,
     };
 
     let display_name = match (kind, sources) {
@@ -330,6 +333,12 @@ pub fn inspect_vault(
     let dek = unlock_dek(&header, secret)?;
     let meta = decrypt_metadata(&header, &dek)?;
     Ok((header, meta))
+}
+
+pub fn peek_vault_hint(vault_path: &Path) -> VaultResult<Option<String>> {
+    let target = resolve_vault_target(vault_path).unwrap_or_else(|| vault_path.to_path_buf());
+    let (header, _) = read_any_header(&target)?;
+    Ok(header.password_hint)
 }
 
 pub fn unlock_vault(
@@ -534,6 +543,7 @@ fn build_header(
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
         fixed_recovery_key: opts.fixed_recovery_key,
+        password_hint: opts.password_hint,
     };
     seal_public_header(dek, spec, &meta, metadata_aad)
 }
@@ -565,6 +575,7 @@ fn metadata_aad(header: &PublicHeader) -> Vec<u8> {
     aad.extend_from_slice(&header.stream_nonce_prefix);
     aad.extend_from_slice(&header.password_slot.salt);
     aad.push(u8::from(header.recovery_slot.is_some()));
+    crate::format::append_hint_aad(&mut aad, header.password_hint.as_deref());
     aad
 }
 
@@ -593,6 +604,7 @@ mod tests {
             chunk_size: 16,
             quick_header_bytes: 32,
             fixed_recovery_key: None,
+            password_hint: None,
         }
     }
 
@@ -727,6 +739,37 @@ mod tests {
             b"keep folder name"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn hint_survives_move_and_rejects_tampering() -> VaultResult<()> {
+        let dir = unique_temp_dir("hint")?;
+        let moved_dir = dir.join("moved");
+        fs::create_dir_all(&moved_dir)?;
+        let src = dir.join("diary.txt");
+        fs::write(&src, b"portable hint test")?;
+        let vault = dir.join("diary.vfg");
+        let mut opts = test_opts("pw-hint", LockMode::FullStream);
+        opts.remove_source = true;
+        opts.password_hint = Some("  my childhood pet  ");
+
+        lock_path(&src, &vault, &opts)?;
+        let moved_vault = moved_dir.join("renamed.vfg");
+        fs::rename(&vault, &moved_vault)?;
+        assert_eq!(
+            peek_vault_hint(&moved_vault)?,
+            Some("my childhood pet".to_owned())
+        );
+
+        let unlocked = unlock_vault_with_options(
+            &moved_vault,
+            &moved_dir,
+            UnlockSecret::Password("pw-hint"),
+            true,
+        )?;
+        assert_eq!(fs::read(&unlocked.restored_path)?, b"portable hint test");
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

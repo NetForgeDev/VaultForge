@@ -36,6 +36,8 @@ pub struct ItemLockPreset {
     pub record_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_shown_rk_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_hint: Option<String>,
 }
 
 /// Non-sensitive settings and SHA-256-keyed per-item defaults so right-click locking works
@@ -106,6 +108,7 @@ impl PublicPresets {
                 reuse_recovery_key: rec.reuse_recovery_key,
                 record_id: Some(rec.id.clone()),
                 last_shown_rk_hash,
+                password_hint: rec.password_hint.clone(),
             };
             next_defaults.insert(orig_h, preset.clone());
             next_defaults.insert(vault_h, preset);

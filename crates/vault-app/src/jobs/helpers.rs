@@ -34,6 +34,7 @@ pub(super) fn build_record(
         reuse_recovery_key: job.reuse_recovery_key,
         delete_protected: job.delete_protected,
         resume_path,
+        password_hint: job.password_hint.clone(),
     }
 }
 

@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Icons } from "icons.slint";
-import { Theme, VfBadge, VfButton, VfCard, VfIcon, VfPasswordField, VfTitleBar } from "components.slint";
+import { Theme, VfBadge, VfBrandLogo, VfButton, VfCard, VfIcon, VfPasswordField, VfTitleBar } from "components.slint";
 
 export component MasterDialog inherits Window {
     title: "VaultForge — Unlock Dashboard";
@@ -17,7 +17,7 @@ export component MasterDialog inherits Window {
     in-out property <string> password-input: "";
     in-out property <string> error-text: "";
     in-out property <bool> is-busy: false;
-    in-out property <string> app-version: "1.9.3";
+    in-out property <string> app-version: "1.9.4";
     in-out property <int> theme-index: 0;
     init => {
         Theme.theme-index = root.theme-index;
@@ -58,11 +58,7 @@ export component MasterDialog inherits Window {
             alignment: center;
             HorizontalLayout {
                 alignment: center;
-                Image {
-                    source: @image-url("../../../assets/vaultforge-app.svg");
-                    width: 48px;
-                    height: 48px;
-                }
+                VfBrandLogo { size: 48px; }
             }
             Text {
                 text: "VaultForge";

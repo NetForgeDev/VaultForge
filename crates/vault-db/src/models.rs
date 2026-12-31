@@ -91,6 +91,8 @@ pub struct VaultRecord {
     pub delete_protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_hint: Option<String>,
 }
 
 impl VaultRecord {
@@ -208,6 +210,7 @@ mod tests {
             create_recovery: true,
             delete_protected: false,
             resume_path: None,
+            password_hint: None,
             reuse_recovery_key: false,
         }
     }

@@ -4,6 +4,18 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.4] - 2026-12-31
+
+### Added
+- **Portable self-contained Password Hints (`format.rs`, `header_ops.rs`, `engine.rs`, `sealed.rs`, `shield.rs`, `resume.rs`, `vault-db`, `vault-app`):**
+  - Added optional `password_hint` (max 256 bytes, bound into metadata AAD when present, zero byte overhead when omitted) inside `.vfg` container headers and `.vfg-resume` journals so hints travel with moved/renamed files, folders, and external drives across any OS or machine.
+  - Added a clean collapsible **`Add optional password hint`** field for Custom Passwords in `LockPopup`, automatic pre-fill/sync when switching Password Profiles, persistence across `VaultRecord` / `ItemLockPreset` / `RelockSpec` Auto-Lock cycles, and `peek_vault_hint` / `peek_resume_hint` header inspection (with local fallback for NTFS single-file `Shield Lock` and legacy `<= 1.9.3` containers).
+  - Added a sleek **`Show password hint`** row in `UnlockPopup` (Password tab only) that automatically expands when an unlock attempt fails with a wrong password.
+- **Theme-adaptive in-app vector brand logo (`VfBrandLogo` in `components.slint`):** Added a crisp vector shield+padlock brand emblem that dynamically adapts its colors across all 8 dark and light themes (`VfTitleBar`, `MainWindow`, `ActionWindow`, `MasterDialog`, `AboutTab`, and a theme-matched empty-state icon in `ItemsTab`), while keeping `vaultforge-app.svg` as the OS window/taskbar icon.
+
+### Fixed
+- **Optical vertical centering inside pills, buttons, and tabs (`VfLabel` in `components.slint`):** Replaced static vertical alignment inside `VfBadge`, `VfButton`, `VfTabButton`, `VfNavItem`, `VfThemeSwatch`, and `UnlockPopup` hint toggles with live `Text.font-metrics` (`ascent` and `x-height`) positioning so visible cap-height glyphs sit centered against borders, status dots, and icons across all fonts and DPI scales.
+
 ## [1.9.3] - 2026-12-30
 
 ### Changed

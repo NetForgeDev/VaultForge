@@ -70,6 +70,7 @@ pub fn lock_shield_file_in_place(
         password: opts.password,
         create_recovery_key: opts.create_recovery_key,
         fixed_recovery_key: opts.fixed_recovery_key,
+        password_hint: opts.password_hint,
     };
     let (header, recovery_key) = seal_public_header(&dek, spec, &secret_meta, shield_aad)?;
 
@@ -465,6 +466,7 @@ fn shield_aad(header: &PublicHeader) -> Vec<u8> {
     aad.extend_from_slice(&SHIELD_FOOTER_MAGIC);
     aad.extend_from_slice(&header.password_slot.salt);
     aad.push(u8::from(header.recovery_slot.is_some()));
+    crate::format::append_hint_aad(&mut aad, header.password_hint.as_deref());
     aad
 }
 
@@ -487,6 +489,7 @@ mod tests {
             chunk_size: 16,
             quick_header_bytes: 32,
             fixed_recovery_key: None,
+            password_hint: None,
         }
     }
 
@@ -537,6 +540,30 @@ mod tests {
         unlock_folder_in_place(&folder, UnlockSecret::Password("pw"), None)?;
         assert!(!is_locked_folder(&folder));
         assert_eq!(fs::read(folder.join("sub/pic.bin"))?, vec![11u8; 80]);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn in_place_folder_hint_survives_move() -> VaultResult<()> {
+        let dir = temp_dir("folder_hint")?;
+        let folder = dir.join("SecretFolder");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("a.txt"), b"data")?;
+
+        let mut opts = test_opts(LockMode::QuickHeader);
+        opts.password_hint = Some("office pin");
+        lock_folder_in_place(&folder, &opts, None)?;
+
+        let moved = dir.join("MovedFolder");
+        fs::rename(&folder, &moved)?;
+        assert_eq!(
+            crate::engine::peek_vault_hint(&moved)?,
+            Some("office pin".to_owned())
+        );
+
+        unlock_folder_in_place(&moved, UnlockSecret::Password("pw"), None)?;
+        assert_eq!(fs::read(moved.join("a.txt"))?, b"data");
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

@@ -77,6 +77,10 @@ fn show_popup(dash: &MainWindow, ctx: &UiContext, view: &str, unlock_label: &str
     aw.set_view_mode(view.into());
     aw.set_unlock_action_label(unlock_label.into());
     aw.set_password_input("".into());
+    aw.set_hint_input("".into());
+    aw.set_hint_open(false);
+    aw.set_password_hint("".into());
+    aw.set_hint_revealed(false);
     aw.set_recovery_key_output("".into());
     aw.set_multi_keys_generated(false);
     aw.set_advanced_open(false);
@@ -173,6 +177,9 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 let rem = batch.auth_failed.len();
                 st_done.borrow_mut().set_unlock_targets(batch.auth_failed);
                 sync_popup(win, &st_done.borrow());
+                if !win.get_password_hint().is_empty() {
+                    win.set_hint_revealed(true);
+                }
                 let msg = format!(
                     "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
                 );

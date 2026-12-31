@@ -1,6 +1,6 @@
 import { AboutTab } from "about_tab.slint";
 import { Palette } from "std-widgets.slint";
-import { Theme, VfBadge, VfButton, VfDivider, VfNavItem, VfTitleBar } from "components.slint";
+import { Theme, VfBadge, VfBrandLogo, VfButton, VfDivider, VfNavItem, VfTitleBar } from "components.slint";
 import { Icons } from "icons.slint";
 import { ItemsTab } from "items_tab.slint";
 import { LockPopup } from "lock_popup.slint";
@@ -44,7 +44,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.9.3";
+    in-out property <string> app-version: "1.9.4";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
     in-out property <bool> advanced-open: false;
@@ -62,6 +62,8 @@ export component MainWindow inherits Window {
     in-out property <[string]> profile-names: ["Custom password"];
     in-out property <int> selected-profile-index: 0;
     in-out property <string> password-input: "";
+    in-out property <string> hint-input: "";
+    in-out property <bool> hint-open: false;
     in-out property <int> lock-mode-index: 0;
     in-out property <bool> create-recovery: true;
     in-out property <bool> reuse-recovery-key: true;
@@ -75,6 +77,8 @@ export component MainWindow inherits Window {
     in-out property <string> recovery-key-output: "";
 
     in-out property <bool> unlock-with-recovery: false;
+    in-out property <string> password-hint: "";
+    in-out property <bool> hint-revealed: false;
     in-out property <string> unlock-action-label: "Unlock Now";
     in-out property <int> item-auto-lock-index: 0;
     in-out property <string> item-auto-lock-custom: "120";
@@ -158,6 +162,7 @@ export component MainWindow inherits Window {
     callback filter-changed();
     callback layout-changed();
     callback password-edited(string);
+    callback profile-changed(int);
     callback close-window();
 
     public function copy-staged() {
@@ -196,7 +201,7 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 HorizontalLayout {
                     spacing: 10px;
-                    Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 32px; height: 32px; }
+                    VfBrandLogo { size: 32px; }
                     VerticalLayout {
                         spacing: 1px;
                         alignment: center;
@@ -222,6 +227,8 @@ export component MainWindow inherits Window {
             profile-names: root.profile-names;
             selected-profile-index <=> root.selected-profile-index;
             password-input <=> root.password-input;
+            hint-input <=> root.hint-input;
+            hint-open <=> root.hint-open;
             password-strength: root.password-strength;
             lock-mode-index <=> root.lock-mode-index;
             create-recovery <=> root.create-recovery;
@@ -252,12 +259,15 @@ export component MainWindow inherits Window {
             copied-recovery-key => { root.copied-recovery-key(); }
             layout-changed => { root.layout-changed(); }
             password-edited(val) => { root.password-edited(val); }
+            profile-changed(idx) => { root.profile-changed(idx); }
         }
 
         if root.view-mode == "unlock": UnlockPopup {
             target-summary: root.target-summary;
             unlock-with-recovery <=> root.unlock-with-recovery;
             password-input <=> root.password-input;
+            password-hint: root.password-hint;
+            hint-revealed <=> root.hint-revealed;
             unlock-action-label: root.unlock-action-label;
             remaining-unlock-count: root.remaining-unlock-count;
             item-auto-lock-index <=> root.item-auto-lock-index;
@@ -314,7 +324,7 @@ export component MainWindow inherits Window {
 
                 HorizontalLayout {
                     spacing: 10px;
-                    Image { source: @image-url("../../../assets/vaultforge-app.svg"); width: 32px; height: 32px; }
+                    VfBrandLogo { size: 32px; }
                     VerticalLayout {
                         spacing: 1px;
                         alignment: center;

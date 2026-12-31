@@ -60,6 +60,20 @@ impl AppController {
             }
         }
 
+        let password_hint = req
+            .password_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(h) = &password_hint
+            && h.len() > vault_core::format::MAX_HINT_BYTES
+        {
+            return Err(format!(
+                "Password hint is too long (max {} bytes).",
+                vault_core::format::MAX_HINT_BYTES
+            ));
+        }
+
         Ok(LockJob {
             paths: unlocked_paths,
             skipped_already_locked: skipped.len(),
@@ -78,6 +92,7 @@ impl AppController {
             reuse_recovery_key: req.reuse_recovery_key,
             existing_recovery_keys,
             last_shown_rk_hashes,
+            password_hint,
         })
     }
 
@@ -111,6 +126,7 @@ impl AppController {
                     .find_for_path(&orig_path)
                     .and_then(|p| p.record_id.clone()),
                 last_shown_rk_hash,
+                password_hint: rec.password_hint.clone(),
             };
             // Remove only committed paths so a background completion never wipes another open popup.
             if is_bundle {
@@ -221,8 +237,12 @@ impl AppController {
             delete_protected: bool,
             reuse_recovery_key: bool,
             profile_id: Option<String>,
+            password_hint: Option<String>,
         }
 
+        let header_hint = vault_core::peek_vault_hint(&outcome.vault_path)
+            .ok()
+            .flatten();
         let mut relock_info = None;
         if let Some(store) = self.store.as_mut() {
             let found = store
@@ -238,6 +258,7 @@ impl AppController {
                     delete_protected: r.delete_protected,
                     reuse_recovery_key: r.reuse_recovery_key,
                     profile_id: r.profile_id.clone(),
+                    password_hint: r.password_hint.clone().or_else(|| header_hint.clone()),
                 });
             if let Some(info) = found {
                 let _ = store.set_record_auto_lock(&info.id, outcome.auto_lock_secs);
@@ -258,6 +279,7 @@ impl AppController {
                 reuse_recovery_key: false,
                 delete_protected: false,
                 resume_path: None,
+                password_hint: header_hint.clone(),
             }) {
                 let _ = store.set_record_state(&id, ItemState::Unlocked);
                 let _ = save_store_locked(&self.db_path, store);
@@ -270,6 +292,7 @@ impl AppController {
                     delete_protected: false,
                     reuse_recovery_key: false,
                     profile_id: None,
+                    password_hint: header_hint.clone(),
                 });
             }
         } else {
@@ -298,6 +321,7 @@ impl AppController {
                     delete_protected: p.delete_protected,
                     reuse_recovery_key: p.reuse_recovery_key,
                     profile_id: p.profile_id.clone(),
+                    password_hint: p.password_hint.clone().or_else(|| header_hint.clone()),
                 });
             }
         }
@@ -327,6 +351,7 @@ impl AppController {
                 delete_protected: settings.default_delete_protection,
                 reuse_recovery_key: settings.default_reuse_recovery_key,
                 profile_id: None,
+                password_hint: header_hint,
             }
         });
         if outcome.auto_lock_secs != Some(0)
@@ -346,6 +371,7 @@ impl AppController {
                 delete_protected: info.delete_protected,
                 reuse_recovery_key: info.reuse_recovery_key,
                 profile_id: info.profile_id,
+                password_hint: info.password_hint,
             };
             if effective_timeout.is_some() {
                 schedule_relock(&self.db_path, &spec);
@@ -376,6 +402,7 @@ impl AppController {
             obfuscate_name: rec.obfuscate_name,
             create_recovery: rec.create_recovery,
             reuse_recovery_key: rec.reuse_recovery_key,
+            password_hint: rec.password_hint.clone(),
             progress: ProgressTracker::new(),
         })
     }
@@ -456,6 +483,7 @@ impl AppController {
                 auto_lock_secs: rec.auto_lock_secs,
                 delete_protected: rec.delete_protected,
                 reuse_recovery_key: rec.reuse_recovery_key,
+                password_hint: rec.password_hint.clone(),
             });
         }
         let preset = self.presets.find_for_path(first)?;
@@ -473,6 +501,73 @@ impl AppController {
             auto_lock_secs: preset.auto_lock_secs,
             delete_protected: preset.delete_protected,
             reuse_recovery_key: preset.reuse_recovery_key,
+            password_hint: preset.password_hint.clone(),
+        })
+    }
+
+    pub fn profile_hint(&self, profile_index: usize) -> Option<String> {
+        if profile_index == 0 {
+            return None;
+        }
+        if let Some(store) = self.store.as_ref() {
+            return store
+                .profiles()
+                .get(profile_index - 1)
+                .and_then(|p| p.hint.clone());
+        }
+        self.presets
+            .profiles
+            .get(profile_index - 1)
+            .and_then(|p| p.hint.clone())
+    }
+
+    /// Reads the portable `.vfg` header hint first (works after any move/PC change),
+    /// falling back to local DB/presets for NTFS-restricted single-file Shield Lock or legacy files.
+    pub fn peek_unlock_hint(&self) -> Option<String> {
+        if matches!(
+            self.unlock_action_mode,
+            crate::job_types::UnlockActionMode::Resume
+                | crate::job_types::UnlockActionMode::Rollback
+        ) {
+            let id = self.pending_paused_record_id.as_deref()?;
+            let store = self.store.as_ref()?;
+            let rec = store.records().iter().find(|r| r.id == id)?;
+            let rp = rec
+                .resume_path
+                .clone()
+                .unwrap_or_else(|| resume_sibling_path(&rec.original_path));
+            if let Ok(Some(hint)) = vault_core::peek_resume_hint(&rp) {
+                return Some(hint);
+            }
+            return rec.password_hint.clone().or_else(|| {
+                rec.profile_id
+                    .as_deref()
+                    .and_then(|pid| store.profiles().iter().find(|p| p.id == pid))
+                    .and_then(|p| p.hint.clone())
+            });
+        }
+
+        let path = self.pending_unlock_paths.first()?;
+        if let Ok(Some(hint)) = vault_core::peek_vault_hint(path) {
+            return Some(hint);
+        }
+        if let Some(store) = self.store.as_ref()
+            && let Some(rec) = store.records().iter().rev().find(|r| &r.vault_path == path)
+        {
+            return rec.password_hint.clone().or_else(|| {
+                rec.profile_id
+                    .as_deref()
+                    .and_then(|pid| store.profiles().iter().find(|p| p.id == pid))
+                    .and_then(|p| p.hint.clone())
+            });
+        }
+        let preset = self.presets.find_for_path(path)?;
+        preset.password_hint.clone().or_else(|| {
+            preset
+                .profile_id
+                .as_deref()
+                .and_then(|pid| self.presets.profiles.iter().find(|p| p.id == pid))
+                .and_then(|p| p.hint.clone())
         })
     }
 

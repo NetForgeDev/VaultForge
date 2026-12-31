@@ -1,8 +1,8 @@
 import { Icons } from "icons.slint";
-import { Theme, VfBadge, VfButton, VfCard, VfDivider } from "components.slint";
+import { Theme, VfBadge, VfBrandLogo, VfButton, VfCard, VfDivider } from "components.slint";
 
 export component AboutTab inherits VfCard {
-    in property <string> app-version: "1.9.3";
+    in property <string> app-version: "1.9.4";
     callback open-url(string);
     callback check-updates();
 
@@ -14,11 +14,7 @@ export component AboutTab inherits VfCard {
 
         HorizontalLayout {
             alignment: center;
-            Image {
-                source: @image-url("../../../assets/vaultforge-app.svg");
-                width: 76px;
-                height: 76px;
-            }
+            VfBrandLogo { size: 76px; }
         }
         Text {
             text: "VaultForge";
