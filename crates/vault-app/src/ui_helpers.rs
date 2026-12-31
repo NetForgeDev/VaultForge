@@ -188,6 +188,7 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
         .trim()
         .to_ascii_lowercase();
 
+    let default_pid = store.settings().default_profile_id.as_deref();
     let mut profile_names = vec![SharedString::from("Custom password")];
     let mut profile_rows = Vec::new();
     for p in store.profiles() {
@@ -204,7 +205,7 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
         let cache_label = AppController::profile_secret_label(p);
         let timeout_label = p
             .auto_lock_secs
-            .map(|s| format!("{s}s"))
+            .map(format_short_duration)
             .unwrap_or_else(|| "default".to_owned());
         let usage = ctrl.profile_usage_count(&p.id) as i32;
         profile_rows.push(ProfileRow {
@@ -223,14 +224,26 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
             usage_count: usage,
             secret_source: cache_label.into(),
             is_keyring: cache_label != "prompt",
+            is_default: default_pid == Some(p.id.as_str()),
         });
     }
     window.set_profile_names(ModelRc::from(Rc::new(VecModel::from(profile_names))));
     window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
 
+    let queue_map = crate::relock::queue_timeout_map(&ctrl.db_path);
+    let any_queued = store
+        .records()
+        .iter()
+        .any(|r| r.state == ItemState::Unlocked && queue_map.contains_key(&r.id));
+    let filter_queued = window.get_filter_queued_only() && any_queued;
+    if window.get_filter_queued_only() && !any_queued {
+        window.set_filter_queued_only(false);
+    }
+
     let mut locked_count = 0i32;
     let mut unlocked_count = 0i32;
     let mut paused_count = 0i32;
+    let mut queued_count = 0i32;
     let mut selected_count = 0i32;
     let mut selected_lock_count = 0i32;
     let mut selected_unlock_count = 0i32;
@@ -243,6 +256,13 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                 ItemState::Unlocked => unlocked_count += 1,
                 ItemState::Paused => paused_count += 1,
             }
+            let queued_secs = (r.state == ItemState::Unlocked)
+                .then(|| queue_map.get(&r.id).copied())
+                .flatten();
+            let is_queued = queued_secs.is_some();
+            if is_queued {
+                queued_count += 1;
+            }
             let selected = ctrl.selected_record_ids.contains(&r.id);
             if selected {
                 selected_count += 1;
@@ -251,6 +271,9 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                 } else if r.state == ItemState::Locked {
                     selected_unlock_count += 1;
                 }
+            }
+            if filter_queued && !is_queued {
+                return None;
             }
             let status_owned = if r.state == ItemState::Paused
                 && let Some(rp) = &r.resume_path
@@ -282,12 +305,18 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                 has_recovery: AppController::record_has_recovery_key(&r.id),
                 is_paused_row: r.state == ItemState::Paused,
                 selected,
+                is_queued,
+                queued_label: queued_secs
+                    .map(|s| format!("Auto {}", format_short_duration(s)))
+                    .unwrap_or_default()
+                    .into(),
             })
         })
         .collect();
     window.set_locked_count(locked_count);
     window.set_unlocked_count(unlocked_count);
     window.set_paused_count(paused_count);
+    window.set_queued_count(queued_count);
     window.set_selected_count(selected_count);
     window.set_selected_lock_count(selected_lock_count);
     window.set_selected_unlock_count(selected_unlock_count);
@@ -418,5 +447,19 @@ pub(crate) fn auto_lock_choice_to_ui(secs: Option<u64>) -> (i32, Option<String>)
         Some(300) => (3, None),
         Some(900) => (4, None),
         Some(custom) => (5, Some(custom.to_string())),
+    }
+}
+
+pub(crate) fn format_short_duration(secs: u64) -> String {
+    if secs == 0 {
+        "off".to_owned()
+    } else if secs >= 3600 && secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs >= 60 && secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
     }
 }

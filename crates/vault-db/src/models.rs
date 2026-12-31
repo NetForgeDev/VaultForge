@@ -141,6 +141,8 @@ pub struct AppSettings {
     pub theme_index: u8,
     #[serde(default = "default_true")]
     pub default_reuse_recovery_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_profile_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -171,6 +173,7 @@ impl Default for AppSettings {
             lock_on_close: false,
             theme_index: 0,
             default_reuse_recovery_key: true,
+            default_profile_id: None,
         }
     }
 }

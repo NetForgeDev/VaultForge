@@ -5,11 +5,12 @@ use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::action_popup;
 use crate::controller::AppController;
-use crate::job_types::{SettingsUpdate, UnlockActionMode};
+use crate::job_types::{ItemSettingsUpdate, SettingsUpdate, UnlockActionMode};
 use crate::ui::MainWindow;
 use crate::ui_helpers::{
-    StatusKind, UiContext, hide_mode_from_index, lock_mode_from_index, refresh_lists, refresh_ui,
-    set_status, show_toast,
+    StatusKind, UiContext, auto_lock_choice_to_ui, format_short_duration, hide_mode_from_index,
+    hide_mode_to_index, lock_mode_from_index, lock_mode_to_index, parse_auto_lock_choice,
+    refresh_lists, refresh_ui, set_status, show_toast,
 };
 
 pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
@@ -263,6 +264,134 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
         }
     });
 
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_cancel_auto_lock(move |id| {
+        if let Some(w) = weak.upgrade() {
+            match st.borrow().remove_from_auto_lock_queue(id.as_str()) {
+                Ok(()) => {
+                    refresh_lists(&w, &st.borrow());
+                    set_status(
+                        &w,
+                        &timer,
+                        "Removed from auto-lock queue for this session.",
+                        StatusKind::Info,
+                    );
+                }
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    window.on_open_item_settings(move |id| {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let ctrl = st.borrow();
+        let Some(store) = ctrl.store.as_ref() else {
+            return;
+        };
+        let Some(rec) = store.records().iter().find(|r| r.id == id.as_str()) else {
+            return;
+        };
+        let queued_secs = (rec.state == vault_db::ItemState::Unlocked)
+            .then(|| {
+                crate::relock::queue_timeout_map(&ctrl.db_path)
+                    .get(&rec.id)
+                    .copied()
+            })
+            .flatten();
+        let (auto_idx, auto_custom) = auto_lock_choice_to_ui(rec.auto_lock_secs);
+        w.set_item_settings_id(rec.id.as_str().into());
+        w.set_item_settings_name(rec.display_name.as_str().into());
+        w.set_item_settings_status(AppController::record_status(rec).into());
+        w.set_item_settings_locked(rec.state == vault_db::ItemState::Locked);
+        w.set_item_settings_paused(rec.state == vault_db::ItemState::Paused);
+        w.set_item_settings_has_recovery(AppController::record_has_recovery_key(&rec.id));
+        w.set_item_settings_queued(queued_secs.is_some());
+        w.set_item_settings_queued_label(
+            queued_secs
+                .map(format_short_duration)
+                .unwrap_or_default()
+                .into(),
+        );
+        w.set_item_settings_profile_index(
+            ctrl.profile_index_for_id(rec.profile_id.as_deref()) as i32
+        );
+        w.set_item_settings_mode_index(lock_mode_to_index(rec.lock_mode));
+        w.set_item_settings_hide_index(hide_mode_to_index(rec.hide_mode));
+        w.set_item_settings_obfuscate(rec.obfuscate_name);
+        w.set_item_settings_delete_protected(rec.delete_protected);
+        w.set_item_settings_create_recovery(rec.create_recovery);
+        w.set_item_settings_reuse_recovery(rec.reuse_recovery_key);
+        w.set_item_settings_auto_lock_index(auto_idx);
+        w.set_item_settings_auto_lock_custom(
+            auto_custom.unwrap_or_else(|| "120".to_owned()).into(),
+        );
+        w.set_item_settings_hint(rec.password_hint.as_deref().unwrap_or("").into());
+        w.set_item_settings_open(true);
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_save_item_settings(move || {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let auto_lock_secs = match parse_auto_lock_choice(
+            w.get_item_settings_auto_lock_index(),
+            w.get_item_settings_auto_lock_custom().as_str(),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                set_status(&w, &timer, &e, StatusKind::Error);
+                return;
+            }
+        };
+        let id = w.get_item_settings_id();
+        let hint = w.get_item_settings_hint();
+        let update = ItemSettingsUpdate {
+            id: id.as_str(),
+            profile_index: w.get_item_settings_profile_index().max(0) as usize,
+            mode: lock_mode_from_index(w.get_item_settings_mode_index()),
+            hide_mode: hide_mode_from_index(w.get_item_settings_hide_index()),
+            obfuscate_name: w.get_item_settings_obfuscate(),
+            create_recovery: w.get_item_settings_create_recovery(),
+            reuse_recovery_key: w.get_item_settings_reuse_recovery(),
+            delete_protected: w.get_item_settings_delete_protected(),
+            auto_lock_secs,
+            password_hint: Some(hint.as_str()),
+        };
+        // Drop RefMut before match arms call `st.borrow()` in `refresh_lists`.
+        let result = st.borrow_mut().update_item_settings(&update);
+        match result {
+            Ok(()) => {
+                w.set_item_settings_open(false);
+                refresh_lists(&w, &st.borrow());
+                set_status(&w, &timer, "Item settings updated.", StatusKind::Success);
+            }
+            Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
+        }
+    });
+
+    let weak = window.as_weak();
+    let st = Rc::clone(&ctx.state);
+    let timer = Rc::clone(&ctx.status_timer);
+    window.on_toggle_default_profile(move |id| {
+        if let Some(w) = weak.upgrade() {
+            match st.borrow_mut().toggle_default_profile(id.as_str()) {
+                Ok(true) => set_status(&w, &timer, "Default profile updated.", StatusKind::Success),
+                Ok(false) => set_status(&w, &timer, "Default profile cleared.", StatusKind::Info),
+                Err(e) => set_status(&w, &timer, &e, StatusKind::Error),
+            }
+            refresh_ui(&w, &st.borrow());
+        }
+    });
+
     wire_profile_and_settings_callbacks(window, ctx);
 }
 
@@ -444,10 +573,11 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
         if let Some(w) = weak.upgrade() {
             let text = w.get_backup_text_input();
             let pw = w.get_backup_password_input();
-            match st
+            // Drop RefMut before `Ok(())` calls `st.borrow()` in `refresh_ui`.
+            let result = st
                 .borrow_mut()
-                .import_backup_text(text.as_str(), pw.as_str())
-            {
+                .import_backup_text(text.as_str(), pw.as_str());
+            match result {
                 Ok(()) => {
                     w.set_backup_password_input("".into());
                     set_status(

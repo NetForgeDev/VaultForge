@@ -521,9 +521,11 @@ pub(crate) fn sync_popup_item_overrides<W: PopupSurface>(win: &W, ctrl: &AppCont
             win.set_delete_protected(defaults.delete_protected);
             apply_auto_lock(win, defaults.auto_lock_secs);
         } else {
-            win.set_selected_profile_index(0);
-            win.set_hint_input("".into());
-            win.set_hint_open(false);
+            let def_idx = ctrl.default_profile_index();
+            let def_hint = ctrl.profile_hint(def_idx).unwrap_or_default();
+            win.set_selected_profile_index(def_idx as i32);
+            win.set_hint_open(!def_hint.is_empty());
+            win.set_hint_input(def_hint.into());
             apply_auto_lock(win, None);
         }
     } else if !ctrl.unlock_targets().is_empty() {

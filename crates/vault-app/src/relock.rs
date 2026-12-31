@@ -71,18 +71,20 @@ pub fn load_queue(db_path: &Path) -> Vec<QueueEntry> {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-pub fn save_queue(db_path: &Path, entries: &[QueueEntry]) {
+pub fn save_queue(db_path: &Path, entries: &[QueueEntry]) -> Result<(), String> {
     let path = relock_queue_path(db_path);
     if entries.is_empty() {
-        let _ = fs::remove_file(path);
-        return;
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.to_string()),
+        };
     }
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    if let Ok(json) = serde_json::to_vec(entries) {
-        let _ = fs::write(path, json);
-    }
+    let json = serde_json::to_vec(entries).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())
 }
 
 fn specs_path(db_path: &Path) -> PathBuf {
@@ -122,8 +124,7 @@ pub fn schedule_relock(db_path: &Path, spec: &RelockSpec) {
                 timeout_secs: spec.timeout_secs,
             },
         );
-        save_queue(db_path, &entries);
-        true
+        save_queue(db_path, &entries).is_ok()
     })
     .unwrap_or(false);
     if saved {
@@ -144,6 +145,75 @@ pub fn pending_relock_count(db_path: &Path) -> usize {
     load_all_specs(db_path).len()
 }
 
+/// Returns active idle-queued record IDs mapped to their effective timeout in seconds.
+pub fn queue_timeout_map(db_path: &Path) -> HashMap<String, u64> {
+    load_queue(db_path)
+        .into_iter()
+        .filter(|e| e.timeout_secs > 0)
+        .map(|e| (e.id, e.timeout_secs))
+        .collect()
+}
+
+/// Removes an item from the idle auto-lock queue while keeping its manual relock recipe intact
+/// (so `Lock All Now` / `Lock on Close` still work for this unlocked session).
+pub fn remove_from_queue_only(db_path: &Path, record_id: &str) -> Result<(), String> {
+    with_state_lock(db_path, || -> Result<(), String> {
+        let mut specs = load_all_specs(db_path);
+        if let Some(spec) = specs.get_mut(record_id) {
+            spec.timeout_secs = 0;
+            save_all_specs(db_path, &specs)?;
+        }
+        let mut entries = load_queue(db_path);
+        let before = entries.len();
+        entries.retain(|e| e.id != record_id);
+        if entries.len() != before {
+            save_queue(db_path, &entries)?;
+        }
+        Ok(())
+    })?
+}
+
+/// Updates an active `RelockSpec` in place if present and syncs `relock-queue.json`.
+pub fn update_spec_if_present<F: FnOnce(&mut RelockSpec)>(
+    db_path: &Path,
+    record_id: &str,
+    f: F,
+) -> Result<(), String> {
+    let needs_agent = with_state_lock(db_path, || -> Result<bool, String> {
+        let mut specs = load_all_specs(db_path);
+        let Some(spec) = specs.get_mut(record_id) else {
+            return Ok(false);
+        };
+        f(spec);
+        let timeout = spec.timeout_secs;
+        save_all_specs(db_path, &specs)?;
+
+        let mut entries = load_queue(db_path);
+        if timeout > 0 {
+            upsert_entry(
+                &mut entries,
+                QueueEntry {
+                    id: record_id.to_owned(),
+                    timeout_secs: timeout,
+                },
+            );
+            save_queue(db_path, &entries)?;
+            Ok(true)
+        } else {
+            let before = entries.len();
+            entries.retain(|e| e.id != record_id);
+            if entries.len() != before {
+                save_queue(db_path, &entries)?;
+            }
+            Ok(false)
+        }
+    })??;
+    if needs_agent {
+        notify_agent_state(true);
+    }
+    Ok(())
+}
+
 pub fn cancel_relock(db_path: &Path, record_id: &str) {
     let _ = delete_relock_spec(record_id);
     let _ = with_state_lock(db_path, || {
@@ -155,7 +225,7 @@ pub fn cancel_relock(db_path: &Path, record_id: &str) {
         let before = entries.len();
         entries.retain(|e| e.id != record_id);
         if entries.len() != before {
-            save_queue(db_path, &entries);
+            let _ = save_queue(db_path, &entries);
         }
     });
 }
@@ -166,7 +236,7 @@ pub fn clear_all_relocks(db_path: &Path) {
             let _ = delete_relock_spec(&entry.id);
         }
         let _ = fs::remove_file(specs_path(db_path));
-        save_queue(db_path, &[]);
+        let _ = save_queue(db_path, &[]);
     });
 }
 

@@ -1,0 +1,301 @@
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Icons } from "icons.slint";
+import {
+    Theme, VfAutoLockRow, VfBadge, VfButton, VfCard, VfIcon, VfIconButton, VfLineEdit, VfSwitch,
+} from "components.slint";
+
+export component ItemSettingsModal inherits Rectangle {
+    in property <string> item-name: "";
+    in property <string> item-status: "Unlocked";
+    in property <bool> is-locked: false;
+    in property <bool> is-paused: false;
+    in property <bool> has-recovery: false;
+    in property <bool> is-queued: false;
+    in property <string> queued-label: "";
+    in property <[string]> profile-names: ["Custom password"];
+    in-out property <int> selected-profile-index: 0;
+    in-out property <int> lock-mode-index: 0;
+    in-out property <int> hide-mode-index: 0;
+    in-out property <bool> obfuscate-names: false;
+    in-out property <bool> delete-protected: false;
+    in-out property <bool> create-recovery: true;
+    in-out property <bool> reuse-recovery-key: true;
+    in-out property <int> auto-lock-index: 0;
+    in-out property <string> auto-lock-custom: "120";
+    in-out property <string> password-hint: "";
+
+    callback cancel();
+    callback save();
+    callback remove-from-queue();
+    callback copy-recovery();
+    callback regen-recovery();
+
+    background: #000000aa;
+    TouchArea { clicked => { root.cancel(); } }
+
+    VfCard {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(parent.width - 48px, 500px);
+        height: min(parent.height - 40px, modal-layout.preferred-height);
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #000000cc;
+        drop-shadow-offset-y: 10px;
+
+        TouchArea {}
+        modal-layout := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 11px;
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    VfIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        commands: Icons.sliders;
+                        size: 16px;
+                        icon-color: Theme.accent;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 2px;
+                    alignment: center;
+                    Text {
+                        text: root.item-name;
+                        color: Theme.text;
+                        font-size: 14.5px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
+                            text: "Item Settings";
+                            color: Theme.muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        VfBadge {
+                            text: root.item-status;
+                            bg-color: root.item-status == "Missing" ? Theme.danger-bg
+                                : root.is-paused ? Theme.badge-warn-bg
+                                : root.is-locked ? Theme.badge-info-bg : Theme.success-bg;
+                            fg-color: root.item-status == "Missing" ? Theme.danger-text
+                                : root.is-paused ? Theme.warning-text
+                                : root.is-locked ? Theme.badge-info-fg : Theme.success-text;
+                            dot-color: root.item-status == "Missing" ? Theme.danger-border
+                                : root.is-paused ? Theme.warning
+                                : root.is-locked ? Theme.accent : Theme.success;
+                        }
+                    }
+                }
+                VfIconButton {
+                    icon-commands: Icons.close;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.cancel(); }
+                }
+            }
+
+            if root.is-queued: Rectangle {
+                background: Theme.badge-warn-bg;
+                border-color: Theme.warning;
+                border-width: 1px;
+                border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 8px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 8px;
+                    VfIcon {
+                        commands: Icons.alert;
+                        size: 14px;
+                        icon-color: Theme.warning-text;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: "Queued for auto-lock (" + root.queued-label + ")";
+                        color: Theme.warning-text;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    VfButton {
+                        text: "Remove";
+                        compact: true;
+                        clicked => { root.remove-from-queue(); }
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                preferred-height: fields.preferred-height;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                fields := VerticalLayout {
+                    padding-right: 4px;
+                    spacing: 10px;
+
+                    VfAutoLockRow {
+                        selected-index <=> root.auto-lock-index;
+                        custom-secs <=> root.auto-lock-custom;
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Profile"; color: Theme.muted; font-size: 12px; vertical-alignment: center; width: 76px; }
+                            ComboBox {
+                                height: 34px;
+                                horizontal-stretch: 1;
+                                model: root.profile-names;
+                                current-index <=> root.selected-profile-index;
+                            }
+                        }
+                        if root.is-locked: Text {
+                            text: "Applies on next lock — current .vfg password stays unchanged.";
+                            color: Theme.subtle;
+                            font-size: 10.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !root.is-locked && !root.is-paused: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Mode"; color: Theme.muted; font-size: 12px; vertical-alignment: center; width: 76px; }
+                        ComboBox {
+                            height: 34px;
+                            horizontal-stretch: 1;
+                            model: ["Full AES-256-GCM", "Quick Vault (Header + Sealed)", "Shield Lock (Zero-Copy ACL)"];
+                            current-index <=> root.lock-mode-index;
+                        }
+                    }
+                    if root.is-locked || root.is-paused: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Mode"; color: Theme.muted; font-size: 12px; vertical-alignment: center; width: 76px; }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: (root.lock-mode-index == 1 ? "Quick Vault" : root.lock-mode-index == 2 ? "Shield Lock" : "Full AES")
+                                + (root.is-paused ? " (fixed while paused)" : " (unlock to change mode)");
+                            color: Theme.subtle;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Visibility"; color: Theme.muted; font-size: 12px; vertical-alignment: center; width: 76px; }
+                        ComboBox {
+                            height: 34px;
+                            horizontal-stretch: 1;
+                            model: ["Visible", "Hidden (OS)", "Hidden + System", "Stealth (same-drive hidden folder)"];
+                            current-index <=> root.hide-mode-index;
+                        }
+                    }
+
+                    VfSwitch {
+                        text: "Prevent deleting while locked";
+                        checked <=> root.delete-protected;
+                    }
+
+                    if !root.is-locked && !root.is-paused: VerticalLayout {
+                        spacing: 8px;
+                        VfSwitch {
+                            text: "Obfuscate .vfg filename (random hex ID)";
+                            checked <=> root.obfuscate-names;
+                        }
+                        VfSwitch {
+                            text: "Generate Recovery Key";
+                            checked <=> root.create-recovery;
+                        }
+                        if root.create-recovery: VfSwitch {
+                            text: "Keep same Recovery Key across re-locks";
+                            checked <=> root.reuse-recovery-key;
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            VfLineEdit {
+                                height: 34px;
+                                icon-commands: Icons.info;
+                                placeholder-text: "Password hint (optional)";
+                                text <=> root.password-hint;
+                            }
+                            Text {
+                                text: "Stored unencrypted in the .vfg header on next lock.";
+                                color: Theme.subtle;
+                                font-size: 10.5px;
+                            }
+                        }
+                    }
+                    if root.is-locked || root.is-paused: Text {
+                        text: "Header hint is AAD-authenticated and cannot be changed while locked or paused.";
+                        color: Theme.subtle;
+                        font-size: 10.5px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.has-recovery: Rectangle {
+                        background: Theme.surface-alt;
+                        border-color: Theme.border;
+                        border-width: 1px;
+                        border-radius: 9px;
+                        HorizontalLayout {
+                            padding: 9px;
+                            spacing: 8px;
+                            VfIcon {
+                                commands: Icons.key;
+                                size: 14px;
+                                icon-color: Theme.accent;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: "Saved Recovery Key";
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VfButton {
+                                text: "Copy Key";
+                                icon-commands: Icons.copy;
+                                compact: true;
+                                clicked => { root.copy-recovery(); }
+                            }
+                            if !root.is-locked && !root.is-paused: VfButton {
+                                text: "New Key";
+                                icon-commands: Icons.refresh;
+                                compact: true;
+                                clicked => { root.regen-recovery(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                VfButton { text: "Cancel"; compact: true; clicked => { root.cancel(); } }
+                VfButton { text: "Save Changes"; primary: true; compact: true; clicked => { root.save(); } }
+            }
+        }
+    }
+}

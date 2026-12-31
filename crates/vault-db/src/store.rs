@@ -318,6 +318,9 @@ impl VaultStore {
             .position(|p| p.id == id)
             .ok_or_else(|| DbError::ProfileNotFound(id.to_owned()))?;
         self.payload.profiles.remove(pos);
+        if self.payload.settings.default_profile_id.as_deref() == Some(id) {
+            self.payload.settings.default_profile_id = None;
+        }
         for rec in &mut self.payload.records {
             if rec.profile_id.as_deref() == Some(id) {
                 rec.profile_id = None;
@@ -465,6 +468,17 @@ impl VaultStore {
     pub fn relocate_record(&mut self, id: &str, new_vault_path: PathBuf) -> DbResult<()> {
         let rec = self.find_record_mut(id)?;
         rec.vault_path = new_vault_path;
+        rec.updated_at_unix = unix_now();
+        Ok(())
+    }
+
+    pub fn update_record_mut<F: FnOnce(&mut VaultRecord)>(
+        &mut self,
+        id: &str,
+        f: F,
+    ) -> DbResult<()> {
+        let rec = self.find_record_mut(id)?;
+        f(rec);
         rec.updated_at_unix = unix_now();
         Ok(())
     }

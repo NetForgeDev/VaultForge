@@ -2,6 +2,7 @@ import { AboutTab } from "about_tab.slint";
 import { Palette } from "std-widgets.slint";
 import { Theme, VfBadge, VfBrandLogo, VfButton, VfDivider, VfNavItem, VfTitleBar } from "components.slint";
 import { Icons } from "icons.slint";
+import { ItemSettingsModal } from "item_settings_modal.slint";
 import { ItemsTab } from "items_tab.slint";
 import { LockPopup } from "lock_popup.slint";
 import { ConfirmModal, LockPickerModal, StatusBanner } from "modals.slint";
@@ -44,7 +45,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.9.4";
+    in-out property <string> app-version: "1.9.5";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
     in-out property <bool> advanced-open: false;
@@ -104,6 +105,27 @@ export component MainWindow inherits Window {
     in-out property <int> locked-count: 0;
     in-out property <int> unlocked-count: 0;
     in-out property <int> paused-count: 0;
+    in-out property <int> queued-count: 0;
+    in-out property <bool> filter-queued-only: false;
+    in-out property <bool> item-settings-open: false;
+    in-out property <string> item-settings-id: "";
+    in-out property <string> item-settings-name: "";
+    in-out property <string> item-settings-status: "Unlocked";
+    in-out property <bool> item-settings-locked: false;
+    in-out property <bool> item-settings-paused: false;
+    in-out property <bool> item-settings-has-recovery: false;
+    in-out property <bool> item-settings-queued: false;
+    in-out property <string> item-settings-queued-label: "";
+    in-out property <int> item-settings-profile-index: 0;
+    in-out property <int> item-settings-mode-index: 0;
+    in-out property <int> item-settings-hide-index: 0;
+    in-out property <bool> item-settings-obfuscate: false;
+    in-out property <bool> item-settings-delete-protected: false;
+    in-out property <bool> item-settings-create-recovery: true;
+    in-out property <bool> item-settings-reuse-recovery: true;
+    in-out property <int> item-settings-auto-lock-index: 0;
+    in-out property <string> item-settings-auto-lock-custom: "120";
+    in-out property <string> item-settings-hint: "";
     in-out property <int> selected-count: 0;
     in-out property <int> selected-lock-count: 0;
     in-out property <int> selected-unlock-count: 0;
@@ -160,6 +182,10 @@ export component MainWindow inherits Window {
     callback unlock-selected();
     callback lock-all-pending();
     callback filter-changed();
+    callback open-item-settings(string);
+    callback save-item-settings();
+    callback cancel-auto-lock(string);
+    callback toggle-default-profile(string);
     callback layout-changed();
     callback password-edited(string);
     callback profile-changed(int);
@@ -373,6 +399,11 @@ export component MainWindow inherits Window {
                         Text { text: "Paused"; color: Theme.subtle; font-size: 11px; }
                         Text { text: root.paused-count; color: Theme.warning-text; font-size: 11px; font-weight: 700; }
                     }
+                    if root.queued-count > 0: HorizontalLayout {
+                        alignment: space-between;
+                        Text { text: "Queued"; color: Theme.subtle; font-size: 11px; }
+                        Text { text: root.queued-count; color: Theme.badge-info-fg; font-size: 11px; font-weight: 700; }
+                    }
                 }
             }
 
@@ -427,6 +458,8 @@ export component MainWindow inherits Window {
                 locked-count: root.locked-count;
                 unlocked-count: root.unlocked-count;
                 paused-count: root.paused-count;
+                queued-count: root.queued-count;
+                filter-queued-only <=> root.filter-queued-only;
                 selected-count: root.selected-count;
                 selected-lock-count: root.selected-lock-count;
                 selected-unlock-count: root.selected-unlock-count;
@@ -448,9 +481,9 @@ export component MainWindow inherits Window {
                 lock-record(id) => { root.lock-record(id); }
                 resume-record(id) => { root.resume-record(id); }
                 rollback-record(id) => { root.rollback-record(id); }
-                copy-record-recovery(id) => { root.copy-record-recovery(id); }
-                regen-record-recovery(id) => { root.regen-record-recovery(id); }
                 reveal-record(id) => { root.reveal-record(id); }
+                open-item-settings(id) => { root.open-item-settings(id); }
+                cancel-auto-lock(id) => { root.cancel-auto-lock(id); }
                 request-clear-all => {
                     root.confirm-kind = "clear-records";
                     root.confirm-target-id = "";
@@ -480,6 +513,7 @@ export component MainWindow inherits Window {
                 save-profile-edit => { root.save-profile-edit(); }
                 cancel-profile-edit => { root.cancel-profile-edit(); }
                 filter-changed => { root.filter-changed(); }
+                toggle-default-profile(id) => { root.toggle-default-profile(id); }
                 request-delete-profile(id, name) => {
                     root.confirm-kind = "remove-profile";
                     root.confirm-target-id = id;
@@ -544,7 +578,7 @@ export component MainWindow inherits Window {
         x: parent.width - self.width - 20px;
         y: parent.height - self.height - 20px;
         width: min(parent.width - 40px, 360px);
-        z: 150;
+        z: 300;
         floating: true;
         status-text: root.status-text;
         status-kind: root.status-kind;
@@ -592,5 +626,40 @@ export component MainWindow inherits Window {
         cancel => { root.action-picker-open = false; }
         choose-files => { root.action-picker-open = false; root.browse-files(); }
         choose-folder => { root.action-picker-open = false; root.browse-folder(); }
+    }
+
+    if root.item-settings-open: ItemSettingsModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 200;
+        item-name: root.item-settings-name;
+        item-status: root.item-settings-status;
+        is-locked: root.item-settings-locked;
+        is-paused: root.item-settings-paused;
+        has-recovery: root.item-settings-has-recovery;
+        is-queued: root.item-settings-queued;
+        queued-label: root.item-settings-queued-label;
+        profile-names: root.profile-names;
+        selected-profile-index <=> root.item-settings-profile-index;
+        lock-mode-index <=> root.item-settings-mode-index;
+        hide-mode-index <=> root.item-settings-hide-index;
+        obfuscate-names <=> root.item-settings-obfuscate;
+        delete-protected <=> root.item-settings-delete-protected;
+        create-recovery <=> root.item-settings-create-recovery;
+        reuse-recovery-key <=> root.item-settings-reuse-recovery;
+        auto-lock-index <=> root.item-settings-auto-lock-index;
+        auto-lock-custom <=> root.item-settings-auto-lock-custom;
+        password-hint <=> root.item-settings-hint;
+        cancel => { root.item-settings-open = false; }
+        save => { root.save-item-settings(); }
+        remove-from-queue => {
+            root.cancel-auto-lock(root.item-settings-id);
+            root.item-settings-queued = false;
+            root.item-settings-queued-label = "";
+        }
+        copy-recovery => { root.copy-record-recovery(root.item-settings-id); }
+        regen-recovery => { root.regen-record-recovery(root.item-settings-id); }
     }
 }

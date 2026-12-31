@@ -7,6 +7,8 @@ export struct RecordRow {
     has-recovery: bool,
     is-paused-row: bool,
     selected: bool,
+    is-queued: bool,
+    queued-label: string,
 }
 
 export struct ProfileRow {
@@ -21,4 +23,5 @@ export struct ProfileRow {
     usage-count: int,
     secret-source: string,
     is-keyring: bool,
+    is-default: bool,
 }

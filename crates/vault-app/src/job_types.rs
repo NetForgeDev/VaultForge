@@ -145,3 +145,16 @@ pub struct LastLockDefaults {
     pub reuse_recovery_key: bool,
     pub password_hint: Option<String>,
 }
+
+pub struct ItemSettingsUpdate<'a> {
+    pub id: &'a str,
+    pub profile_index: usize,
+    pub mode: LockMode,
+    pub hide_mode: HideMode,
+    pub obfuscate_name: bool,
+    pub create_recovery: bool,
+    pub reuse_recovery_key: bool,
+    pub delete_protected: bool,
+    pub auto_lock_secs: Option<u64>,
+    pub password_hint: Option<&'a str>,
+}

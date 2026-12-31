@@ -230,6 +230,21 @@ pub(super) fn sync_record_recovery(
     }
 }
 
+pub(super) fn resolve_effective_timeout(
+    item_override: Option<u64>,
+    profile_override: Option<u64>,
+    settings: &vault_db::AppSettings,
+) -> Option<u64> {
+    match item_override.or(profile_override) {
+        Some(0) => None,
+        Some(secs) => Some(secs),
+        None if settings.auto_lock_enabled && settings.default_auto_lock_secs > 0 => {
+            Some(settings.default_auto_lock_secs)
+        }
+        None => None,
+    }
+}
+
 pub(super) fn save_store_locked(db_path: &Path, store: &VaultStore) -> vault_db::DbResult<()> {
     with_state_lock(db_path, || store.save()).map_err(|err| {
         vault_db::DbError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, err))

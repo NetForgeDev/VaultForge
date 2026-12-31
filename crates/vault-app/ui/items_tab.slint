@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Icons } from "icons.slint";
 import {
-    Theme, VfBadge, VfButton, VfCard, VfCheck, VfIcon, VfIconButton, VfLineEdit,
+    Theme, VfBadge, VfButton, VfCard, VfCheck, VfIcon, VfIconButton, VfLabel, VfLineEdit,
 } from "components.slint";
 import { RecordRow } from "types.slint";
 
@@ -11,6 +11,8 @@ export component ItemsTab inherits VfCard {
     in property <int> locked-count: 0;
     in property <int> unlocked-count: 0;
     in property <int> paused-count: 0;
+    in property <int> queued-count: 0;
+    in-out property <bool> filter-queued-only: false;
     in property <int> selected-count: 0;
     in property <int> selected-lock-count: 0;
     in property <int> selected-unlock-count: 0;
@@ -29,9 +31,9 @@ export component ItemsTab inherits VfCard {
     callback lock-record(string);
     callback resume-record(string);
     callback rollback-record(string);
-    callback copy-record-recovery(string);
     callback reveal-record(string);
-    callback regen-record-recovery(string);
+    callback open-item-settings(string);
+    callback cancel-auto-lock(string);
 
     vertical-stretch: 1;
     VerticalLayout {
@@ -81,6 +83,17 @@ export component ItemsTab inherits VfCard {
                     bg-color: Theme.badge-warn-bg;
                     fg-color: Theme.warning-text;
                     dot-color: Theme.warning;
+                }
+                if root.queued-count > 0: VfBadge {
+                    text: root.queued-count + " queued";
+                    bg-color: Theme.accent-soft;
+                    fg-color: Theme.badge-info-fg;
+                    outline-color: root.filter-queued-only ? Theme.accent : transparent;
+                    dot-color: Theme.warning;
+                    clicked => {
+                        root.filter-queued-only = !root.filter-queued-only;
+                        root.filter-changed();
+                    }
                 }
             }
             HorizontalLayout {
@@ -233,7 +246,7 @@ export component ItemsTab inherits VfCard {
                             spacing: 5px;
                             horizontal-stretch: 0;
                             alignment: center;
-                            VfBadge {
+                            if !row.is-queued: VfBadge {
                                 text: row.status;
                                 y: (parent.height - self.height) / 2;
                                 bg-color: row.status == "Missing" ? Theme.danger-bg
@@ -246,12 +259,59 @@ export component ItemsTab inherits VfCard {
                                     : row.is-paused-row ? Theme.warning
                                     : row.is-locked ? Theme.accent : Theme.success;
                             }
+                            if row.is-queued: Rectangle {
+                                height: 24px;
+                                width: q-pill-row.preferred-width + 4px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 12px;
+                                background: q-touch.has-hover ? Theme.danger-bg : Theme.badge-warn-bg;
+                                border-width: 1px;
+                                border-color: q-touch.has-hover ? Theme.danger-border : Theme.warning;
+                                animate background, border-color { duration: 100ms; }
+                                q-pill-row := HorizontalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    alignment: center;
+                                    padding-left: 9px;
+                                    padding-right: 7px;
+                                    spacing: 5px;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: q-touch.has-hover ? Theme.danger-border : Theme.warning;
+                                    }
+                                    VfLabel {
+                                        text: row.queued-label;
+                                        text-color: q-touch.has-hover ? Theme.danger-text : Theme.warning-text;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                    }
+                                    VfIcon {
+                                        commands: Icons.close;
+                                        size: 10px;
+                                        icon-color: q-touch.has-hover ? Theme.danger-text : Theme.warning-text;
+                                        weight: 2.0px;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
+                                q-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.cancel-auto-lock(row.id); }
+                                }
+                            }
                             if row.is-paused-row: VfButton { text: "Resume"; primary: true; compact: true; y: (parent.height - self.height) / 2; clicked => { root.resume-record(row.id); } }
                             if row.is-paused-row: VfButton { text: "Rollback"; danger: true; compact: true; y: (parent.height - self.height) / 2; clicked => { root.rollback-record(row.id); } }
-                            if row.is-locked && !row.is-paused-row: VfButton { text: "Unlock"; primary: true; compact: true; y: (parent.height - self.height) / 2; clicked => { root.unlock-record(row.id); } }
-                            if !row.is-locked && !row.is-paused-row && row.status != "Missing": VfButton { text: "Lock"; primary: true; compact: true; y: (parent.height - self.height) / 2; clicked => { root.lock-record(row.id); } }
-                            if row.has-recovery: VfButton { text: "Key"; icon-commands: Icons.key; compact: true; y: (parent.height - self.height) / 2; clicked => { root.copy-record-recovery(row.id); } }
-                            if row.has-recovery && !row.is-locked && !row.is-paused-row: VfButton { text: "New Key"; compact: true; y: (parent.height - self.height) / 2; clicked => { root.regen-record-recovery(row.id); } }
+                            if row.is-locked && !row.is-paused-row: VfButton { text: "Unlock"; min-width: 68px; primary: true; compact: true; y: (parent.height - self.height) / 2; clicked => { root.unlock-record(row.id); } }
+                            if !row.is-locked && !row.is-paused-row && row.status != "Missing": VfButton { text: "Lock"; min-width: 68px; primary: true; compact: true; y: (parent.height - self.height) / 2; clicked => { root.lock-record(row.id); } }
+                            VfIconButton {
+                                icon-commands: Icons.sliders;
+                                bordered: true;
+                                size: 30px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.open-item-settings(row.id); }
+                            }
                             VfIconButton {
                                 icon-commands: Icons.folder-open;
                                 bordered: true;

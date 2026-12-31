@@ -4,6 +4,20 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.5] - 2026-12-31
+
+### Added
+- **Item Settings modal (`item_settings_modal.slint`, `controller/records.rs`, `callbacks/dashboard.rs`):** Added a per-item sliders button on every `Items` row to inspect and edit Auto-Lock timeout, linked Profile, Lock Mode, Visibility, Delete Protection, Recovery Key policy, Password Hint, and saved Recovery Key actions (**Copy Key** / **New Key** moved cleanly off the row). Locked items safely allow only non-destructive updates without breaking `.vfg` headers or NTFS ACLs, and `Paused` items keep header-bound fields frozen to match `.vfg-resume`.
+- **Inline Auto-Lock queue controls (`items_tab.slint`, `relock.rs`, `ui_helpers.rs`):** Added clickable `N queued` summary filtering, a `Queued` sidebar counter (shown only when `> 0`), and a compact **`Auto <time> ×`** pill replacing `Unlocked` on queued rows for 1-click session unqueueing (`remove_from_queue_only`) while keeping row columns aligned.
+- **Default Password Profile (`profiles_tab.slint`, `vault-db`, `popup_common.rs`):** Added a right-side star button on each profile row (`AppSettings.default_profile_id`) to pre-select a preferred profile and hint on fresh locks (automatically cleared if the profile is deleted).
+
+### Fixed
+- **Auto-Lock timeout poisoning (`relock.rs`, `controller/jobs_prep.rs`):** Added `RelockSpec.item_auto_lock_secs` (backwards-compatible) so background relocks, `Lock All Now`, and `Lock on Close` preserve `"Use default / profile"` (`None`) instead of overwriting records/presets with `Some(900)` or `Some(0)`, stopped `prepare_lock_job` from baking profile timeouts onto items, and resolved timers cleanly as **item → profile → global default**.
+- **`RefCell` `BorrowError` crashes (`callbacks/dashboard.rs`):** Fixed two crashes where `match st.borrow_mut()...` held the mutable borrow across `refresh_lists`/`refresh_ui` inside the `Ok(())` arm (`on_save_item_settings` and `on_import_backup`).
+- **NTFS `Shield Lock` ACL safety (`controller/records.rs`):** Checked `prev_lock_mode` from the DB instead of opening the access-denied `.vfg` file when guarding `delete_protected` toggles on locked items.
+- **Session-dequeued items & silent queue errors (`relock.rs`, `controller/records.rs`):** Returned explicit `Result` errors from `save_queue`, `remove_from_queue_only`, and `update_spec_if_present`, and avoided silently re-queueing an item paused for the current session unless its Auto-Lock setting was explicitly changed.
+- **Modal toast layering (`main.slint`) & `ItemSettingsModal` status badge:** Raised Dashboard floating toast `z` to `300` so notifications appear above open modals, fixed `ScrollView` preferred-height sizing, and matched `Paused`/`Missing` badge colors inside `ItemSettingsModal`.
+
 ## [1.9.4] - 2026-12-31
 
 ### Added

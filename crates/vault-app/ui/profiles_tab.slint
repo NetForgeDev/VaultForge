@@ -20,6 +20,7 @@ export component ProfilesTab inherits VfCard {
     callback cancel-profile-edit();
     callback filter-changed();
     callback request-delete-profile(string, string);
+    callback toggle-default-profile(string);
 
     vertical-stretch: 1;
     VerticalLayout {
@@ -106,9 +107,12 @@ export component ProfilesTab inherits VfCard {
                     }
                 }
                 Text {
-                    text: "Profile secrets are stored inside your OS Credential Manager, never in plaintext on disk.";
+                    text: root.editing-profile-id == ""
+                        ? "Profile secrets are stored inside your OS Credential Manager, never in plaintext on disk."
+                        : "Changing password applies to future locks — already-locked .vfg files keep their previous password.";
                     color: Theme.subtle;
                     font-size: 11px;
+                    wrap: word-wrap;
                 }
             }
         }
@@ -214,6 +218,13 @@ export component ProfilesTab inherits VfCard {
                             spacing: 5px;
                             horizontal-stretch: 0;
                             alignment: center;
+                            if p.is-default: VfBadge {
+                                text: "Default";
+                                icon-commands: Icons.star;
+                                y: (parent.height - self.height) / 2;
+                                bg-color: Theme.badge-warn-bg;
+                                fg-color: Theme.warning-text;
+                            }
                             VfBadge {
                                 text: p.mode-label;
                                 y: (parent.height - self.height) / 2;
@@ -233,6 +244,15 @@ export component ProfilesTab inherits VfCard {
                                 bg-color: Theme.surface;
                                 fg-color: Theme.muted;
                                 outline-color: Theme.border;
+                            }
+                            VfIconButton {
+                                icon-commands: Icons.star;
+                                icon-color: p.is-default ? Theme.warning-text : Theme.muted;
+                                hover-color: Theme.warning-text;
+                                bordered: true;
+                                size: 30px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.toggle-default-profile(p.id); }
                             }
                             VfIconButton {
                                 icon-commands: Icons.edit;

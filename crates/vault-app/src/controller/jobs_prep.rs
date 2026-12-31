@@ -6,7 +6,7 @@ use vault_db::{HideMode, ItemState, NewRecord, VaultRecord};
 use vault_platform::load_profile_secret;
 use zeroize::Zeroizing;
 
-use super::{AppController, save_store_locked, sync_record_recovery};
+use super::{AppController, resolve_effective_timeout, save_store_locked, sync_record_recovery};
 use crate::job_types::{
     LastLockDefaults, LockJob, LockJobOutcome, LockRequest, ResumeJob, RollbackJob, UnlockBatchJob,
     UnlockJobOutcome,
@@ -343,17 +343,11 @@ impl AppController {
             }
         });
         // Resolve effective timer as: item override -> profile override -> global default.
-        let effective_timeout = match outcome
-            .auto_lock_secs
-            .or_else(|| self.resolve_profile_auto_lock(info.profile_id.as_deref()))
-        {
-            Some(0) => None,
-            Some(secs) => Some(secs),
-            None if settings.auto_lock_enabled && settings.default_auto_lock_secs > 0 => {
-                Some(settings.default_auto_lock_secs)
-            }
-            None => None,
-        };
+        let effective_timeout = resolve_effective_timeout(
+            outcome.auto_lock_secs,
+            self.resolve_profile_auto_lock(info.profile_id.as_deref()),
+            settings,
+        );
         if outcome.auto_lock_secs != Some(0)
             && let Some(pw) = &outcome.relock_password
         {
@@ -624,7 +618,7 @@ impl AppController {
         })
     }
 
-    fn resolve_profile_auto_lock(&self, profile_id: Option<&str>) -> Option<u64> {
+    pub(super) fn resolve_profile_auto_lock(&self, profile_id: Option<&str>) -> Option<u64> {
         let pid = profile_id?;
         if let Some(store) = self.store.as_ref() {
             return store
@@ -638,6 +632,18 @@ impl AppController {
             .iter()
             .find(|p| p.id == pid)
             .and_then(|p| p.auto_lock_secs)
+    }
+
+    pub fn default_profile_index(&self) -> usize {
+        let Some(pid) = self.active_settings().default_profile_id.as_deref() else {
+            return 0;
+        };
+        let pos = if let Some(store) = self.store.as_ref() {
+            store.profiles().iter().position(|p| p.id == pid)
+        } else {
+            self.presets.profiles.iter().position(|p| p.id == pid)
+        };
+        pos.map_or(0, |i| i + 1)
     }
 
     fn find_paused_record(&self, secret_text: &str) -> Result<(&VaultRecord, PathBuf), String> {

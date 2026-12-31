@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use vault_core::crypto::generate_recovery_key;
-use vault_core::format::VAULT_EXTENSION;
-use vault_db::{ItemAvailability, ItemState, VaultRecord};
+use vault_core::format::{MAX_HINT_BYTES, VAULT_EXTENSION};
+use vault_db::{HideMode, ItemAvailability, ItemState, VaultRecord};
 use vault_platform::{
     IntegrationConfig, delete_recovery_key, load_recovery_key, store_recovery_key,
 };
 use zeroize::Zeroizing;
 
-use super::{AppController, save_store_locked};
-use crate::job_types::SettingsUpdate;
-use crate::relock::{cancel_relock, clear_all_relocks};
+use super::{AppController, resolve_effective_timeout, save_store_locked};
+use crate::job_types::{ItemSettingsUpdate, SettingsUpdate};
+use crate::relock::{
+    cancel_relock, clear_all_relocks, remove_from_queue_only, update_spec_if_present,
+};
 
 impl AppController {
     pub fn regenerate_record_recovery_key(
@@ -273,6 +275,194 @@ impl AppController {
 
     pub fn primary_screen_size(&self) -> Option<(u32, u32)> {
         self.platform.primary_screen_size()
+    }
+
+    pub fn profile_index_for_id(&self, profile_id: Option<&str>) -> usize {
+        let Some(pid) = profile_id else {
+            return 0;
+        };
+        self.store
+            .as_ref()
+            .and_then(|s| s.profiles().iter().position(|p| p.id == pid))
+            .map_or(0, |i| i + 1)
+    }
+
+    pub fn toggle_default_profile(&mut self, profile_id: &str) -> Result<bool, String> {
+        let db_path = self.db_path.clone();
+        let store = self.store_mut()?;
+        if !store.profiles().iter().any(|p| p.id == profile_id) {
+            return Err("Profile not found.".to_owned());
+        }
+        let next = if store.settings().default_profile_id.as_deref() == Some(profile_id) {
+            None
+        } else {
+            Some(profile_id.to_owned())
+        };
+        let is_default = next.is_some();
+        store.settings_mut().default_profile_id = next;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
+        self.sync_presets();
+        Ok(is_default)
+    }
+
+    pub fn remove_from_auto_lock_queue(&self, id: &str) -> Result<(), String> {
+        remove_from_queue_only(&self.db_path, id)
+    }
+
+    pub fn update_item_settings(&mut self, update: &ItemSettingsUpdate<'_>) -> Result<(), String> {
+        let (
+            prev_state,
+            prev_lock_mode,
+            prev_hide,
+            prev_del,
+            prev_auto_lock,
+            vault_path,
+            profile_id,
+            settings_snapshot,
+            profile_auto,
+        ) = {
+            let store = self.store.as_ref().ok_or("Dashboard is locked.")?;
+            let rec = store
+                .records()
+                .iter()
+                .find(|r| r.id == update.id)
+                .ok_or("Record not found.")?;
+            let pid = if update.profile_index > 0 {
+                store
+                    .profiles()
+                    .get(update.profile_index - 1)
+                    .map(|p| p.id.clone())
+            } else {
+                None
+            };
+            let prof_auto = pid
+                .as_deref()
+                .and_then(|id| store.profiles().iter().find(|p| p.id == id))
+                .and_then(|p| p.auto_lock_secs);
+            (
+                rec.state,
+                rec.lock_mode,
+                rec.hide_mode,
+                rec.delete_protected,
+                rec.auto_lock_secs,
+                rec.vault_path.clone(),
+                pid,
+                store.settings().clone(),
+                prof_auto,
+            )
+        };
+
+        // Both Locked containers and Paused `.vfg-resume` journals have a fixed header on disk.
+        let header_frozen = matches!(prev_state, ItemState::Locked | ItemState::Paused);
+        let clean_hint = update
+            .password_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if !header_frozen
+            && let Some(h) = &clean_hint
+            && h.len() > MAX_HINT_BYTES
+        {
+            return Err(format!(
+                "Password hint is too long (max {MAX_HINT_BYTES} bytes)."
+            ));
+        }
+
+        if prev_state == ItemState::Locked {
+            if update.hide_mode != prev_hide {
+                if prev_hide == HideMode::Stealth || update.hide_mode == HideMode::Stealth {
+                    return Err(
+                        "Cannot move to/from Stealth storage while locked. Unlock first."
+                            .to_owned(),
+                    );
+                }
+                let (hidden, system) = match update.hide_mode {
+                    HideMode::None => (false, false),
+                    HideMode::Hidden => (true, false),
+                    HideMode::SuperHidden | HideMode::Stealth => (true, true),
+                };
+                self.platform
+                    .set_hidden_flags(&vault_path, hidden, system)
+                    .map_err(|e| e.to_string())?;
+            }
+            if update.delete_protected != prev_del {
+                // Check DB `lock_mode` instead of opening the file: NTFS Shield Lock denies reads,
+                // so probing the footer would return false and strip the entire access-deny ACL.
+                let ntfs_sealed = self.platform.supports_ntfs_acl(&vault_path)
+                    && (prev_lock_mode == vault_core::LockMode::ShieldAcl
+                        || (prev_lock_mode == vault_core::LockMode::QuickHeader
+                            && prev_hide != HideMode::Stealth
+                            && vault_path.is_dir()));
+                if ntfs_sealed {
+                    return Err(
+                        "Delete protection on NTFS-sealed items can only be changed while unlocked."
+                            .to_owned(),
+                    );
+                }
+                if update.delete_protected
+                    && cfg!(target_os = "windows")
+                    && !self.platform.supports_ntfs_acl(&vault_path)
+                {
+                    return Err("Delete protection requires an NTFS drive.".to_owned());
+                }
+                self.platform
+                    .set_delete_protected(&vault_path, update.delete_protected)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
+        let db_path = self.db_path.clone();
+        let store = self.store_mut()?;
+        store
+            .update_record_mut(update.id, |rec| {
+                rec.profile_id = profile_id.clone();
+                rec.auto_lock_secs = update.auto_lock_secs;
+                rec.hide_mode = update.hide_mode;
+                rec.delete_protected = update.delete_protected;
+                if !header_frozen {
+                    rec.lock_mode = update.mode;
+                    rec.obfuscate_name = update.obfuscate_name;
+                    rec.create_recovery = update.create_recovery;
+                    rec.reuse_recovery_key = update.reuse_recovery_key;
+                    rec.password_hint = clean_hint.clone();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
+        self.sync_presets();
+
+        if prev_state == ItemState::Unlocked {
+            if update.auto_lock_secs == Some(0) {
+                cancel_relock(&self.db_path, update.id);
+            } else {
+                let effective = resolve_effective_timeout(
+                    update.auto_lock_secs,
+                    profile_auto,
+                    &settings_snapshot,
+                );
+                let quick_bytes = settings_snapshot.quick_header_mb.clamp(1, 64) * 1024 * 1024;
+                let auto_lock_changed = update.auto_lock_secs != prev_auto_lock;
+                update_spec_if_present(&self.db_path, update.id, |spec| {
+                    let was_paused_for_session = spec.timeout_secs == 0;
+                    spec.profile_id = profile_id;
+                    spec.mode = update.mode;
+                    spec.hide_mode = update.hide_mode;
+                    spec.obfuscate_name = update.obfuscate_name;
+                    spec.create_recovery = update.create_recovery;
+                    spec.reuse_recovery_key = update.reuse_recovery_key;
+                    spec.delete_protected = update.delete_protected;
+                    spec.password_hint = clean_hint;
+                    spec.quick_header_bytes = quick_bytes;
+                    spec.item_auto_lock_secs = update.auto_lock_secs;
+                    // Do not silently re-queue an item the user removed for this session
+                    // unless they explicitly changed its auto-lock setting.
+                    if auto_lock_changed || !was_paused_for_session {
+                        spec.timeout_secs = effective.unwrap_or(0);
+                    }
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn record_status(rec: &VaultRecord) -> &'static str {
