@@ -21,9 +21,9 @@ export component MainWindow inherits Window {
     resize-border-width: root.view-mode == "dashboard" && !root.maximized ? 6px : 0px;
     preferred-width: root.view-mode == "dashboard" ? 860px : root.view-mode == "lock" ? 540px : 480px;
     preferred-height: root.view-mode == "dashboard" ? 600px : popup-layout.preferred-height;
-    min-width: root.view-mode == "dashboard" ? 680px : root.view-mode == "lock" ? 540px : 480px;
+    min-width: root.view-mode == "dashboard" ? 860px : root.view-mode == "lock" ? 540px : 480px;
     max-width: root.view-mode == "dashboard" ? 10000px : root.view-mode == "lock" ? 540px : 480px;
-    min-height: root.view-mode == "dashboard" ? 460px : popup-layout.preferred-height;
+    min-height: root.view-mode == "dashboard" ? 600px : popup-layout.preferred-height;
     max-height: root.view-mode == "dashboard" ? 10000px : popup-layout.preferred-height;
     background: root.view-mode == "dashboard" ? Theme.bg : Theme.hero-grad;
 
@@ -45,7 +45,7 @@ export component MainWindow inherits Window {
     in-out property <string> confirm-target-id: "";
     in-out property <string> clipboard-staging: "";
     in-out property <int> focus-nonce: 0;
-    in-out property <string> app-version: "1.9.5";
+    in-out property <string> app-version: "1.9.6";
     in-out property <string> available-update: "";
     in-out property <int> theme-index: 0;
     in-out property <bool> advanced-open: false;
@@ -106,7 +106,7 @@ export component MainWindow inherits Window {
     in-out property <int> unlocked-count: 0;
     in-out property <int> paused-count: 0;
     in-out property <int> queued-count: 0;
-    in-out property <bool> filter-queued-only: false;
+    in-out property <int> items-status-filter: 0;
     in-out property <bool> item-settings-open: false;
     in-out property <string> item-settings-id: "";
     in-out property <string> item-settings-name: "";
@@ -374,6 +374,7 @@ export component MainWindow inherits Window {
                 if root.available-update != "": VfBadge {
                     text: "Update v" + root.available-update;
                     icon-commands: Icons.arrow-up;
+                    interactive: true;
                     bg-color: Theme.badge-info-bg;
                     fg-color: Theme.badge-info-fg;
                     outline-color: Theme.accent;
@@ -459,7 +460,7 @@ export component MainWindow inherits Window {
                 unlocked-count: root.unlocked-count;
                 paused-count: root.paused-count;
                 queued-count: root.queued-count;
-                filter-queued-only <=> root.filter-queued-only;
+                status-filter <=> root.items-status-filter;
                 selected-count: root.selected-count;
                 selected-lock-count: root.selected-lock-count;
                 selected-unlock-count: root.selected-unlock-count;

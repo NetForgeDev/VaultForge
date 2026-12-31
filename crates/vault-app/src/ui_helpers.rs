@@ -231,19 +231,29 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
     window.set_profiles(ModelRc::from(Rc::new(VecModel::from(profile_rows))));
 
     let queue_map = crate::relock::queue_timeout_map(&ctrl.db_path);
-    let any_queued = store
-        .records()
-        .iter()
-        .any(|r| r.state == ItemState::Unlocked && queue_map.contains_key(&r.id));
-    let filter_queued = window.get_filter_queued_only() && any_queued;
-    if window.get_filter_queued_only() && !any_queued {
-        window.set_filter_queued_only(false);
-    }
-
     let mut locked_count = 0i32;
     let mut unlocked_count = 0i32;
     let mut paused_count = 0i32;
     let mut queued_count = 0i32;
+    for r in store.records() {
+        match r.state {
+            ItemState::Locked => locked_count += 1,
+            ItemState::Unlocked => {
+                unlocked_count += 1;
+                if queue_map.contains_key(&r.id) {
+                    queued_count += 1;
+                }
+            }
+            ItemState::Paused => paused_count += 1,
+        }
+    }
+
+    let mut status_filter = window.get_items_status_filter();
+    if (status_filter == 3 && paused_count == 0) || (status_filter == 4 && queued_count == 0) {
+        status_filter = 0;
+        window.set_items_status_filter(0);
+    }
+
     let mut selected_count = 0i32;
     let mut selected_lock_count = 0i32;
     let mut selected_unlock_count = 0i32;
@@ -251,18 +261,10 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
         .records()
         .iter()
         .filter_map(|r| {
-            match r.state {
-                ItemState::Locked => locked_count += 1,
-                ItemState::Unlocked => unlocked_count += 1,
-                ItemState::Paused => paused_count += 1,
-            }
             let queued_secs = (r.state == ItemState::Unlocked)
                 .then(|| queue_map.get(&r.id).copied())
                 .flatten();
             let is_queued = queued_secs.is_some();
-            if is_queued {
-                queued_count += 1;
-            }
             let selected = ctrl.selected_record_ids.contains(&r.id);
             if selected {
                 selected_count += 1;
@@ -272,7 +274,14 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
                     selected_unlock_count += 1;
                 }
             }
-            if filter_queued && !is_queued {
+            let matches_filter = match status_filter {
+                1 => r.state == ItemState::Locked,
+                2 => r.state == ItemState::Unlocked,
+                3 => r.state == ItemState::Paused,
+                4 => is_queued,
+                _ => true,
+            };
+            if !matches_filter {
                 return None;
             }
             let status_owned = if r.state == ItemState::Paused

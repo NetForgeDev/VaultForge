@@ -4,6 +4,16 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.6] - 2026-12-31
+
+### Fixed
+- **Non-clickable static badges (`components.slint`, `main.slint`):** Added `interactive: bool` (default `false`) to `VfBadge` so only clickable badges (the sidebar update pill and `Items` filter chips) display a pointer cursor and hover outline.
+- **Dashboard minimum window size (`main.slint`):** Raised Dashboard `min-width` / `min-height` from `680×460` to match its opening size (`860×600`), preventing clipped buttons, inputs, switches, and theme swatches across `Items`, `Profiles`, and `Settings`.
+- **Scoped `Select All` (`callbacks/dashboard.rs`, `controller/records.rs`):** `Select All` now selects only the currently visible rows (respecting both active status filter chips and the search query) instead of selecting hidden items.
+
+### Changed
+- **Consistent `Items` status filter chips (`items_tab.slint`, `ui_helpers.rs`):** Turned `locked`, `unlocked`, `paused`, and `queued` summary badges into uniform filter chips with active outlines, an explicit **`All`** reset chip whenever filtered, a helpful empty-filter message, and automatic reset back to `All` when a `paused`/`queued` filter becomes empty.
+
 ## [1.9.5] - 2026-12-31
 
 ### Added

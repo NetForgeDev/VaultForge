@@ -261,14 +261,18 @@ export component VfBadge inherits Rectangle {
     in property <color> fg-color: Theme.text;
     in property <color> outline-color: transparent;
     in property <color> dot-color: transparent;
+    in property <bool> interactive: false;
     callback clicked();
 
     height: 24px;
     min-width: badge-row.preferred-width + 14px;
     background: root.bg-color;
-    border-color: root.outline-color;
-    border-width: root.outline-color == transparent ? 0px : 1px;
+    border-color: root.outline-color != transparent
+        ? root.outline-color
+        : (root.interactive && badge-touch.has-hover ? Theme.border-strong : transparent);
+    border-width: (root.outline-color != transparent || (root.interactive && badge-touch.has-hover)) ? 1px : 0px;
     border-radius: 12px;
+    animate border-color { duration: 100ms; }
 
     badge-row := HorizontalLayout {
         width: parent.width;
@@ -299,7 +303,9 @@ export component VfBadge inherits Rectangle {
         }
     }
 
-    TouchArea {
+    badge-touch := TouchArea {
+        enabled: root.interactive;
+        visible: root.interactive;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }

@@ -12,7 +12,8 @@ export component ItemsTab inherits VfCard {
     in property <int> unlocked-count: 0;
     in property <int> paused-count: 0;
     in property <int> queued-count: 0;
-    in-out property <bool> filter-queued-only: false;
+    // 0 = All, 1 = Locked, 2 = Unlocked, 3 = Paused, 4 = Queued.
+    in-out property <int> status-filter: 0;
     in property <int> selected-count: 0;
     in property <int> selected-lock-count: 0;
     in property <int> selected-unlock-count: 0;
@@ -60,38 +61,68 @@ export component ItemsTab inherits VfCard {
             }
         }
 
-        if root.records.length > 0 && root.selected-count == 0: HorizontalLayout {
+        if (root.locked-count + root.unlocked-count + root.paused-count) > 0 && root.selected-count == 0: HorizontalLayout {
             vertical-stretch: 0;
             alignment: space-between;
             spacing: 8px;
             HorizontalLayout {
                 spacing: 6px;
+                if root.status-filter != 0: VfBadge {
+                    text: "All";
+                    interactive: true;
+                    bg-color: Theme.surface-alt;
+                    fg-color: Theme.text;
+                    outline-color: Theme.border-strong;
+                    clicked => {
+                        root.status-filter = 0;
+                        root.filter-changed();
+                    }
+                }
                 VfBadge {
                     text: root.locked-count + " locked";
+                    interactive: true;
                     bg-color: Theme.badge-info-bg;
                     fg-color: Theme.badge-info-fg;
+                    outline-color: root.status-filter == 1 ? Theme.accent : transparent;
                     dot-color: Theme.accent;
+                    clicked => {
+                        root.status-filter = root.status-filter == 1 ? 0 : 1;
+                        root.filter-changed();
+                    }
                 }
                 VfBadge {
                     text: root.unlocked-count + " unlocked";
+                    interactive: true;
                     bg-color: Theme.success-bg;
                     fg-color: Theme.success-text;
+                    outline-color: root.status-filter == 2 ? Theme.success : transparent;
                     dot-color: Theme.success;
+                    clicked => {
+                        root.status-filter = root.status-filter == 2 ? 0 : 2;
+                        root.filter-changed();
+                    }
                 }
                 if root.paused-count > 0: VfBadge {
                     text: root.paused-count + " paused";
+                    interactive: true;
                     bg-color: Theme.badge-warn-bg;
                     fg-color: Theme.warning-text;
+                    outline-color: root.status-filter == 3 ? Theme.warning : transparent;
                     dot-color: Theme.warning;
+                    clicked => {
+                        root.status-filter = root.status-filter == 3 ? 0 : 3;
+                        root.filter-changed();
+                    }
                 }
                 if root.queued-count > 0: VfBadge {
                     text: root.queued-count + " queued";
+                    interactive: true;
                     bg-color: Theme.accent-soft;
                     fg-color: Theme.badge-info-fg;
-                    outline-color: root.filter-queued-only ? Theme.accent : transparent;
+                    outline-color: root.status-filter == 4 ? Theme.warning : transparent;
                     dot-color: Theme.warning;
                     clicked => {
-                        root.filter-queued-only = !root.filter-queued-only;
+                        root.status-filter = root.status-filter == 4 ? 0 : 4;
                         root.filter-changed();
                     }
                 }
@@ -181,7 +212,9 @@ export component ItemsTab inherits VfCard {
                 }
             }
             Text {
-                text: root.search-query != "" ? "No matching items found" : "No tracked items yet";
+                text: root.search-query != "" ? "No matching items found"
+                    : root.status-filter != 0 ? "No items in this filter"
+                    : "No tracked items yet";
                 color: Theme.text;
                 font-size: 14.5px;
                 font-weight: 700;

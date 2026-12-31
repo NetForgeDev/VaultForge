@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Model, Timer, TimerMode};
 
 use crate::action_popup;
 use crate::controller::AppController;
@@ -35,7 +35,12 @@ pub(super) fn wire_dashboard_callbacks(window: &MainWindow, ctx: &UiContext) {
     let st = Rc::clone(&ctx.state);
     window.on_select_all_records(move || {
         if let Some(w) = weak.upgrade() {
-            st.borrow_mut().select_all_records();
+            let visible_ids: Vec<String> = w
+                .get_records()
+                .iter()
+                .map(|row| row.id.to_string())
+                .collect();
+            st.borrow_mut().set_selected_record_ids(visible_ids);
             refresh_lists(&w, &st.borrow());
         }
     });

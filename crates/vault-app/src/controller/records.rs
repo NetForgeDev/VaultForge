@@ -216,10 +216,8 @@ impl AppController {
         }
     }
 
-    pub fn select_all_records(&mut self) {
-        if let Some(store) = self.store.as_ref() {
-            self.selected_record_ids = store.records().iter().map(|r| r.id.clone()).collect();
-        }
+    pub fn set_selected_record_ids<I: IntoIterator<Item = String>>(&mut self, ids: I) {
+        self.selected_record_ids = ids.into_iter().collect();
     }
 
     pub fn clear_record_selection(&mut self) {
