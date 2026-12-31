@@ -18,7 +18,6 @@ use crate::relock::{RelockSpec, cancel_relock, save_manual_relock, schedule_relo
 struct ResolvedLockSecret {
     secret: Zeroizing<String>,
     profile_id: Option<String>,
-    auto_lock_secs: Option<u64>,
 }
 
 impl AppController {
@@ -34,11 +33,8 @@ impl AppController {
         if unlocked_paths.is_empty() {
             return Err("Selected item(s) are already locked.".to_owned());
         }
-        let ResolvedLockSecret {
-            secret,
-            profile_id,
-            auto_lock_secs,
-        } = self.resolve_lock_secret(req.typed_password, req.profile_index)?;
+        let ResolvedLockSecret { secret, profile_id } =
+            self.resolve_lock_secret(req.typed_password, req.profile_index)?;
         let quick_mb = self.active_settings().quick_header_mb.clamp(1, 64);
         let bundle = req.bundle_multi && !self.has_drive_in_pending_lock();
         let mut existing_recovery_keys = HashMap::new();
@@ -79,7 +75,7 @@ impl AppController {
             skipped_already_locked: skipped.len(),
             secret,
             profile_id,
-            auto_lock_secs: req.auto_lock_secs.or(auto_lock_secs),
+            auto_lock_secs: req.auto_lock_secs,
             mode: req.mode,
             create_recovery: req.create_recovery,
             bundle_multi: bundle,
@@ -332,14 +328,6 @@ impl AppController {
         );
 
         let settings = self.active_settings();
-        let effective_timeout = match outcome.auto_lock_secs {
-            Some(0) => None,
-            Some(secs) => Some(secs),
-            None if settings.auto_lock_enabled && settings.default_auto_lock_secs > 0 => {
-                Some(settings.default_auto_lock_secs)
-            }
-            None => None,
-        };
         let info = relock_info.unwrap_or_else(|| {
             let h = crate::presets::hash_path(&outcome.restored_path);
             RelockDefaults {
@@ -354,6 +342,18 @@ impl AppController {
                 password_hint: header_hint,
             }
         });
+        // Resolve effective timer as: item override -> profile override -> global default.
+        let effective_timeout = match outcome
+            .auto_lock_secs
+            .or_else(|| self.resolve_profile_auto_lock(info.profile_id.as_deref()))
+        {
+            Some(0) => None,
+            Some(secs) => Some(secs),
+            None if settings.auto_lock_enabled && settings.default_auto_lock_secs > 0 => {
+                Some(settings.default_auto_lock_secs)
+            }
+            None => None,
+        };
         if outcome.auto_lock_secs != Some(0)
             && let Some(pw) = &outcome.relock_password
         {
@@ -372,6 +372,7 @@ impl AppController {
                 reuse_recovery_key: info.reuse_recovery_key,
                 profile_id: info.profile_id,
                 password_hint: info.password_hint,
+                item_auto_lock_secs: outcome.auto_lock_secs,
             };
             if effective_timeout.is_some() {
                 schedule_relock(&self.db_path, &spec);
@@ -595,7 +596,6 @@ impl AppController {
                 return Ok(ResolvedLockSecret {
                     secret,
                     profile_id: Some(profile.id.clone()),
-                    auto_lock_secs: profile.auto_lock_secs,
                 });
             }
             if let Some(preset) = self.presets.profiles.get(profile_index - 1) {
@@ -612,7 +612,6 @@ impl AppController {
                 return Ok(ResolvedLockSecret {
                     secret,
                     profile_id: Some(preset.id.clone()),
-                    auto_lock_secs: preset.auto_lock_secs,
                 });
             }
         }
@@ -622,8 +621,23 @@ impl AppController {
         Ok(ResolvedLockSecret {
             secret: Zeroizing::new(typed_password.to_owned()),
             profile_id: None,
-            auto_lock_secs: None,
         })
+    }
+
+    fn resolve_profile_auto_lock(&self, profile_id: Option<&str>) -> Option<u64> {
+        let pid = profile_id?;
+        if let Some(store) = self.store.as_ref() {
+            return store
+                .profiles()
+                .iter()
+                .find(|p| p.id == pid)
+                .and_then(|p| p.auto_lock_secs);
+        }
+        self.presets
+            .profiles
+            .iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| p.auto_lock_secs)
     }
 
     fn find_paused_record(&self, secret_text: &str) -> Result<(&VaultRecord, PathBuf), String> {

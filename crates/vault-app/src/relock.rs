@@ -51,6 +51,10 @@ pub struct RelockSpec {
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_hint: Option<String>,
+    /// Preserves the item's own explicit override (`None` = "Use default / profile")
+    /// separately from the resolved `timeout_secs` used by the idle agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_auto_lock_secs: Option<u64>,
 }
 
 pub fn relock_queue_path(db_path: &Path) -> PathBuf {
@@ -228,7 +232,7 @@ pub fn perform_auto_relock(record_id: &str) -> Result<(), String> {
         skipped_already_locked: 0,
         secret: spec.password.clone(),
         profile_id: spec.profile_id.clone(),
-        auto_lock_secs: Some(spec.timeout_secs),
+        auto_lock_secs: spec.item_auto_lock_secs,
         mode: spec.mode,
         create_recovery: spec.create_recovery,
         bundle_multi: false,
@@ -361,5 +365,25 @@ mod tests {
         );
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].timeout_secs, 120);
+    }
+
+    #[test]
+    fn legacy_relock_spec_defaults_item_auto_lock_to_none() -> Result<(), serde_json::Error> {
+        let legacy = r#"{
+            "id": "r1",
+            "restored_path": "a.txt",
+            "vault_path": "a.vfg",
+            "mode": "FullStream",
+            "hide_mode": "None",
+            "obfuscate_name": false,
+            "create_recovery": true,
+            "quick_header_bytes": 4194304,
+            "password": "pw",
+            "timeout_secs": 900
+        }"#;
+        let parsed: RelockSpec = serde_json::from_str(legacy)?;
+        assert_eq!(parsed.timeout_secs, 900);
+        assert_eq!(parsed.item_auto_lock_secs, None);
+        Ok(())
     }
 }
