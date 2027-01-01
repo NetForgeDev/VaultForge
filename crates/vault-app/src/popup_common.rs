@@ -1180,11 +1180,24 @@ pub(crate) fn estimate_password_strength(pw: &str) -> i32 {
     if pw.is_empty() {
         return 0;
     }
-    let len = pw.chars().count();
-    let has_lower = pw.chars().any(char::is_lowercase);
-    let has_upper = pw.chars().any(char::is_uppercase);
-    let has_digit = pw.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = pw.chars().any(|c| !c.is_alphanumeric());
+    // Single-pass scan capped at 512 chars so pasting huge passphrases never stalls the UI.
+    let mut len = 0usize;
+    let mut has_lower = false;
+    let mut has_upper = false;
+    let mut has_digit = false;
+    let mut has_symbol = false;
+    for ch in pw.chars().take(512) {
+        len += 1;
+        if ch.is_lowercase() {
+            has_lower = true;
+        } else if ch.is_uppercase() {
+            has_upper = true;
+        } else if ch.is_ascii_digit() {
+            has_digit = true;
+        } else if !ch.is_alphanumeric() {
+            has_symbol = true;
+        }
+    }
     let classes = [has_lower, has_upper, has_digit, has_symbol]
         .into_iter()
         .filter(|&b| b)
@@ -1217,5 +1230,6 @@ mod tests {
         assert_eq!(estimate_password_strength("password"), 1);
         assert_eq!(estimate_password_strength("Password1"), 2);
         assert_eq!(estimate_password_strength("CorrectHorse9!"), 4);
+        assert_eq!(estimate_password_strength(&"Aa1!".repeat(10_000)), 4);
     }
 }

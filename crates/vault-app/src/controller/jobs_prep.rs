@@ -6,7 +6,6 @@ use vault_core::{
     resume_sibling_path,
 };
 use vault_db::{HideMode, ItemState, NewRecord, VaultRecord};
-use vault_platform::load_profile_secret;
 use zeroize::Zeroizing;
 
 use super::{AppController, resolve_effective_timeout, save_store_locked, sync_record_recovery};
@@ -14,7 +13,9 @@ use crate::job_types::{
     LastLockDefaults, LockJob, LockJobOutcome, LockRequest, ResumeJob, RollbackJob, UnlockBatchJob,
     UnlockJobOutcome,
 };
-use crate::pending_sync::{PendingRecordData, PendingSyncEvent, enqueue_event};
+use crate::pending_sync::{
+    PendingRecordData, PendingSyncEvent, enqueue_event, load_profile_secret_local,
+};
 use crate::presets::{ItemLockPreset, presets_dir_from_db};
 use crate::relock::{RelockSpec, cancel_relock, save_manual_relock, schedule_relock};
 
@@ -817,7 +818,7 @@ impl AppController {
             {
                 let secret = if !typed_password.is_empty() {
                     Zeroizing::new(typed_password.to_owned())
-                } else if let Ok(Some(saved)) = load_profile_secret(&profile.id) {
+                } else if let Some(saved) = load_profile_secret_local(&self.db_path, &profile.id) {
                     saved
                 } else if let Some(cached) = &profile.cached_secret {
                     cached.clone()
@@ -835,7 +836,7 @@ impl AppController {
             if let Some(preset) = self.presets.profiles.get(profile_index - 1) {
                 let secret = if !typed_password.is_empty() {
                     Zeroizing::new(typed_password.to_owned())
-                } else if let Ok(Some(saved)) = load_profile_secret(&preset.id) {
+                } else if let Some(saved) = load_profile_secret_local(&self.db_path, &preset.id) {
                     saved
                 } else {
                     return Err(format!(

@@ -203,7 +203,7 @@ pub(crate) fn refresh_lists(window: &MainWindow, ctrl: &AppController) {
         {
             continue;
         }
-        let cache_label = AppController::profile_secret_label(p);
+        let cache_label = ctrl.profile_secret_label(p);
         let timeout_label = p
             .auto_lock_secs
             .map(format_short_duration)

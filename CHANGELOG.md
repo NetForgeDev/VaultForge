@@ -4,6 +4,14 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.7] - 2027-01-01
+
+Stable release promoting everything introduced in `1.9.7-rc.1` (Smart Grouped Lock, Smart Batch Unlock, mixed right-click selection fixes, and pre-release update channel support), plus two final hardening optimizations:
+
+### Changed
+- **Encrypted local profile secrets (`pending_sync.rs`, `controller/profiles.rs`, `controller/jobs_prep.rs`, `ui_helpers.rs`):** Stored profile secrets in `profile-secrets.enc` (encrypted with `AES-256-GCM` using the existing OS-keyring `queue-key`), eliminating OS credential-store size limits (e.g. 2,560 bytes on Windows Credential Manager) for very long passphrases while keeping seamless fallback reading from legacy `<= 1.9.7-rc.1` keyring entries and removing legacy entries on update/delete.
+- **Bounded single-pass password strength meter (`popup_common.rs`):** Refactored `estimate_password_strength` into a single pass capped at 512 characters so pasting extremely long passwords never stalls the UI thread.
+
 ## [1.9.7-rc.1] - 2027-01-01
 
 ### Added

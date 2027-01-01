@@ -1,9 +1,10 @@
+use super::{AppController, save_store_locked};
+use crate::pending_sync::{
+    delete_profile_secret_local, load_profile_secret_local, store_profile_secret_local,
+    with_state_lock,
+};
 use vault_core::{KdfParams, LockMode};
 use vault_db::{NewProfile, PasswordProfile, VaultStore, export_backup_text, import_backup_text};
-use vault_platform::{delete_profile_secret, load_profile_secret, store_profile_secret};
-
-use super::{AppController, save_store_locked};
-use crate::pending_sync::with_state_lock;
 
 impl AppController {
     pub fn add_profile(
@@ -41,12 +42,12 @@ impl AppController {
                 kdf: KdfParams::default(),
             })
             .map_err(|e| e.to_string())?;
-        if let Err(err) = store_profile_secret(&id, password) {
+        if let Err(err) = store_profile_secret_local(&db_path, &id, password) {
             let _ = store.remove_profile(&id);
-            return Err(err.to_string());
+            return Err(err);
         }
         if let Err(err) = save_store_locked(&db_path, store) {
-            let _ = delete_profile_secret(&id);
+            delete_profile_secret_local(&db_path, &id);
             let _ = store.remove_profile(&id);
             return Err(err.to_string());
         }
@@ -90,7 +91,7 @@ impl AppController {
             )
             .map_err(|e| e.to_string())?;
         if let Some(pw) = new_pw {
-            store_profile_secret(id, pw).map_err(|e| e.to_string())?;
+            store_profile_secret_local(&db_path, id, pw)?;
         }
         save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         self.sync_presets();
@@ -113,14 +114,14 @@ impl AppController {
         let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         store.remove_profile(id).map_err(|e| e.to_string())?;
-        let _ = delete_profile_secret(id);
+        delete_profile_secret_local(&db_path, id);
         save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
         self.sync_presets();
         Ok(())
     }
 
-    pub fn profile_secret_label(profile: &PasswordProfile) -> &'static str {
-        if load_profile_secret(&profile.id).ok().flatten().is_some() {
+    pub fn profile_secret_label(&self, profile: &PasswordProfile) -> &'static str {
+        if load_profile_secret_local(&self.db_path, &profile.id).is_some() {
             "OS keyring"
         } else if profile.cached_secret.is_some() {
             "encrypted DB"
@@ -134,7 +135,7 @@ impl AppController {
         let mut export_payload = store.payload().clone();
         for profile in &mut export_payload.profiles {
             if profile.cached_secret.is_none()
-                && let Ok(Some(secret)) = load_profile_secret(&profile.id)
+                && let Some(secret) = load_profile_secret_local(&self.db_path, &profile.id)
             {
                 profile.cached_secret = Some(secret);
             }
@@ -149,10 +150,11 @@ impl AppController {
             .store
             .as_ref()
             .is_some_and(VaultStore::has_master_password);
+        let db_path = self.db_path.clone();
         let mut keyring_failed = Vec::new();
         for profile in &mut payload.profiles {
             if let Some(secret) = &profile.cached_secret {
-                match store_profile_secret(&profile.id, secret.as_str()) {
+                match store_profile_secret_local(&db_path, &profile.id, secret.as_str()) {
                     Ok(()) if !has_master => profile.cached_secret = None,
                     Ok(()) => {}
                     Err(err) if !has_master => {
@@ -168,7 +170,6 @@ impl AppController {
                 keyring_failed.join(" | ")
             ));
         }
-        let db_path = self.db_path.clone();
         let store = self.store_mut()?;
         with_state_lock(&db_path, || store.replace_payload(payload))?.map_err(|e| e.to_string())?;
         self.sync_presets();

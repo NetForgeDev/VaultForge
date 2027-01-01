@@ -2,17 +2,24 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use std::collections::HashMap;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vault_core::crypto::{NONCE_LEN, decrypt_bytes, encrypt_bytes, hex_encode, random_bytes};
 use vault_core::{ItemKind, LockMode};
 use vault_db::{HideMode, NewRecord};
-use vault_platform::{delete_pending_sync, load_or_create_queue_key, load_pending_sync};
+use vault_platform::{
+    delete_pending_sync, delete_profile_secret, load_or_create_queue_key, load_pending_sync,
+    load_profile_secret,
+};
 use zeroize::Zeroizing;
 
 const LEGACY_PENDING_INDEX_FILE: &str = "pending-sync.json";
 const PENDING_SYNC_ENC_FILE: &str = "pending-sync.enc";
 const PENDING_AAD: &[u8] = b"VF-PENDING-SYNC-V1";
+const PROFILE_SECRETS_ENC_FILE: &str = "profile-secrets.enc";
+const PROFILE_SECRETS_AAD: &[u8] = b"VF-PROFILE-SECRETS-V1";
 const STATE_LOCK_FILE: &str = ".vaultforge.lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +239,64 @@ pub(crate) fn save_encrypted_json<T: Serialize>(
         return Err(err);
     }
     fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredSecret(#[serde(with = "zeroizing_string")] Zeroizing<String>);
+
+fn profile_secrets_path(db_path: &Path) -> PathBuf {
+    queue_dir(db_path).join(PROFILE_SECRETS_ENC_FILE)
+}
+
+/// Encrypts profile secrets locally with `queue-key` (AES-256-GCM) so long passphrases
+/// never hit OS credential-store size limits (e.g. 2,560 bytes on Windows).
+pub(crate) fn store_profile_secret_local(
+    db_path: &Path,
+    profile_id: &str,
+    secret: &str,
+) -> Result<(), String> {
+    with_state_lock(db_path, || -> Result<(), String> {
+        let path = profile_secrets_path(db_path);
+        let mut map: HashMap<String, StoredSecret> =
+            load_encrypted_json(&path, PROFILE_SECRETS_AAD).unwrap_or_default();
+        map.insert(
+            profile_id.to_owned(),
+            StoredSecret(Zeroizing::new(secret.to_owned())),
+        );
+        save_encrypted_json(&path, PROFILE_SECRETS_AAD, &map)
+    })??;
+    let _ = delete_profile_secret(profile_id);
+    Ok(())
+}
+
+pub(crate) fn load_profile_secret_local(
+    db_path: &Path,
+    profile_id: &str,
+) -> Option<Zeroizing<String>> {
+    let map: HashMap<String, StoredSecret> =
+        load_encrypted_json(&profile_secrets_path(db_path), PROFILE_SECRETS_AAD)
+            .unwrap_or_default();
+    if let Some(secret) = map.get(profile_id) {
+        return Some(secret.0.clone());
+    }
+    // Backwards compatibility for profiles saved directly in the OS keyring by <= 1.9.7-rc.1.
+    load_profile_secret(profile_id).ok().flatten()
+}
+
+pub(crate) fn delete_profile_secret_local(db_path: &Path, profile_id: &str) {
+    let _ = with_state_lock(db_path, || {
+        let path = profile_secrets_path(db_path);
+        let mut map: HashMap<String, StoredSecret> =
+            load_encrypted_json(&path, PROFILE_SECRETS_AAD).unwrap_or_default();
+        if map.remove(profile_id).is_some() {
+            if map.is_empty() {
+                let _ = fs::remove_file(&path);
+            } else {
+                let _ = save_encrypted_json(&path, PROFILE_SECRETS_AAD, &map);
+            }
+        }
+    });
+    let _ = delete_profile_secret(profile_id);
 }
 
 pub(crate) fn queue_dir(db_path: &Path) -> PathBuf {
