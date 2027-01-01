@@ -148,7 +148,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -f CHANGELOG.md ]; then
             awk -v ver="$VERSION" '
-              $0 ~ "^## \\[" ver "\\]" { flag=1; next }
+              index($0, "## [" ver "]") == 1 { flag=1; next }
               flag && /^## \[/ { exit }
               flag { print }
             ' CHANGELOG.md > release_notes.md
@@ -162,6 +162,7 @@ jobs:
         with:
           body_path: release_notes.md
           generate_release_notes: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/VaultForge-*
             dist/SHA256SUMS.txt

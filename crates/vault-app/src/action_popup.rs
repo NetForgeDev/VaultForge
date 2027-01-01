@@ -9,8 +9,8 @@ use vault_core::ProgressTracker;
 use crate::controller::AppController;
 use crate::job_types::UnlockActionMode;
 use crate::popup_common::{
-    PopupEnv, PopupHooks, fit_and_center_popup, set_banner, sync_popup_common,
-    sync_popup_item_overrides, wire_popup_surface,
+    PopupEnv, PopupHooks, fit_and_center_popup, set_banner, switch_to_unlock_state,
+    sync_popup_common, sync_popup_item_overrides, wire_popup_surface,
 };
 use crate::ui::{ActionWindow, MainWindow};
 use crate::ui_helpers::{StatusKind, UiContext, refresh_lists};
@@ -25,21 +25,47 @@ pub(crate) fn open_lock_with_unlock_targets(
     lock_paths: Vec<PathBuf>,
     unlock_paths: Vec<PathBuf>,
 ) {
-    {
+    let (skipped_os, has_lock, has_unlock) = {
         let mut ctrl = ctx.state.borrow_mut();
-        ctrl.pending_lock_paths = lock_paths;
+        let skipped = ctrl.set_lock_targets_smart(lock_paths);
         ctrl.set_unlock_targets(unlock_paths);
         ctrl.unlock_action_mode = UnlockActionMode::Unlock;
         ctrl.pending_paused_record_id = None;
+        (
+            skipped,
+            !ctrl.pending_lock_paths.is_empty(),
+            !ctrl.unlock_targets().is_empty(),
+        )
+    };
+    if !has_lock && !has_unlock {
+        if skipped_os > 0 {
+            crate::ui_helpers::set_status(
+                dash,
+                &ctx.status_timer,
+                "Cannot lock the operating system drive.",
+                StatusKind::Error,
+            );
+        }
+        return;
     }
-    show_popup(dash, ctx, "lock", "Lock Now");
+    if has_lock {
+        show_popup(dash, ctx, "lock", "Lock Now");
+        if skipped_os > 0
+            && let Some(aw) = ctx.action_window.borrow().as_ref()
+        {
+            aw.set_status_text("Skipped operating system drive (cannot be locked).".into());
+            aw.set_status_kind(StatusKind::Warning.as_str().into());
+        }
+    } else {
+        show_popup(dash, ctx, "unlock", "Unlock Now");
+    }
 }
 
 pub(crate) fn open_unlock(dash: &MainWindow, ctx: &UiContext, paths: Vec<PathBuf>) {
     {
         let mut ctrl = ctx.state.borrow_mut();
         ctrl.set_unlock_targets(paths);
-        ctrl.pending_lock_paths.clear();
+        ctrl.clear_lock_queue();
         ctrl.unlock_action_mode = UnlockActionMode::Unlock;
         ctrl.pending_paused_record_id = None;
     }
@@ -55,7 +81,7 @@ pub(crate) fn open_paused(
     {
         let mut ctrl = ctx.state.borrow_mut();
         ctrl.pending_paused_record_id = Some(record_id);
-        ctrl.pending_lock_paths.clear();
+        ctrl.clear_lock_queue();
         ctrl.set_unlock_targets(Vec::new());
         ctrl.unlock_action_mode = mode;
     }
@@ -81,8 +107,11 @@ fn show_popup(dash: &MainWindow, ctx: &UiContext, view: &str, unlock_label: &str
     aw.set_hint_open(false);
     aw.set_password_hint("".into());
     aw.set_hint_revealed(false);
+    aw.set_unlock_allow_keep_auto_lock(false);
     aw.set_recovery_key_output("".into());
     aw.set_multi_keys_generated(false);
+    aw.set_waiting_next_lock(false);
+    aw.set_lock_stage_done(false);
     aw.set_advanced_open(false);
     aw.set_password_strength(0);
     aw.set_status_text("".into());
@@ -137,13 +166,35 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
     let hooks = PopupHooks {
         on_switched_to_unlock: Rc::new(finalize_popup),
         on_skipped_item: Rc::new(sync_popup),
-        on_lock_done: Rc::new(move |win, st_done, _timer, ui_res| {
+        on_lock_group_changed: Rc::new(finalize_popup),
+        on_lock_done: Rc::new(move |win, st_done, timer_done, ui_res| {
             if let Some(d) = d_lock.upgrade() {
                 refresh_lists(&d, &st_done.borrow());
             }
-            // Stay open on first lock or when the recovery key changed (even on Pause).
-            if !ui_res.show_recovery && win.get_auto_close_after_action() {
+            let finished_all = st_done.borrow().pending_lock_paths.is_empty();
+            if !finished_all || ui_res.has_failures || ui_res.is_paused || ui_res.show_recovery {
+                return;
+            }
+            let had_mixed = st_done.borrow().had_mixed_unlocks;
+            if had_mixed {
+                if switch_to_unlock_state(win, st_done, timer_done) {
+                    finalize_popup(win, &st_done.borrow());
+                    set_banner(
+                        win,
+                        timer_done,
+                        "Locked items. Unlock remaining locked item(s) below.",
+                        StatusKind::Info,
+                    );
+                    win.invoke_focus_password();
+                }
+            } else if win.get_auto_close_after_action() {
                 let _ = win.hide();
+            } else if !st_done.borrow().unlock_targets().is_empty() {
+                let prev_msg = win.get_status_text();
+                if switch_to_unlock_state(win, st_done, timer_done) {
+                    finalize_popup(win, &st_done.borrow());
+                    set_banner(win, timer_done, prev_msg.as_str(), StatusKind::Success);
+                }
             }
         }),
         on_resume_done: Rc::new(move |win, st_done, timer_done, done| {
@@ -180,10 +231,24 @@ fn wire_popup(aw: &ActionWindow, dash: &MainWindow, ctx: &UiContext) {
                 if !win.get_password_hint().is_empty() {
                     win.set_hint_revealed(true);
                 }
+                let extra = if batch.other_errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Errors: {}", batch.other_errors.join(" | "))
+                };
                 let msg = format!(
-                    "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
+                    "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s).{extra}"
                 );
-                set_banner(win, timer_done, &msg, StatusKind::Error);
+                set_banner(
+                    win,
+                    timer_done,
+                    &msg,
+                    if ok_count > 0 {
+                        StatusKind::Warning
+                    } else {
+                        StatusKind::Error
+                    },
+                );
             } else if !batch.other_errors.is_empty() {
                 set_banner(
                     win,

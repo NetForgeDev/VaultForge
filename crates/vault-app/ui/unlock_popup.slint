@@ -11,6 +11,7 @@ export component UnlockPopup inherits VfCard {
     in property <string> password-hint: "";
     in-out property <bool> hint-revealed: false;
     in property <string> unlock-action-label: "Unlock Now";
+    in property <bool> allow-keep-auto-lock: false;
     in-out property <int> item-auto-lock-index: 0;
     in-out property <string> item-auto-lock-custom: "120";
     in property <bool> is-busy: false;
@@ -100,7 +101,7 @@ export component UnlockPopup inherits VfCard {
                     }
                     VfLabel {
                         horizontal-stretch: 1;
-                        text: "Show password hint";
+                        text: root.remaining-unlock-count > 1 ? "Show password hints" : "Show password hint";
                         text-color: Theme.muted;
                         font-size: 11.5px;
                         font-weight: 600;
@@ -138,15 +139,23 @@ export component UnlockPopup inherits VfCard {
                         icon-color: Theme.accent;
                         y: (parent.height - self.height) / 2;
                     }
-                    Text {
+                    VerticalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        text: "Hint: " + root.password-hint;
-                        color: Theme.text;
-                        font-size: 12px;
-                        font-weight: 500;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "Password Hint";
+                            color: Theme.badge-info-fg;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.password-hint;
+                            color: Theme.text;
+                            font-size: 12px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                        }
                     }
                     VfIconButton {
                         size: 22px;
@@ -163,6 +172,7 @@ export component UnlockPopup inherits VfCard {
         }
 
         if root.unlock-action-label == "Unlock Now" && !root.unlock-with-recovery: VfAutoLockRow {
+            allow-keep-per-item: root.allow-keep-auto-lock;
             selected-index <=> root.item-auto-lock-index;
             custom-secs <=> root.item-auto-lock-custom;
         }

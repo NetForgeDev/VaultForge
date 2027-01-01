@@ -354,6 +354,9 @@ pub fn is_drive_root(path: &Path) -> bool {
 pub fn is_os_drive(path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
+        if path.parent().is_some() {
+            return false;
+        }
         let norm = |p: &Path| -> Option<String> {
             let s = p.to_string_lossy();
             let trimmed = s.trim_start_matches(r"\\?\");

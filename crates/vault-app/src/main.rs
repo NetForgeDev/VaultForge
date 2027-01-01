@@ -15,6 +15,7 @@ mod ui_helpers;
 mod updater;
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -85,30 +86,14 @@ fn main() {
         LaunchAction::CheckLocked => {
             std::process::exit(if ctrl.has_any_locked_items() { 2 } else { 0 });
         }
-        LaunchAction::Unlock { path } => {
-            ctrl.set_unlock_targets(vec![path]);
-            "unlock"
-        }
-        LaunchAction::Context { paths } => {
-            let ep = endpoint_name(EndpointKind::Collector);
-            match collect_multi_select(&ep, paths, Duration::from_millis(180)) {
-                Ok(CollectOutcome::ForwardedToExisting) => return,
-                Ok(CollectOutcome::Collected(collected)) => {
-                    let (locked, unlocked) = AppController::partition_targets(collected);
-                    if unlocked.is_empty() && !locked.is_empty() {
-                        ctrl.set_unlock_targets(locked);
-                        "unlock"
-                    } else if !unlocked.is_empty() {
-                        ctrl.pending_lock_paths = unlocked;
-                        ctrl.set_unlock_targets(locked);
-                        "lock"
-                    } else {
-                        return;
-                    }
-                }
-                Err(_) => return,
-            }
-        }
+        LaunchAction::Unlock { path } => match route_shell_paths(&mut ctrl, vec![path]) {
+            Some(view) => view,
+            None => return,
+        },
+        LaunchAction::Context { paths } => match route_shell_paths(&mut ctrl, paths) {
+            Some(view) => view,
+            None => return,
+        },
         LaunchAction::Dashboard => "dashboard",
     };
 
@@ -122,6 +107,26 @@ fn main() {
 
     if launch_main_window(Rc::clone(&state), initial_view) && run_master_gate(Rc::clone(&state)) {
         let _ = launch_main_window(state, "dashboard");
+    }
+}
+
+fn route_shell_paths(ctrl: &mut AppController, paths: Vec<PathBuf>) -> Option<&'static str> {
+    let ep = endpoint_name(EndpointKind::Collector);
+    match collect_multi_select(&ep, paths, Duration::from_millis(180)) {
+        Ok(CollectOutcome::ForwardedToExisting) | Err(_) => None,
+        Ok(CollectOutcome::Collected(collected)) => {
+            let (locked, unlocked) = AppController::partition_targets(collected);
+            let _skipped_os = ctrl.set_lock_targets_smart(unlocked);
+            if ctrl.pending_lock_paths.is_empty() && !locked.is_empty() {
+                ctrl.set_unlock_targets(locked);
+                Some("unlock")
+            } else if !ctrl.pending_lock_paths.is_empty() {
+                ctrl.set_unlock_targets(locked);
+                Some("lock")
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -163,15 +168,21 @@ fn launch_main_window(state: Rc<RefCell<AppController>>, initial_view: &str) -> 
         }
     });
 
-    let check_on_startup = ctx
-        .state
-        .borrow()
-        .store
-        .as_ref()
-        .map(|s| s.settings().check_updates_on_startup)
-        .unwrap_or(ctx.state.borrow().presets.settings.check_updates_on_startup);
+    let (check_on_startup, include_prereleases) = {
+        let ctrl = ctx.state.borrow();
+        let s = ctrl
+            .store
+            .as_ref()
+            .map(|s| s.settings())
+            .unwrap_or(&ctrl.presets.settings);
+        (s.check_updates_on_startup, s.include_prereleases)
+    };
     if check_on_startup {
-        spawn_startup_update_check(window.as_weak(), Arc::clone(&ctx.pending_update));
+        spawn_startup_update_check(
+            window.as_weak(),
+            Arc::clone(&ctx.pending_update),
+            include_prereleases,
+        );
     }
 
     // Poll disk changes every 2s while Dashboard is open so external lock/unlock/auto-relock appear live.
@@ -307,14 +318,16 @@ fn position_centered_estimate(handle: &slint::Window, screen: Option<(u32, u32)>
 fn spawn_startup_update_check(
     weak: slint::Weak<MainWindow>,
     pending_update: Arc<Mutex<Option<updater::ReleaseInfo>>>,
+    include_prereleases: bool,
 ) {
     std::thread::spawn(move || {
         if let Ok(updater::UpdateCheck::Available(info)) =
-            updater::check_latest_release(env!("CARGO_PKG_VERSION"))
+            updater::check_latest_release(env!("CARGO_PKG_VERSION"), include_prereleases)
         {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     w.set_available_update(info.version.as_str().into());
+                    w.set_available_update_is_pre(info.is_prerelease);
                     if let Ok(mut slot) = pending_update.lock() {
                         *slot = Some(info);
                     }

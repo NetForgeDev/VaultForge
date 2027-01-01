@@ -51,13 +51,18 @@ pub fn execute_unlock_batch(job: UnlockBatchJob) -> Result<UnlockBatchOutcome, S
     let mut auth_failed = Vec::new();
     let mut other_errors = Vec::new();
 
+    let (batch_auto_lock, preserve_item_auto_lock) = match job.auto_lock_secs {
+        Some(explicit) => (explicit, false),
+        None => (None, true),
+    };
     for (vault_path, delete_protected) in job.items {
         let single = UnlockJob {
             vault_path: vault_path.clone(),
             secret: job.secret.clone(),
             use_recovery: job.use_recovery,
             progress: std::sync::Arc::clone(&job.progress),
-            auto_lock_secs: job.auto_lock_secs,
+            auto_lock_secs: batch_auto_lock,
+            preserve_item_auto_lock,
             delete_protected,
         };
         match run_unlock_job(single) {
@@ -271,6 +276,7 @@ fn run_unlock_job(job: UnlockJob) -> Result<UnlockJobOutcome, UnlockErr> {
         vault_path: job.vault_path,
         restored_path: unlocked.restored_path,
         auto_lock_secs: job.auto_lock_secs,
+        preserve_item_auto_lock: job.preserve_item_auto_lock,
         relock_password,
         display_name: unlocked.metadata.original_name,
         item_kind: unlocked.metadata.item_kind,

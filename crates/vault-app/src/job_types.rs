@@ -64,6 +64,7 @@ pub struct UnlockJob {
     pub use_recovery: bool,
     pub progress: Arc<ProgressTracker>,
     pub auto_lock_secs: Option<u64>,
+    pub preserve_item_auto_lock: bool,
     pub delete_protected: bool,
 }
 
@@ -72,7 +73,9 @@ pub struct UnlockBatchJob {
     pub secret: Zeroizing<String>,
     pub use_recovery: bool,
     pub progress: Arc<ProgressTracker>,
-    pub auto_lock_secs: Option<u64>,
+    /// `None` preserves each unlocked item's own saved `auto_lock_secs`;
+    /// `Some(override_val)` applies that choice to all items unlocked in this batch.
+    pub auto_lock_secs: Option<Option<u64>>,
 }
 
 pub struct UnlockBatchOutcome {
@@ -86,6 +89,7 @@ pub struct UnlockJobOutcome {
     pub vault_path: PathBuf,
     pub restored_path: PathBuf,
     pub auto_lock_secs: Option<u64>,
+    pub preserve_item_auto_lock: bool,
     pub relock_password: Option<Zeroizing<String>>,
     pub display_name: String,
     pub item_kind: ItemKind,
@@ -132,6 +136,7 @@ pub struct SettingsUpdate<'a> {
     pub lock_on_close: bool,
     pub theme_index: u8,
     pub default_reuse_recovery_key: bool,
+    pub include_prereleases: bool,
 }
 
 pub struct LastLockDefaults {

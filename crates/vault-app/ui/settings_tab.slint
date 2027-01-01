@@ -19,6 +19,7 @@ export component SettingsTab inherits VfCard {
     in-out property <int> theme-index: 0;
     in-out property <bool> default-reuse-recovery: true;
     in-out property <bool> check-updates-startup: true;
+    in-out property <bool> include-prereleases: false;
     in-out property <bool> auto-close-after-action: false;
     in property <bool> has-master-password: false;
     in property <bool> is-portable: false;
@@ -188,6 +189,12 @@ export component SettingsTab inherits VfCard {
             VfSwitch {
                 text: "Check for updates quietly on startup";
                 checked <=> root.check-updates-startup;
+                toggled => { root.save-settings(); }
+            }
+            VfSwitch {
+                text: "Include pre-release updates (beta / RC)";
+                subtitle: "Automatically enabled while running a pre-release build";
+                checked <=> root.include-prereleases;
                 toggled => { root.save-settings(); }
             }
             VfSwitch {

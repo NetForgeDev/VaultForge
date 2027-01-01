@@ -1053,6 +1053,7 @@ export component VfAccordionHeader inherits Rectangle {
 }
 
 export component VfAutoLockRow inherits HorizontalLayout {
+    in property <bool> allow-keep-per-item: false;
     in-out property <int> selected-index: 0;
     in-out property <string> custom-secs: "120";
 
@@ -1066,17 +1067,27 @@ export component VfAutoLockRow inherits HorizontalLayout {
     ComboBox {
         height: 34px;
         horizontal-stretch: 1;
-        model: [
-            "Use default / profile",
-            "Never (off)",
-            "1 minute (60s)",
-            "5 minutes (300s)",
-            "15 minutes (900s)",
-            "Custom (seconds)",
-        ];
+        model: root.allow-keep-per-item
+            ? [
+                "Keep each item's setting",
+                "Use default / profile",
+                "Never (off)",
+                "1 minute (60s)",
+                "5 minutes (300s)",
+                "15 minutes (900s)",
+                "Custom (seconds)",
+            ]
+            : [
+                "Use default / profile",
+                "Never (off)",
+                "1 minute (60s)",
+                "5 minutes (300s)",
+                "15 minutes (900s)",
+                "Custom (seconds)",
+            ];
         current-index <=> root.selected-index;
     }
-    if root.selected-index == 5: VfLineEdit {
+    if root.selected-index == (root.allow-keep-per-item ? 6 : 5): VfLineEdit {
         width: 80px;
         placeholder-text: "Secs";
         text <=> root.custom-secs;

@@ -155,7 +155,12 @@ pub fn presets_dir_from_db(db_path: &Path) -> PathBuf {
 }
 
 pub(crate) fn hash_path(path: &Path) -> String {
-    let norm = path.to_string_lossy().to_ascii_lowercase();
+    let raw = path.to_string_lossy();
+    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut norm = trimmed.to_ascii_lowercase();
+    while norm.len() > 3 && norm.ends_with(['\\', '/']) {
+        norm.pop();
+    }
     vault_core::crypto::hex_encode(&Sha256::digest(norm.as_bytes()))
 }
 

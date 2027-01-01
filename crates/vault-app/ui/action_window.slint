@@ -53,6 +53,12 @@ export component ActionWindow inherits Window {
     in-out property <bool> multi-select: false;
     in-out property <bool> has-drive-root: false;
     in-out property <int> mixed-unlock-count: 0;
+    in-out property <string> lock-group-label: "";
+    in-out property <int> remaining-lock-groups: 0;
+    in-out property <bool> can-merge-lock-groups: false;
+    in-out property <int> merge-lock-count: 0;
+    in-out property <bool> waiting-next-lock: false;
+    in-out property <bool> lock-stage-done: false;
     in-out property <bool> multi-keys-generated: false;
     in-out property <bool> non-ntfs-warning: false;
     in-out property <int> hide-mode-index: 0;
@@ -65,6 +71,7 @@ export component ActionWindow inherits Window {
     in-out property <bool> hint-revealed: false;
     in-out property <string> unlock-action-label: "Unlock Now";
     in-out property <int> remaining-unlock-count: 0;
+    in-out property <bool> unlock-allow-keep-auto-lock: false;
     in-out property <int> item-auto-lock-index: 0;
     in-out property <string> item-auto-lock-custom: "120";
     in-out property <bool> auto-close-after-action: false;
@@ -76,6 +83,9 @@ export component ActionWindow inherits Window {
     callback save-and-pause();
     callback cancel-operation();
     callback switch-to-unlock();
+    callback skip-lock-group();
+    callback next-lock-group();
+    callback combine-lock-groups();
     callback copied-recovery-key();
     callback dismiss-status();
     callback layout-changed();
@@ -148,6 +158,12 @@ export component ActionWindow inherits Window {
             multi-select: root.multi-select;
             has-drive-root: root.has-drive-root;
             mixed-unlock-count: root.mixed-unlock-count;
+            lock-group-label: root.lock-group-label;
+            remaining-lock-groups: root.remaining-lock-groups;
+            can-merge-lock-groups: root.can-merge-lock-groups;
+            merge-lock-count: root.merge-lock-count;
+            waiting-next-lock: root.waiting-next-lock;
+            lock-stage-done: root.lock-stage-done;
             multi-keys-generated: root.multi-keys-generated;
             non-ntfs-warning: root.non-ntfs-warning;
             hide-mode-index <=> root.hide-mode-index;
@@ -167,6 +183,9 @@ export component ActionWindow inherits Window {
             save-and-pause => { root.save-and-pause(); }
             cancel-operation => { root.cancel-operation(); }
             switch-to-unlock => { root.switch-to-unlock(); }
+            skip-lock-group => { root.skip-lock-group(); }
+            next-lock-group => { root.next-lock-group(); }
+            combine-lock-groups => { root.combine-lock-groups(); }
             copied-recovery-key => { root.copied-recovery-key(); }
             layout-changed => { root.layout-changed(); }
             password-edited(val) => { root.password-edited(val); }
@@ -181,6 +200,7 @@ export component ActionWindow inherits Window {
             hint-revealed <=> root.hint-revealed;
             unlock-action-label: root.unlock-action-label;
             remaining-unlock-count: root.remaining-unlock-count;
+            allow-keep-auto-lock: root.unlock-allow-keep-auto-lock;
             item-auto-lock-index <=> root.item-auto-lock-index;
             item-auto-lock-custom <=> root.item-auto-lock-custom;
             is-busy: root.is-busy;

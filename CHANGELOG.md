@@ -4,6 +4,23 @@ All notable changes to VaultForge are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.7-rc.1] - 2027-01-01
+
+### Added
+- **Smart Grouped Lock (`controller/jobs_prep.rs`, `lock_popup.slint`, `popup_common.rs`):**
+  - Multi-selected lock targets are automatically grouped in first-appearance order by identical saved settings (`LockPresetSignature`), separating drives from files/folders, rejecting OS drives upfront (`is_os_drive` fixed on Windows to require drive roots), and clamping drive defaults from `Full AES` to `Quick Vault`.
+  - Added `Group X of Y` progress badge, **`Skip`**, **`Combine All (N)`** (merges non-drive item groups cleanly), and **`Next Group (K left)`** when a newly generated Recovery Key must stay visible before continuing.
+  - Preserves pre-existing mixed `unlock_targets` separately from newly locked items (`had_mixed_unlocks`) and transitions cleanly to Unlock when mixed batches complete.
+- **Smart Batch Unlock (`controller/jobs_prep.rs`, `unlock_popup.slint`, `components.slint`, `ui_helpers.rs`):**
+  - Added `UnlockAutoLockConsensus` so multi-container unlocks keep each item's own saved `auto_lock_secs` (`"Keep each item's setting"`) when items differ (including across Master-Password-encrypted sync), while pre-loading shared timers when all items agree.
+  - Aggregated distinct non-empty password hints across all remaining containers in `pending_unlock_paths` (`peek_unlock_hint`) and ensured `other_errors` are displayed alongside `auth_failed`.
+- **Pre-release update channel (`updater.rs`, `settings_tab.slint`, `release.yml`):** Added an optional **"Include pre-release updates (beta / RC)"** toggle (always enabled automatically while running a pre-release build), SemVer-ordered pre-release detection (`Pre v...` sidebar badge), and automatic GitHub `prerelease: true` marking when pushing `-rc` / `-beta` / `-alpha` tags.
+
+### Fixed
+- **Mixed Windows right-click selection (`windows/mod.rs`, `main.rs`):** Unified context menus onto `[Lock/Unlock] VaultForge` (`--context "%1"` + `MultiSelectModel = "Player"`, keeping double-click on `.vfg` at `--unlock "%1"`) and routed `LaunchAction::Unlock` through `collect_multi_select` + `partition_targets` so mixed locked/unlocked selections work reliably even before re-registering shell entries.
+- **Path-hash normalization (`presets.rs`):** Stripped `\\?\` prefixes and trailing directory separators in `hash_path` so Windows Explorer and Dashboard paths always match.
+- **Partial group failures & non-recovery `ActionWindow` transitions (`lock_popup.slint`, `popup_common.rs`, `action_popup.rs`):** Kept `Lock Now` and `Skip` accessible whenever any item in a group still remains (`lock-stage-done`), and switched `ActionWindow` cleanly to Unlock when `auto-close` is off.
+
 ## [1.9.6] - 2026-12-31
 
 ### Fixed

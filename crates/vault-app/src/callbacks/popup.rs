@@ -29,8 +29,29 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
             resize_and_center(win, ctrl, "unlock");
         }),
         on_skipped_item: Rc::new(refresh_ui),
-        on_lock_done: Rc::new(|win, st_done, _timer, ui_res| {
-            if !ui_res.show_recovery && win.get_auto_close_after_action() {
+        on_lock_group_changed: Rc::new(|win, ctrl| {
+            refresh_ui(win, ctrl);
+            resize_and_center(win, ctrl, "lock");
+        }),
+        on_lock_done: Rc::new(|win, st_done, timer_done, ui_res| {
+            let finished_all = st_done.borrow().pending_lock_paths.is_empty();
+            if !finished_all || ui_res.has_failures {
+                return;
+            }
+            let mixed = st_done.borrow().had_mixed_unlocks;
+            if !ui_res.is_paused && !ui_res.show_recovery && mixed {
+                if crate::popup_common::switch_to_unlock_state(win, st_done, timer_done) {
+                    refresh_ui(win, &st_done.borrow());
+                    resize_and_center(win, &st_done.borrow(), "unlock");
+                    set_status(
+                        win,
+                        timer_done,
+                        "Locked items. Unlock remaining locked item(s) below.",
+                        StatusKind::Info,
+                    );
+                    win.invoke_focus_password();
+                }
+            } else if !ui_res.show_recovery && win.get_auto_close_after_action() {
                 let _ = win.hide();
             } else if !ui_res.is_paused
                 && !ui_res.show_recovery
@@ -81,8 +102,13 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                 if !win.get_password_hint().is_empty() {
                     win.set_hint_revealed(true);
                 }
+                let extra = if batch.other_errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Errors: {}", batch.other_errors.join(" | "))
+                };
                 let msg = format!(
-                    "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s)."
+                    "Unlocked {ok_count} item(s). Wrong password for {rem} remaining item(s).{extra}"
                 );
                 set_status(
                     win,
@@ -109,9 +135,10 @@ pub(super) fn wire_popup_callbacks(window: &MainWindow, ctx: &UiContext) {
                 } else if ok_count == 1
                     && let Some(restored) = last_restored
                 {
-                    st_done.borrow_mut().pending_lock_paths = vec![restored];
+                    let _ = st_done.borrow_mut().set_lock_targets_smart(vec![restored]);
                     st_done.borrow_mut().set_unlock_targets(Vec::new());
                     win.set_recovery_key_output("".into());
+                    win.set_waiting_next_lock(false);
                     win.set_view_mode("lock".into());
                     resize_and_center(win, &st_done.borrow(), "lock");
                 }

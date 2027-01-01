@@ -95,6 +95,8 @@ pub enum PendingSyncEvent {
         item_kind: ItemKind,
         lock_mode: LockMode,
         auto_lock_secs: Option<u64>,
+        #[serde(default)]
+        preserve_auto_lock: bool,
     },
 }
 

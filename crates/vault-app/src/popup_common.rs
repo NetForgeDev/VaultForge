@@ -18,6 +18,7 @@ use crate::ui_helpers::{
     StatusKind, auto_lock_choice_to_ui, bump_status_gen, compute_target_summary,
     format_profile_names, format_progress, hide_mode_from_index, hide_mode_to_index, is_status_gen,
     lock_mode_from_index, lock_mode_to_index, parse_auto_lock_choice,
+    parse_unlock_auto_lock_choice, unlock_auto_lock_choice_to_ui,
 };
 
 pub(crate) struct PopupEnv {
@@ -38,6 +39,12 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn set_remaining_unlock_count(&self, v: i32);
     fn set_multi_select(&self, v: bool);
     fn set_mixed_unlock_count(&self, v: i32);
+    fn set_lock_group_label(&self, v: SharedString);
+    fn set_remaining_lock_groups(&self, v: i32);
+    fn set_can_merge_lock_groups(&self, v: bool);
+    fn set_merge_lock_count(&self, v: i32);
+    fn set_waiting_next_lock(&self, v: bool);
+    fn set_lock_stage_done(&self, v: bool);
     fn set_target_summary(&self, v: SharedString);
     fn set_profile_names(&self, v: ModelRc<SharedString>);
     fn set_auto_close_after_action(&self, v: bool);
@@ -68,6 +75,8 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn set_delete_protected(&self, v: bool);
     fn get_item_auto_lock_index(&self) -> i32;
     fn set_item_auto_lock_index(&self, v: i32);
+    fn get_unlock_allow_keep_auto_lock(&self) -> bool;
+    fn set_unlock_allow_keep_auto_lock(&self, v: bool);
     fn get_item_auto_lock_custom(&self) -> SharedString;
     fn set_item_auto_lock_custom(&self, v: SharedString);
     fn set_multi_keys_generated(&self, v: bool);
@@ -92,6 +101,9 @@ pub(crate) trait PopupSurface: ComponentHandle + 'static {
     fn on_profile_changed(&self, f: impl Fn(i32) + 'static);
     fn on_switch_to_unlock(&self, f: impl Fn() + 'static);
     fn on_skip_unlock_item(&self, f: impl Fn() + 'static);
+    fn on_skip_lock_group(&self, f: impl Fn() + 'static);
+    fn on_next_lock_group(&self, f: impl Fn() + 'static);
+    fn on_combine_lock_groups(&self, f: impl Fn() + 'static);
     fn on_submit_lock(&self, f: impl Fn() + 'static);
     fn on_submit_unlock(&self, f: impl Fn() + 'static);
 }
@@ -128,6 +140,24 @@ macro_rules! impl_popup_surface {
             }
             fn set_mixed_unlock_count(&self, v: i32) {
                 self.set_mixed_unlock_count(v);
+            }
+            fn set_lock_group_label(&self, v: SharedString) {
+                self.set_lock_group_label(v);
+            }
+            fn set_remaining_lock_groups(&self, v: i32) {
+                self.set_remaining_lock_groups(v);
+            }
+            fn set_can_merge_lock_groups(&self, v: bool) {
+                self.set_can_merge_lock_groups(v);
+            }
+            fn set_merge_lock_count(&self, v: i32) {
+                self.set_merge_lock_count(v);
+            }
+            fn set_waiting_next_lock(&self, v: bool) {
+                self.set_waiting_next_lock(v);
+            }
+            fn set_lock_stage_done(&self, v: bool) {
+                self.set_lock_stage_done(v);
             }
             fn set_target_summary(&self, v: SharedString) {
                 self.set_target_summary(v);
@@ -222,6 +252,12 @@ macro_rules! impl_popup_surface {
             fn get_item_auto_lock_custom(&self) -> SharedString {
                 self.get_item_auto_lock_custom()
             }
+            fn get_unlock_allow_keep_auto_lock(&self) -> bool {
+                self.get_unlock_allow_keep_auto_lock()
+            }
+            fn set_unlock_allow_keep_auto_lock(&self, v: bool) {
+                self.set_unlock_allow_keep_auto_lock(v);
+            }
             fn set_item_auto_lock_custom(&self, v: SharedString) {
                 self.set_item_auto_lock_custom(v);
             }
@@ -290,6 +326,15 @@ macro_rules! impl_popup_surface {
             }
             fn on_skip_unlock_item(&self, f: impl Fn() + 'static) {
                 self.on_skip_unlock_item(f);
+            }
+            fn on_skip_lock_group(&self, f: impl Fn() + 'static) {
+                self.on_skip_lock_group(f);
+            }
+            fn on_next_lock_group(&self, f: impl Fn() + 'static) {
+                self.on_next_lock_group(f);
+            }
+            fn on_combine_lock_groups(&self, f: impl Fn() + 'static) {
+                self.on_combine_lock_groups(f);
             }
             fn on_submit_lock(&self, f: impl Fn() + 'static) {
                 self.on_submit_lock(f);
@@ -385,6 +430,16 @@ pub(crate) fn read_auto_lock<W: PopupSurface>(win: &W) -> Result<Option<u64>, St
     )
 }
 
+pub(crate) fn read_unlock_auto_lock<W: PopupSurface>(
+    win: &W,
+) -> Result<Option<Option<u64>>, String> {
+    parse_unlock_auto_lock_choice(
+        win.get_item_auto_lock_index(),
+        win.get_item_auto_lock_custom().as_str(),
+        win.get_unlock_allow_keep_auto_lock(),
+    )
+}
+
 pub(crate) fn prepare_lock_job_from_ui<W: PopupSurface>(
     win: &W,
     ctrl: &AppController,
@@ -411,6 +466,7 @@ pub(crate) fn prepare_lock_job_from_ui<W: PopupSurface>(
 pub(crate) struct LockUiOutcome {
     pub is_paused: bool,
     pub show_recovery: bool,
+    pub has_failures: bool,
 }
 
 pub(crate) fn apply_lock_outcome<W: PopupSurface>(
@@ -422,12 +478,9 @@ pub(crate) fn apply_lock_outcome<W: PopupSurface>(
     win.set_password_input("".into());
     win.set_password_strength(0);
     let multi_keys = done.new_records.len() > 1 && done.recovery_key.is_some();
-    if let Some(key) = &done.recovery_key {
-        win.set_recovery_key_output(key.as_str().into());
-        win.set_multi_keys_generated(multi_keys);
-    }
     let msg = done.message.clone();
-    let kind = if !done.failed_notes.is_empty() {
+    let has_failures = !done.failed_notes.is_empty();
+    let kind = if has_failures {
         if done.new_records.is_empty() {
             StatusKind::Error
         } else {
@@ -440,15 +493,51 @@ pub(crate) fn apply_lock_outcome<W: PopupSurface>(
     };
     let is_paused = done.is_paused;
     let show_recovery = done.recovery_key.is_some() && done.recovery_key_changed;
-    let first_vault = done.first_vault_path.clone();
-    ctrl.commit_lock_outcome(done);
-    if let Some(vp) = first_vault {
-        ctrl.set_unlock_targets(vec![vp]);
+    let more_groups = ctrl.remaining_lock_groups() > 0;
+    let should_display_key =
+        done.recovery_key.is_some() && (show_recovery || !more_groups || has_failures || is_paused);
+    if should_display_key && let Some(key) = &done.recovery_key {
+        win.set_recovery_key_output(key.as_str().into());
+        win.set_multi_keys_generated(multi_keys);
     }
+
+    ctrl.commit_lock_outcome(done);
+
+    if is_paused {
+        ctrl.clear_lock_queue();
+        win.set_waiting_next_lock(false);
+        win.set_lock_stage_done(false);
+    } else if has_failures {
+        win.set_waiting_next_lock(false);
+        win.set_lock_stage_done(false);
+    } else if more_groups {
+        if show_recovery {
+            win.set_waiting_next_lock(true);
+            win.set_lock_stage_done(true);
+        } else {
+            win.set_recovery_key_output("".into());
+            win.set_multi_keys_generated(false);
+            win.set_waiting_next_lock(false);
+            win.set_lock_stage_done(false);
+            let _ = ctrl.advance_lock_group();
+        }
+    } else {
+        win.set_waiting_next_lock(false);
+        win.set_lock_stage_done(should_display_key);
+        // Preserve pre-existing mixed unlock targets; only fall back to the newly locked
+        // container for `Switch to Unlock` when no pre-existing locked items were queued.
+        if ctrl.unlock_targets().is_empty()
+            && let Some(vp) = ctrl.last_locked_vault_path.clone()
+        {
+            ctrl.set_unlock_targets(vec![vp]);
+        }
+    }
+
     set_banner(win, timer, &msg, kind);
     LockUiOutcome {
         is_paused,
         show_recovery,
+        has_failures,
     }
 }
 
@@ -461,6 +550,16 @@ pub(crate) fn sync_popup_common<W: PopupSurface>(
     win.set_has_drive_root(ctrl.has_drive_in_pending_lock());
     win.set_non_ntfs_warning(ctrl.is_pending_lock_non_ntfs());
     win.set_remaining_unlock_count(unlock_targets.len() as i32);
+    let (group_idx, group_total) = ctrl.lock_group_progress();
+    let group_label = if group_total > 1 {
+        format!("Group {group_idx} of {group_total}")
+    } else {
+        String::new()
+    };
+    win.set_lock_group_label(group_label.into());
+    win.set_remaining_lock_groups(ctrl.remaining_lock_groups() as i32);
+    win.set_can_merge_lock_groups(ctrl.can_merge_lock_groups());
+    win.set_merge_lock_count(ctrl.mergeable_item_count() as i32);
     if let Some((multi, mixed, summary)) = compute_target_summary(ctrl) {
         if !ctrl.pending_lock_paths.is_empty() {
             win.set_multi_select(multi);
@@ -529,7 +628,13 @@ pub(crate) fn sync_popup_item_overrides<W: PopupSurface>(win: &W, ctrl: &AppCont
             apply_auto_lock(win, None);
         }
     } else if !ctrl.unlock_targets().is_empty() {
-        apply_auto_lock(win, ctrl.preferred_unlock_auto_lock());
+        let (allow_keep, idx, custom) =
+            unlock_auto_lock_choice_to_ui(ctrl.unlock_auto_lock_consensus());
+        win.set_unlock_allow_keep_auto_lock(allow_keep);
+        win.set_item_auto_lock_index(idx);
+        if let Some(c) = custom {
+            win.set_item_auto_lock_custom(c.into());
+        }
     }
 }
 
@@ -584,15 +689,27 @@ pub(crate) fn switch_to_unlock_state<W: PopupSurface>(
     }
     {
         let mut ctrl = state.borrow_mut();
+        ctrl.clear_lock_queue();
         ctrl.set_unlock_targets(targets);
-        ctrl.pending_lock_paths.clear();
         ctrl.unlock_action_mode = UnlockActionMode::Unlock;
         ctrl.pending_paused_record_id = None;
     }
-    let hint = state.borrow().peek_unlock_hint().unwrap_or_default();
+    let (hint, allow_keep, auto_idx, auto_custom) = {
+        let ctrl = state.borrow();
+        let h = ctrl.peek_unlock_hint().unwrap_or_default();
+        let (ak, idx, c) = unlock_auto_lock_choice_to_ui(ctrl.unlock_auto_lock_consensus());
+        (h, ak, idx, c)
+    };
     win.set_unlock_action_label("Unlock Now".into());
+    win.set_unlock_allow_keep_auto_lock(allow_keep);
+    win.set_item_auto_lock_index(auto_idx);
+    if let Some(c) = auto_custom {
+        win.set_item_auto_lock_custom(c.into());
+    }
     win.set_recovery_key_output("".into());
     win.set_multi_keys_generated(false);
+    win.set_waiting_next_lock(false);
+    win.set_lock_stage_done(false);
     win.set_password_input("".into());
     win.set_hint_input("".into());
     win.set_hint_open(false);
@@ -626,6 +743,7 @@ type RollbackHook<W> = Rc<dyn Fn(&W, &StateRef, &Timer, String, String)>;
 pub(crate) struct PopupHooks<W: PopupSurface> {
     pub on_switched_to_unlock: SurfaceHook<W>,
     pub on_skipped_item: SurfaceHook<W>,
+    pub on_lock_group_changed: SurfaceHook<W>,
     pub on_lock_done: JobHook<W, LockUiOutcome>,
     pub on_resume_done: JobHook<W, LockJobOutcome>,
     pub on_rollback_done: RollbackHook<W>,
@@ -738,6 +856,70 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
             && skip_unlock_item_state(&w, &st_skip, &t_skip)
         {
             h_skip(&w, &st_skip.borrow());
+        }
+    });
+
+    let w_slock = weak.clone();
+    let st_slock = Rc::clone(&env.state);
+    let t_slock = Rc::clone(&env.status_timer);
+    let h_slock = Rc::clone(&hooks.on_lock_group_changed);
+    win.on_skip_lock_group(move || {
+        if let Some(w) = w_slock.upgrade() {
+            let advanced = st_slock.borrow_mut().skip_current_lock_group();
+            if advanced {
+                w.set_password_input("".into());
+                w.set_password_strength(0);
+                w.set_recovery_key_output("".into());
+                w.set_multi_keys_generated(false);
+                w.set_waiting_next_lock(false);
+                w.set_lock_stage_done(false);
+                h_slock(&w, &st_slock.borrow());
+                set_banner(&w, &t_slock, "Skipped group.", StatusKind::Info);
+                w.invoke_focus_password();
+            } else {
+                let _ = w.hide();
+            }
+        }
+    });
+
+    let w_next = weak.clone();
+    let st_next = Rc::clone(&env.state);
+    let t_next = Rc::clone(&env.status_timer);
+    let h_next = Rc::clone(&hooks.on_lock_group_changed);
+    win.on_next_lock_group(move || {
+        if let Some(w) = w_next.upgrade() {
+            let advanced = st_next.borrow_mut().advance_lock_group();
+            if advanced {
+                w.set_password_input("".into());
+                w.set_password_strength(0);
+                w.set_recovery_key_output("".into());
+                w.set_multi_keys_generated(false);
+                w.set_waiting_next_lock(false);
+                w.set_lock_stage_done(false);
+                h_next(&w, &st_next.borrow());
+                set_banner(&w, &t_next, "", StatusKind::Info);
+                w.invoke_focus_password();
+            } else {
+                let _ = w.hide();
+            }
+        }
+    });
+
+    let w_merge = weak.clone();
+    let st_merge = Rc::clone(&env.state);
+    let t_merge = Rc::clone(&env.status_timer);
+    let h_merge = Rc::clone(&hooks.on_lock_group_changed);
+    win.on_combine_lock_groups(move || {
+        if let Some(w) = w_merge.upgrade()
+            && st_merge.borrow_mut().merge_item_lock_groups()
+        {
+            h_merge(&w, &st_merge.borrow());
+            set_banner(
+                &w,
+                &t_merge,
+                "Combined all remaining item groups.",
+                StatusKind::Info,
+            );
         }
     });
 
@@ -883,7 +1065,7 @@ pub(crate) fn wire_popup_surface<W: PopupSurface>(win: &W, env: &PopupEnv, hooks
                 );
             }
             UnlockActionMode::Unlock => {
-                let auto_lock_secs = match read_auto_lock(&w) {
+                let auto_lock_secs = match read_unlock_auto_lock(&w) {
                     Ok(v) => v,
                     Err(e) => {
                         set_banner(&w, &t_un, &e, StatusKind::Error);

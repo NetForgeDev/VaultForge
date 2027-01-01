@@ -21,7 +21,15 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
 
     let weak = window.as_weak();
     let pending_cb = Arc::clone(&ctx.pending_update);
+    let st_upd = Rc::clone(&ctx.state);
     window.on_check_updates(move || {
+        let include_pre = {
+            let ctrl = st_upd.borrow();
+            ctrl.store
+                .as_ref()
+                .map(|s| s.settings().include_prereleases)
+                .unwrap_or(ctrl.presets.settings.include_prereleases)
+        };
         if let Some(w) = weak.upgrade() {
             show_toast(
                 &w,
@@ -33,7 +41,7 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
         let weak_cb = weak.clone();
         let pending_inner = Arc::clone(&pending_cb);
         std::thread::spawn(move || {
-            let result = updater::check_latest_release(env!("CARGO_PKG_VERSION"));
+            let result = updater::check_latest_release(env!("CARGO_PKG_VERSION"), include_pre);
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(w) = weak_cb.upgrade() else {
                     return;
@@ -44,6 +52,7 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
                             *slot = None;
                         }
                         w.set_available_update("".into());
+                        w.set_available_update_is_pre(false);
                         show_toast(
                             &w,
                             &format!("You are up to date (v{ver})."),
@@ -53,14 +62,17 @@ pub(super) fn wire_update_callbacks(window: &MainWindow, ctx: &UiContext) {
                     }
                     Ok(updater::UpdateCheck::Available(info)) => {
                         let ver = info.version.clone();
+                        let is_pre = info.is_prerelease;
                         if let Ok(mut slot) = pending_inner.lock() {
                             *slot = Some(info);
                         }
                         w.set_available_update(ver.as_str().into());
+                        w.set_available_update_is_pre(is_pre);
+                        let label = if is_pre { "Pre-release" } else { "Update" };
                         show_toast(
                             &w,
                             &format!(
-                                "Update v{ver} is available. Click the sidebar badge to download & verify."
+                                "{label} v{ver} is available. Click the sidebar badge to download & verify."
                             ),
                             StatusKind::Info,
                             false,

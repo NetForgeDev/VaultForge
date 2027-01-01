@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/NetForgeDev/VaultForge/releases/latest";
+const RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/NetForgeDev/VaultForge/releases?per_page=15";
 const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 const MAX_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
 const MAX_CHECKSUMS_BYTES: u64 = 1024 * 1024;
@@ -17,6 +19,7 @@ const USER_AGENT: &str = concat!("VaultForge/", env!("CARGO_PKG_VERSION"));
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
+    pub is_prerelease: bool,
     pub html_url: String,
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
@@ -34,6 +37,10 @@ struct GithubRelease {
     tag_name: String,
     html_url: String,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -43,22 +50,53 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-pub fn check_latest_release(current_version: &str) -> Result<UpdateCheck, String> {
-    let agent = http_agent()?;
-    let body = agent
-        .get(LATEST_RELEASE_API)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(|e| format!("Update check failed: {e}"))?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("Failed to read release metadata: {e}"))?;
-
-    let release: GithubRelease =
-        serde_json::from_str(&body).map_err(|e| format!("Invalid release JSON: {e}"))?;
+pub fn check_latest_release(
+    current_version: &str,
+    include_prereleases: bool,
+) -> Result<UpdateCheck, String> {
     let current = parse_version(current_version)?;
-    let latest = parse_version(&release.tag_name)?;
+    // Always follow pre-releases while running a pre-release build so testers receive
+    // newer RC builds and the final stable release automatically.
+    let want_pre = include_prereleases || !current.pre.is_empty();
+    let agent = http_agent()?;
+
+    let (latest, release) = if want_pre {
+        let body = agent
+            .get(RELEASES_LIST_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", USER_AGENT)
+            .call()
+            .map_err(|e| format!("Update check failed: {e}"))?
+            .body_mut()
+            .with_config()
+            .limit(MAX_CHECKSUMS_BYTES)
+            .read_to_string()
+            .map_err(|e| format!("Failed to read release list: {e}"))?;
+        let releases: Vec<GithubRelease> =
+            serde_json::from_str(&body).map_err(|e| format!("Invalid releases JSON: {e}"))?;
+        pick_best_release(releases, true)
+            .ok_or_else(|| "No published releases found.".to_owned())?
+    } else {
+        let body = agent
+            .get(LATEST_RELEASE_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", USER_AGENT)
+            .call()
+            .map_err(|e| format!("Update check failed: {e}"))?
+            .body_mut()
+            .with_config()
+            .limit(MAX_CHECKSUMS_BYTES)
+            .read_to_string()
+            .map_err(|e| format!("Failed to read release metadata: {e}"))?;
+        let release: GithubRelease =
+            serde_json::from_str(&body).map_err(|e| format!("Invalid release JSON: {e}"))?;
+        if release.draft || release.prerelease {
+            return Ok(UpdateCheck::UpToDate(current.to_string()));
+        }
+        let ver = parse_version(&release.tag_name)?;
+        (ver, release)
+    };
+
     if latest <= current {
         return Ok(UpdateCheck::UpToDate(current.to_string()));
     }
@@ -86,12 +124,24 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheck, String
         .find(|a| a.name == CHECKSUMS_ASSET_NAME);
 
     Ok(UpdateCheck::Available(ReleaseInfo {
-        version: latest.to_string(),
+        version: version_str,
+        is_prerelease: release.prerelease || !latest.pre.is_empty(),
         html_url: release.html_url,
         asset_name: matched.map(|a| a.name.clone()),
         asset_url: matched.map(|a| a.browser_download_url.clone()),
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
     }))
+}
+
+fn pick_best_release(
+    releases: Vec<GithubRelease>,
+    allow_prereleases: bool,
+) -> Option<(Version, GithubRelease)> {
+    releases
+        .into_iter()
+        .filter(|r| !r.draft && (allow_prereleases || !r.prerelease))
+        .filter_map(|r| parse_version(&r.tag_name).ok().map(|v| (v, r)))
+        .max_by(|(a, _), (b, _)| a.cmp(b))
 }
 
 pub fn download_and_verify(info: &ReleaseInfo, dest_dir: &Path) -> Result<PathBuf, String> {
@@ -242,6 +292,40 @@ mod tests {
         assert!(ensure_https("http://example.com/file.zip").is_err());
         assert!(ensure_https("https://evil.example.com/VaultForge.exe").is_err());
         assert!(ensure_https("https://github.com@evil.example.com/a").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn picks_prerelease_only_when_allowed_and_orders_semver_correctly() -> Result<(), String> {
+        let make = |tag: &str, prerelease: bool, draft: bool| GithubRelease {
+            tag_name: tag.to_owned(),
+            html_url: format!("https://github.com/NetForgeDev/VaultForge/releases/tag/{tag}"),
+            prerelease,
+            draft,
+            assets: Vec::new(),
+        };
+        let list = vec![
+            make("v1.9.6", false, false),
+            make("v1.9.7-rc.1", true, false),
+            make("v1.9.7-rc.2", true, false),
+            make("v2.0.0", false, true),
+        ];
+
+        let (stable_ver, _) =
+            pick_best_release(list, false).ok_or_else(|| "missing stable".to_owned())?;
+        assert_eq!(stable_ver, parse_version("1.9.6")?);
+
+        let list_pre = vec![
+            make("v1.9.6", false, false),
+            make("v1.9.7-rc.1", true, false),
+            make("v1.9.7-rc.2", true, false),
+            make("v2.0.0", false, true),
+        ];
+        let (pre_ver, pre_rel) =
+            pick_best_release(list_pre, true).ok_or_else(|| "missing pre".to_owned())?;
+        assert_eq!(pre_ver, parse_version("1.9.7-rc.2")?);
+        assert!(pre_rel.prerelease);
+        assert!(parse_version("1.9.7")? > pre_ver);
         Ok(())
     }
 }

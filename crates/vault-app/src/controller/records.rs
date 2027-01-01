@@ -151,6 +151,7 @@ impl AppController {
         s.lock_on_close = update.lock_on_close;
         s.theme_index = update.theme_index;
         s.default_reuse_recovery_key = update.default_reuse_recovery_key;
+        s.include_prereleases = update.include_prereleases;
         save_store_locked(&db_path, store).map_err(|e| e.to_string())?;
 
         if prev_auto_lock != update.auto_lock {
@@ -235,6 +236,7 @@ impl AppController {
                 self.selected_record_ids.contains(&r.id)
                     && r.state == ItemState::Unlocked
                     && r.original_path.exists()
+                    && vault_core::resolve_vault_target(&r.original_path).is_none()
             })
             .map(|r| r.original_path.clone())
             .collect()

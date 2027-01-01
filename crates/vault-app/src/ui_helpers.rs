@@ -10,7 +10,7 @@ use slint::{
 use vault_core::{LockMode, ProgressTracker};
 use vault_db::{HideMode, ItemState};
 
-use crate::controller::AppController;
+use crate::controller::{AppController, UnlockAutoLockConsensus};
 use crate::job_types::UnlockActionMode;
 use crate::popup_common::{
     fit_and_center_popup, set_banner, sync_popup_common, sync_popup_item_overrides,
@@ -162,6 +162,7 @@ pub(crate) fn refresh_ui(window: &MainWindow, ctrl: &AppController) {
     );
     window.set_quick_header_mb_text(settings.quick_header_mb.to_string().into());
     window.set_check_updates_startup(settings.check_updates_on_startup);
+    window.set_include_prereleases(settings.include_prereleases);
     window.set_default_delete_protection(settings.default_delete_protection);
     window.set_default_create_recovery(settings.default_create_recovery_key);
     window.set_clear_recent_on_lock(settings.clear_recent_on_lock);
@@ -456,6 +457,32 @@ pub(crate) fn auto_lock_choice_to_ui(secs: Option<u64>) -> (i32, Option<String>)
         Some(300) => (3, None),
         Some(900) => (4, None),
         Some(custom) => (5, Some(custom.to_string())),
+    }
+}
+
+pub(crate) fn parse_unlock_auto_lock_choice(
+    idx: i32,
+    custom: &str,
+    allow_keep: bool,
+) -> Result<Option<Option<u64>>, String> {
+    if allow_keep {
+        if idx <= 0 {
+            return Ok(None);
+        }
+        return parse_auto_lock_choice(idx - 1, custom).map(Some);
+    }
+    parse_auto_lock_choice(idx, custom).map(Some)
+}
+
+pub(crate) fn unlock_auto_lock_choice_to_ui(
+    consensus: UnlockAutoLockConsensus,
+) -> (bool, i32, Option<String>) {
+    match consensus {
+        UnlockAutoLockConsensus::Mixed => (true, 0, None),
+        UnlockAutoLockConsensus::Uniform(secs) => {
+            let (idx, custom) = auto_lock_choice_to_ui(secs);
+            (false, idx, custom)
+        }
     }
 }
 

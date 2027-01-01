@@ -2,7 +2,9 @@ mod jobs_prep;
 mod profiles;
 mod records;
 
-use std::collections::HashSet;
+pub use jobs_prep::UnlockAutoLockConsensus;
+
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -21,7 +23,12 @@ pub struct AppController {
     pub db_path: PathBuf,
     pub store: Option<VaultStore>,
     pub pending_lock_paths: Vec<PathBuf>,
+    pending_lock_queue: VecDeque<Vec<PathBuf>>,
+    lock_group_index: usize,
+    lock_group_total: usize,
     pending_unlock_paths: Vec<PathBuf>,
+    pub had_mixed_unlocks: bool,
+    pub last_locked_vault_path: Option<PathBuf>,
     pub unlock_action_mode: UnlockActionMode,
     pub pending_paused_record_id: Option<String>,
     pub presets: PublicPresets,
@@ -45,7 +52,12 @@ impl AppController {
             db_path: paths.db_path,
             store,
             pending_lock_paths: Vec::new(),
+            pending_lock_queue: VecDeque::new(),
+            lock_group_index: 0,
+            lock_group_total: 0,
             pending_unlock_paths: Vec::new(),
+            had_mixed_unlocks: false,
+            last_locked_vault_path: None,
             unlock_action_mode: UnlockActionMode::Unlock,
             pending_paused_record_id: None,
             presets,
@@ -130,12 +142,18 @@ impl AppController {
                     item_kind,
                     lock_mode,
                     auto_lock_secs,
+                    preserve_auto_lock,
                 } => {
                     let found_id = store
                         .records()
                         .iter()
                         .find(|r| r.vault_path == vault_path || r.original_path == restored_path)
                         .map(|r| r.id.clone());
+                    let effective_auto = if preserve_auto_lock {
+                        None
+                    } else {
+                        auto_lock_secs
+                    };
                     let target_id = found_id.or_else(|| {
                         store
                             .upsert_record(NewRecord {
@@ -145,7 +163,7 @@ impl AppController {
                                 original_path: restored_path,
                                 vault_path,
                                 profile_id: None,
-                                auto_lock_secs,
+                                auto_lock_secs: effective_auto,
                                 hide_mode: HideMode::None,
                                 obfuscate_name: false,
                                 create_recovery: true,
@@ -157,7 +175,9 @@ impl AppController {
                             .ok()
                     });
                     if let Some(id) = target_id {
-                        let _ = store.set_record_auto_lock(&id, auto_lock_secs);
+                        if !preserve_auto_lock {
+                            let _ = store.set_record_auto_lock(&id, auto_lock_secs);
+                        }
                         let _ = store.set_record_state(&id, ItemState::Unlocked);
                     }
                 }
@@ -198,6 +218,28 @@ impl AppController {
             .as_ref()
             .is_some_and(VaultStore::needs_background_agent);
         notify_agent_state(queue_has_items || store_needs);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(db_path: PathBuf) -> Result<Self, String> {
+        let platform = current_platform();
+        let store = Some(VaultStore::open_or_create(&db_path, None).map_err(|e| e.to_string())?);
+        Ok(Self {
+            platform,
+            db_path,
+            store,
+            pending_lock_paths: Vec::new(),
+            pending_lock_queue: VecDeque::new(),
+            lock_group_index: 0,
+            lock_group_total: 0,
+            pending_unlock_paths: Vec::new(),
+            had_mixed_unlocks: false,
+            last_locked_vault_path: None,
+            unlock_action_mode: UnlockActionMode::Unlock,
+            pending_paused_record_id: None,
+            presets: PublicPresets::default(),
+            selected_record_ids: HashSet::new(),
+        })
     }
 
     pub(super) fn active_settings(&self) -> &vault_db::AppSettings {

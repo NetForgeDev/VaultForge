@@ -63,20 +63,16 @@ impl PlatformAdapter for WindowsAdapter {
         let (open_cmd, _) = hkcu.create_subkey(format!(r"{prog_path}\shell\open\command"))?;
         open_cmd.set_value("", &format!("\"{exe}\" --unlock \"%1\""))?;
 
-        // Show [Lock] on normal files and [Unlock] on .vfg containers without duplicate entries.
-        let (vfg_menu, _) = hkcu.create_subkey(format!(r"{prog_path}\shell\VaultForge"))?;
-        vfg_menu.set_value("", &"[Unlock] VaultForge")?;
-        vfg_menu.set_value("Icon", &app_icon)?;
-        let (vfg_cmd, _) = hkcu.create_subkey(format!(r"{prog_path}\shell\VaultForge\command"))?;
-        vfg_cmd.set_value("", &format!("\"{exe}\" --unlock \"%1\""))?;
+        // Remove legacy per-extension subkey and AppliesTo so mixed selections (.vfg + normal files)
+        // share one unified context verb and pass all selected paths together to `--context`.
+        delete_tree_if_exists(&hkcu, &format!(r"{prog_path}\shell\VaultForge"))?;
 
-        let (file_menu, _) = hkcu.create_subkey(FILE_MENU_KEY)?;
-        file_menu.set_value("", &"[Lock] VaultForge")?;
-        file_menu.set_value("Icon", &app_icon)?;
-        file_menu.set_value("AppliesTo", &"NOT System.FileExtension:=.vfg")?;
-        let (file_cmd, _) = hkcu.create_subkey(format!(r"{FILE_MENU_KEY}\command"))?;
-        file_cmd.set_value("", &format!("\"{exe}\" --context \"%1\""))?;
-
+        register_context_menu(&hkcu, FILE_MENU_KEY, &exe, &app_icon)?;
+        if let Ok(file_menu) =
+            hkcu.open_subkey_with_flags(FILE_MENU_KEY, winreg::enums::KEY_SET_VALUE)
+        {
+            let _ = file_menu.delete_value("AppliesTo");
+        }
         register_context_menu(&hkcu, DIR_MENU_KEY, &exe, &app_icon)?;
         register_context_menu(&hkcu, DRIVE_MENU_KEY, &exe, &app_icon)?;
 
@@ -193,6 +189,7 @@ fn register_context_menu(
     let (menu_key, _) = hkcu.create_subkey(key_path)?;
     menu_key.set_value("", &"[Lock/Unlock] VaultForge")?;
     menu_key.set_value("Icon", &icon)?;
+    menu_key.set_value("MultiSelectModel", &"Player")?;
 
     let (cmd_key, _) = hkcu.create_subkey(format!(r"{key_path}\command"))?;
     cmd_key.set_value("", &format!("\"{exe}\" --context \"%1\""))?;

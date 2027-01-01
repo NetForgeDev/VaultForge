@@ -488,6 +488,7 @@ fn wire_profile_and_settings_callbacks(window: &MainWindow, ctx: &UiContext) {
                         lock_on_close: w.get_lock_on_close(),
                         theme_index: w.get_theme_index().clamp(0, 7) as u8,
                         default_reuse_recovery_key: w.get_default_reuse_recovery(),
+                        include_prereleases: w.get_include_prereleases(),
                     };
                     if let Err(e) = st_inner.borrow_mut().save_settings(&update)
                         && !timeout_text.trim().is_empty()

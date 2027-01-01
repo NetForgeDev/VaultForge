@@ -1,7 +1,7 @@
 import { ComboBox } from "std-widgets.slint";
 import { Icons } from "icons.slint";
 import {
-    Theme, VfAccordionHeader, VfAutoLockRow, VfButton, VfCard, VfIcon, VfIconButton,
+    Theme, VfAccordionHeader, VfAutoLockRow, VfBadge, VfButton, VfCard, VfIcon, VfIconButton,
     VfLineEdit, VfModeCard, VfPasswordField, VfProgressBar, VfSwitch, VfTargetCard,
 } from "components.slint";
 
@@ -20,6 +20,12 @@ export component LockPopup inherits VfCard {
     in property <bool> multi-select: false;
     in property <bool> has-drive-root: false;
     in property <int> mixed-unlock-count: 0;
+    in property <string> lock-group-label: "";
+    in property <int> remaining-lock-groups: 0;
+    in property <bool> can-merge-lock-groups: false;
+    in property <int> merge-lock-count: 0;
+    in property <bool> waiting-next-lock: false;
+    in property <bool> lock-stage-done: false;
     in property <bool> multi-keys-generated: false;
     in property <bool> non-ntfs-warning: false;
     in-out property <int> hide-mode-index: 0;
@@ -40,6 +46,9 @@ export component LockPopup inherits VfCard {
     callback save-and-pause();
     callback cancel-operation();
     callback switch-to-unlock();
+    callback skip-lock-group();
+    callback next-lock-group();
+    callback combine-lock-groups();
     callback copied-recovery-key();
     callback layout-changed();
     callback password-edited(string);
@@ -55,6 +64,24 @@ export component LockPopup inherits VfCard {
             is-locked: false;
             is-drive: root.has-drive-root;
             is-multi: root.multi-select;
+        }
+
+        if root.lock-group-label != "": HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+            VfBadge {
+                text: root.lock-group-label;
+                icon-commands: Icons.layers;
+                bg-color: Theme.badge-info-bg;
+                fg-color: Theme.badge-info-fg;
+                outline-color: Theme.accent;
+                y: (parent.height - self.height) / 2;
+            }
+            if !root.is-busy && !root.waiting-next-lock && root.can-merge-lock-groups: VfButton {
+                text: "Combine All (" + root.merge-lock-count + ")";
+                compact: true;
+                clicked => { root.combine-lock-groups(); }
+            }
         }
 
         VerticalLayout {
@@ -181,12 +208,16 @@ export component LockPopup inherits VfCard {
                 }
             }
             Text {
-                text: root.lock-mode-index == 0
-                    ? "Full AES-256-GCM encryption across every byte (highest security)."
-                    : root.lock-mode-index == 1
-                        ? "In-place header encryption with sealed folder protection for huge files."
-                        : "Instant access lock for everyday privacy (not forensic encryption).";
-                color: root.lock-mode-index == 2 ? Theme.warning-text : Theme.subtle;
+                text: (root.has-drive-root && root.lock-mode-index == 0)
+                    ? "Whole drives require Quick Vault or Shield Lock (Full AES needs 2x drive space)."
+                    : root.lock-mode-index == 0
+                        ? "Full AES-256-GCM encryption across every byte (highest security)."
+                        : root.lock-mode-index == 1
+                            ? "In-place header encryption with sealed folder protection for huge files."
+                            : "Instant access lock for everyday privacy (not forensic encryption).";
+                color: (root.lock-mode-index == 2 || (root.has-drive-root && root.lock-mode-index == 0))
+                    ? Theme.warning-text
+                    : Theme.subtle;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -322,12 +353,25 @@ export component LockPopup inherits VfCard {
             if root.is-busy: VfButton { text: root.is-paused ? "Resume" : "Pause"; clicked => { root.toggle-pause(); } }
             if root.is-busy && root.lock-mode-index == 0: VfButton { text: "Save & Exit"; clicked => { root.save-and-pause(); } }
             if root.is-busy: VfButton { text: "Cancel"; danger: true; clicked => { root.cancel-operation(); } }
-            if !root.is-busy && root.mixed-unlock-count > 0 && root.recovery-key-output == "": VfButton {
+            if !root.is-busy && root.mixed-unlock-count > 0 && !root.waiting-next-lock && !root.lock-stage-done: VfButton {
                 text: "Unlock (" + root.mixed-unlock-count + ")";
                 icon-commands: Icons.unlock;
                 clicked => { root.switch-to-unlock(); }
             }
-            if !root.is-busy && root.recovery-key-output != "": VfButton {
+            if !root.is-busy && root.remaining-lock-groups > 0 && !root.waiting-next-lock && !root.lock-stage-done: VfButton {
+                text: "Skip";
+                icon-commands: Icons.skip;
+                clicked => { root.skip-lock-group(); }
+            }
+            if !root.is-busy && root.waiting-next-lock: VfButton {
+                horizontal-stretch: 1;
+                text: "Next Group (" + root.remaining-lock-groups + " left)";
+                icon-commands: Icons.chevron-right;
+                primary: true;
+                fill-width: true;
+                clicked => { root.next-lock-group(); }
+            }
+            if !root.is-busy && !root.waiting-next-lock && root.lock-stage-done: VfButton {
                 horizontal-stretch: 1;
                 text: "Switch to Unlock";
                 icon-commands: Icons.unlock;
@@ -335,7 +379,7 @@ export component LockPopup inherits VfCard {
                 fill-width: true;
                 clicked => { root.switch-to-unlock(); }
             }
-            if root.recovery-key-output == "" || root.is-busy: VfButton {
+            if (!root.waiting-next-lock && !root.lock-stage-done) || root.is-busy: VfButton {
                 horizontal-stretch: 1;
                 text: root.is-paused ? "Paused" : root.is-busy ? "Locking..." : "Lock Now";
                 icon-commands: Icons.lock;
